@@ -1,0 +1,9 @@
+{
+  "recommendations": [
+    "github.copilot-chat",
+    "ms-python.python",
+    "charliermarsh.ruff",
+    "meta.pyrefly",
+    "redhat.vscode-yaml"
+  ]
+}

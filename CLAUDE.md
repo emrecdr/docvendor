@@ -1,0 +1,91 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Overview
+
+`docvendor` (package and CLI command) syncs documentation from Confluence (Cloud & Data Center), Azure DevOps Git repositories, and local Markdown files (`LOCAL_DOCS_ROOT`, manifest-relative `path:`, or `collections:` with `source: local`) into repository-local Markdown files (`sources.yaml` -> `docs/*.md`, `metadata.yaml`, optional `llms.txt`, and optional `llms-full.txt`). Synced `.md` files target AI coding assistants and LLM agents, prioritizing clean semantic Markdown, token efficiency, provenance metadata, and deterministic paths.
+
+This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI defaults to `./sources.yaml`, so pass `--sources <file>` when running it here. `docs/` in this repo holds the project's own design docs, not synced output.
+
+## Commands
+
+Use `uv` for all environment and package operations (never call `pip`; preserve `[tool.uv] exclude-newer = "P3D"` in `pyproject.toml`):
+
+```bash
+# Install / sync environment (Python 3.13)
+uv sync
+
+# Operate CLI
+uv run docvendor --doctor                  # pre-flight check (manifest, collections, metadata, auth, cme/az, local files)
+uv run docvendor --dry-run                 # preview planned exports/skips/drift
+uv run docvendor                           # run sync
+uv run docvendor --check --format markdown # CI gate (exits 3 on upstream changes or local drift)
+
+# Full quality gate (run after code edits)
+uv run ruff format --check .
+uv run ruff check .
+uv run pyrefly check
+uv run pytest --cov=docvendor --cov-report=term-missing --cov-fail-under=90
+uv lock --check
+
+# Targeted test file / single test
+uv run pytest tests/path/to/test_file.py
+uv run pytest tests/path/to/test_file.py::test_name   # or -k "pattern"
+```
+
+## Architecture & Shared Helpers
+
+Inward-only dependencies are enforced by `tests/test_architecture.py` via AST inspection:
+
+- `src/docvendor/domain/`: frozen dataclasses (`slots=True`; `SyncState` is the one mutable aggregate), `decide()` change detection, `SyncError` hierarchy (`ConfigurationError`, `RemoteDocumentError`, `ExportError`). Stdlib only (no `subprocess`); never imports `application/`.
+- `src/docvendor/application/`: `typing.Protocol` ports (`DocumentSource`, `DocumentProcessor`, `DocumentWriter`, `StateRepository`), `SyncService`, `manifest_ops`. Imports `domain/` and stdlib only (no `subprocess`).
+- `src/docvendor/adapters/`: YAML loaders, filesystem storage, HTTP helpers, Markdown processors/utilities, `llms.txt` / `llms-full.txt` writer, and source adapters (`sources/confluence/`, `sources/azure_devops/`, `sources/local/`).
+- `src/docvendor/bootstrap.py`: thin composition root (`SOURCE_FACTORIES`, `ExitStack`, `run_doctor`, `run_sync`).
+- `src/docvendor/cli.py`: Typer CLI, logging, Table/JSON/Markdown output, SIGTERM unwind, exit codes (`0` ok, `1` any `FAILED` document — takes precedence over `3`, `2` `ConfigurationError`, failed `--doctor`, or `llms.txt` / `llms-full.txt` write failure after a sync (summary still printed), `3` `--check` found changes or drift, `130` SIGINT/SIGTERM).
+
+### Sync pipeline (`bootstrap.run_sync` -> `SyncService`)
+
+1. `load_manifest` -> expand local `collections` into entries (only when `--source` is unset or `local`) -> `filter_manifest` (`--source`, `--only`) -> build only the sources the filtered manifest uses -> `validate_entries` (each source's `validate` plus a `canonical_key` duplicate check).
+2. Per entry in `SyncService._sync_entry`: `fetch_remote` (metadata only) -> `is_safe_relative_id` -> `decide()` -> `export` into a writer staging dir -> processors in fixed order `AgentMarkdownProcessor` -> `CrossLinkProcessor` -> `ProvenanceProcessor` (only if `provenance_frontmatter`) -> SHA-256 of the processed bytes -> `install`.
+3. After the run (never on `--dry-run`/`--check`), state is reloaded and `llms.txt` / `llms-full.txt` are regenerated (written only when their content changed); skipped when `--source` excluded the manifest's `collections`.
+
+- Confluence checks metadata over the REST API (`confluence/api_client.py`, httpx) but exports through the `cme` CLI subprocess (`cme_exporter.py`), so `--use-system-ca` covers httpx only. Azure DevOps uses the Git REST API for both (PAT or `az` CLI token). Local hashes source bytes plus referenced assets as its `revision`.
+- With `--concurrency > 1`, step 2 runs on a `ThreadPoolExecutor` sharing one source instance per kind; only the main thread commits state. Keep `fetch_remote`, `export`, and `process` free of shared mutable state.
+- `CrossLinkProcessor` resolves links against the full (unfiltered) manifest and the state loaded *before* the run, so `--only` runs still rewrite links to other synced docs.
+- `content_sha256` hashes post-processor output and records carry no processor version: changing processor output does not re-export unchanged docs; regenerate with `--force`.
+
+Reuse existing shared helpers instead of duplicating logic:
+- `adapters/http.py`: `get_with_retries`, `ensure_ok_response`, `build_ssl_context`, `ssl_cert_file`, `effective_port`, `url_origin`, `REQUEST_TIMEOUT_SECONDS`
+- `adapters/validation.py`: `validate_http_url`, `secret_value`, `format_validation_error`, `scrubbed_child_env`
+- `adapters/filesystem.py`: `atomic_write_bytes`, `ensure_within_root`, `is_file` (treats OS-rejected names as missing)
+- `adapters/markdown_utils.py`: `LineKind`, `parse_frontmatter`, `frontmatter_end_index`, `iter_markdown_lines`, `extract_first_h1`, `strip_html_comment_line`, `split_inline_code`, `LINK_TARGET_TITLE_RE`, `REF_DEF_RE`, `MARKDOWN_LINK_OR_IMAGE_RE`, `LINK_LABEL_PART` / `LINK_DESTINATION_PART` (building blocks for new link regexes), `THEMATIC_BREAK_RE`, `GENERATED_BANNER_PREFIX` (start of the provenance banner comment)
+- `tests/fakes.py`: `FakeSource`, `InMemoryStateRepository`, `FakeDocumentWriter`, `make_remote`, `make_record`
+
+## Code Style & Toolchain Rules
+
+- Target Python 3.13 (`type X = ...`, `StrEnum`, `Self`, structural `match`/`case` where clear).
+- Prioritize clarity over cleverness; avoid speculative abstractions, single-use wrappers, or extra frameworks.
+- Expose immutable collections (`frozenset`, `tuple`) on frozen domain models and enforce `__post_init__` invariants (non-negative byte sizes, timezone-aware datetimes).
+- Maintain `0` `pyrefly` errors, `0` `# type: ignore` comments, and avoid `Any` escaping external boundaries.
+
+## Non-Obvious Invariants & Gotchas
+
+- Keep `RemoteDocument.document_id` traversal validation inside `SyncService._sync_entry` via `is_safe_relative_id` (not `RemoteDocument.__post_init__`) so unsafe remote payloads fail per document (`SyncStatus.FAILED`) instead of aborting the run.
+- Always configure `follow_redirects=False` on `httpx.Client` (a `3xx` is an explicit auth/SSO/URL error); enforce scheme/host/port/prefix checks before sending credentials; reject decoded `.` / `..` / `\` / `\x00` URL segments; call `ensure_within_root` before reading or writing workspace paths.
+- Run subprocesses (`cme`, `az`) with `stdin=subprocess.DEVNULL`, `errors="replace"`, `check=False`, timeouts, and `env=scrubbed_child_env()` (strips `CONFLUENCE_*` / `AZURE_DEVOPS_*`; add a new source's secret prefix to `_SECRET_ENV_PREFIXES` in `adapters/validation.py`); temp `cme` credential files use mode `0600` in `TemporaryDirectory`.
+- Validate external YAML/JSON/env payloads with Pydantic v2 (`extra="forbid"` for the files the tool owns, `sources.yaml` and `metadata.yaml`; remote JSON response models keep Pydantic's default and `BaseSettings` env models use `extra="ignore"`) and format errors with `include_input=False`; never log, print, or commit `.env` or secrets; translate `OSError`, `UnicodeDecodeError`, `yaml.YAMLError`, `ValidationError`, and `httpx.TransportError` into `ConfigurationError`, `RemoteDocumentError`, or `ExportError`.
+- Azure DevOps query parsing uses RFC 3986 `unquote` (not `parse_qs`) so literal `+` characters in paths and branches (e.g., `C++Guide.md`) are preserved.
+- `metadata.yaml` is only rewritten when a document exports or prunes (preventing no-op CI diffs) and flushes on the main thread after each completed document for crash-safe resume.
+- Keep all tests offline and deterministic (`tests/fakes.py`, `respx`, `tests/adapters/confluence/fake_cme.py`, `tests/adapters/azure_devops/fake_az.py`).
+- If adding a third-party adapter dependency, update `INFRASTRUCTURE` in `tests/test_architecture.py`.
+- Do not edit `docs/gemini-code-1796981350689.md` (original immutable specification).
+- When CLI options, exit codes, or env vars change, update `README.md`, `.env.example`, and `sources.example.yaml` to match `cli.py`, the source `settings.py` modules, and `adapters/http.py` (`SSL_CERT_FILE`); keep links in `README.md` and `docs/` repository-relative.
+- `.github/copilot-instructions.md` and the path-scoped `.github/instructions/*.md` mirror these rules for GitHub Copilot; update them when a rule here changes.
+
+## Adding a New Source
+
+1. Add a member to `SourceKind` in `src/docvendor/domain/models.py`.
+2. Create `src/docvendor/adapters/sources/<name>/` implementing `DocumentSource` (`validate`, `canonical_key`, `fetch_remote`, `export`) and factory matching `SourceFactory`: `(stack: ExitStack, manifest: Manifest, *, sources_root: Path | None = None, use_system_ca: bool = False) -> DocumentSource`. `export` must place assets under `staging_dir / assets_prefix` and link them with relative paths starting with `assets_prefix`. Set `RemoteDocument.content_addressed=True` when `revision` hashes exact content (Git/local) so `decide()` ignores `last_modified`.
+3. Register it in `SOURCE_FACTORIES` in `src/docvendor/bootstrap.py` (enforced by `tests/test_architecture.py`).
+4. Add offline tests under `tests/adapters/<name>/` and update `.env.example`, `sources.example.yaml`, and `README.md`.

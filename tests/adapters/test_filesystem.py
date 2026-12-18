@@ -1,0 +1,223 @@
+"""Unit tests for filesystem adapter."""
+
+import stat
+from pathlib import Path, PurePosixPath
+
+import pytest
+
+from docvendor.adapters.filesystem import (
+    LocalDocumentWriter,
+    atomic_write_bytes,
+    ensure_within_root,
+    is_file,
+)
+from docvendor.domain.errors import ExportError, RemoteDocumentError
+from docvendor.domain.models import StagedDocument
+
+
+def test_atomic_write_bytes_creates_overwrites_and_sets_mode(tmp_path: Path) -> None:
+    target = tmp_path / "nested/dir/doc.md"
+    atomic_write_bytes(target, b"first")
+    assert target.read_bytes() == b"first"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+    atomic_write_bytes(target, b"second")
+    assert target.read_bytes() == b"second"
+    assert list(target.parent.glob("*.tmp")) == []
+
+
+def test_local_writer_exists_only_for_files(tmp_path: Path) -> None:
+    writer = LocalDocumentWriter(tmp_path)
+    (tmp_path / "docs").mkdir()
+    assert not writer.exists(PurePosixPath("docs"))
+    assert not writer.exists(PurePosixPath("docs/missing.md"))
+
+    (tmp_path / "docs/a.md").write_text("hi", encoding="utf-8")
+    assert writer.exists(PurePosixPath("docs/a.md"))
+
+
+def test_local_writer_install_and_replaces_assets(tmp_path: Path) -> None:
+    writer = LocalDocumentWriter(tmp_path)
+    old_asset = tmp_path / "docs/assets/1/old.png"
+    old_asset.parent.mkdir(parents=True)
+    old_asset.write_bytes(b"old")
+
+    with writer.staging() as staging:
+        md = staging / "1.md"
+        md.write_text("# Doc", encoding="utf-8")
+        assets = staging / "assets/1"
+        assets.mkdir(parents=True)
+        (assets / "new.png").write_bytes(b"new")
+
+        writer.install(
+            StagedDocument(markdown_file=md, assets_dir=assets),
+            PurePosixPath("docs/a.md"),
+            PurePosixPath("docs/assets/1"),
+        )
+
+    assert (tmp_path / "docs/a.md").read_text(encoding="utf-8") == "# Doc"
+    assert not old_asset.exists()
+    assert (tmp_path / "docs/assets/1/new.png").read_bytes() == b"new"
+
+
+def test_local_writer_install_without_assets_clears_old_assets(tmp_path: Path) -> None:
+    writer = LocalDocumentWriter(tmp_path)
+    old_dir = tmp_path / "docs/assets/1"
+    old_dir.mkdir(parents=True)
+    (old_dir / "old.png").write_bytes(b"old")
+
+    with writer.staging() as staging:
+        md = staging / "1.md"
+        md.write_text("# Clean", encoding="utf-8")
+        writer.install(
+            StagedDocument(markdown_file=md, assets_dir=None),
+            PurePosixPath("docs/a.md"),
+            PurePosixPath("docs/assets/1"),
+        )
+
+    assert not old_dir.exists()
+    assert (tmp_path / "docs/a.md").read_text(encoding="utf-8") == "# Clean"
+
+
+def test_local_writer_install_raises_export_error_when_target_is_directory(tmp_path: Path) -> None:
+    writer = LocalDocumentWriter(tmp_path)
+    (tmp_path / "docs/a.md").mkdir(parents=True)
+
+    with writer.staging() as staging:
+        md = staging / "1.md"
+        md.write_text("# Doc", encoding="utf-8")
+        with pytest.raises(ExportError, match=r"cannot write docs/a\.md"):
+            writer.install(
+                StagedDocument(markdown_file=md),
+                PurePosixPath("docs/a.md"),
+                PurePosixPath("docs/assets/1"),
+            )
+
+
+def test_local_writer_staging_is_removed_on_exit(tmp_path: Path) -> None:
+    writer = LocalDocumentWriter(tmp_path)
+    with writer.staging() as staging:
+        captured = staging
+        assert captured.is_dir()
+    assert not captured.exists()
+
+
+def test_local_writer_install_blocks_symlink_escape(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "keep.txt"
+    sentinel.write_text("important", encoding="utf-8")
+
+    (workspace / "docs").mkdir()
+    (workspace / "docs/assets").symlink_to(outside, target_is_directory=True)
+
+    writer = LocalDocumentWriter(workspace)
+    with writer.staging() as staging:
+        md = staging / "1.md"
+        md.write_text("# Doc", encoding="utf-8")
+        with pytest.raises(ExportError, match="escapes target root"):
+            writer.install(
+                StagedDocument(markdown_file=md, assets_dir=None),
+                PurePosixPath("docs/a.md"),
+                PurePosixPath("docs/assets/1"),
+            )
+
+    assert sentinel.read_text(encoding="utf-8") == "important"
+
+
+def test_local_writer_read_bytes(tmp_path: Path) -> None:
+    writer = LocalDocumentWriter(tmp_path)
+    assert writer.read_bytes(PurePosixPath("docs/missing.md")) is None
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/a.md").write_bytes(b"hello")
+    assert writer.read_bytes(PurePosixPath("docs/a.md")) == b"hello"
+
+
+def test_local_writer_atomic_asset_swap_preserves_old_assets_on_failure(tmp_path: Path) -> None:
+    writer = LocalDocumentWriter(tmp_path)
+    old_asset = tmp_path / "docs/assets/1/old.png"
+    old_asset.parent.mkdir(parents=True)
+    old_asset.write_bytes(b"old-asset")
+    # Block writing target file by placing a directory where docs/a.md should go.
+    (tmp_path / "docs/a.md").mkdir(parents=True)
+
+    with writer.staging() as staging:
+        md = staging / "1.md"
+        md.write_text("# Doc", encoding="utf-8")
+        assets = staging / "assets/1"
+        assets.mkdir(parents=True)
+        (assets / "new.png").write_bytes(b"new-asset")
+
+        with pytest.raises(ExportError, match=r"cannot write docs/a\.md"):
+            writer.install(
+                StagedDocument(markdown_file=md, assets_dir=assets),
+                PurePosixPath("docs/a.md"),
+                PurePosixPath("docs/assets/1"),
+            )
+
+    assert old_asset.read_bytes() == b"old-asset"
+    assert list((tmp_path / "docs/assets").glob("*.new.*")) == []
+
+
+def test_local_writer_restores_old_assets_when_directory_replace_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writer = LocalDocumentWriter(tmp_path)
+    old_asset = tmp_path / "docs/assets/1/old.png"
+    old_asset.parent.mkdir(parents=True)
+    old_asset.write_bytes(b"old-asset")
+    target_assets = tmp_path / "docs/assets/1"
+
+    original_replace = Path.replace
+
+    def _flaky_replace(self: Path, dst: Path) -> Path:
+        if ".new." in self.name and dst == target_assets:
+            raise OSError("simulated rename failure")
+        return original_replace(self, dst)
+
+    monkeypatch.setattr(Path, "replace", _flaky_replace)
+
+    with writer.staging() as staging:
+        md = staging / "1.md"
+        md.write_text("# Doc", encoding="utf-8")
+        assets = staging / "assets/1"
+        assets.mkdir(parents=True)
+        (assets / "new.png").write_bytes(b"new-asset")
+
+        with pytest.raises(ExportError, match="simulated rename failure"):
+            writer.install(
+                StagedDocument(markdown_file=md, assets_dir=assets),
+                PurePosixPath("docs/a.md"),
+                PurePosixPath("docs/assets/1"),
+            )
+
+    assert old_asset.read_bytes() == b"old-asset"
+
+
+def test_local_writer_exists_rejects_escaping_symlink(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    outside = tmp_path / "outside"
+    workspace.mkdir()
+    outside.mkdir()
+    secret = outside / "secret.md"
+    secret.write_text("outside", encoding="utf-8")
+    (workspace / "docs").mkdir()
+    (workspace / "docs/link.md").symlink_to(secret)
+
+    writer = LocalDocumentWriter(workspace)
+    assert writer.exists(PurePosixPath("docs/link.md")) is False
+    assert writer.read_bytes(PurePosixPath("docs/link.md")) is None
+
+
+def test_unusable_paths_raise_error_cls_or_count_as_missing(tmp_path: Path) -> None:
+    with pytest.raises(RemoteDocumentError, match="cannot be resolved"):
+        ensure_within_root(
+            tmp_path,
+            tmp_path / "a\x00b.md",
+            "Link",
+            allow_root=False,
+            error_cls=RemoteDocumentError,
+        )
+    assert is_file(tmp_path / ("x" * 5000)) is False  # Path.is_file() raises OSError here

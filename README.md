@@ -1,0 +1,492 @@
+# docvendor
+
+Sync documentation from **Confluence** (Cloud & Data Center), **Azure DevOps Git repositories**, and **local Markdown files** into repository-local, **AI-agent-friendly Markdown** files — with incremental change detection, SHA-256 drift checks, atomic writes, and clean Git diffs.
+
+`Python 3.13` · `Confluence Cloud & Data Center` · `Azure DevOps Git` · `Local Markdown Import` · `AI-Ready Markdown & llms.txt` · `No Local Database`
+
+---
+
+## Table of Contents
+
+- [Why Use docvendor](#why-use-docvendor)
+- [Quick Start](#quick-start)
+- [Configuration](#configuration)
+- [Manifest Reference](#manifest-reference)
+- [CLI Reference](#cli-reference)
+- [How Change Detection Works](#how-change-detection-works)
+- [CI/CD &amp; Corporate TLS](#cicd--corporate-tls)
+- [Troubleshooting &amp; Limitations](#troubleshooting--limitations)
+- [Development &amp; Extending](#development--extending)
+
+---
+
+## Why Use docvendor
+
+Teams keep architecture docs, runbooks, and service guides scattered across Confluence wikis, Azure Repos, and local Markdown folders, while coding assistants and engineers work in a single repository:
+
+- **One declarative manifest:** Map remote Confluence pages, Azure DevOps Git Markdown files, and local `.md` files into predictable local `.md` paths in `sources.yaml`.
+- **Fast, zero-noise incremental syncs:** Checks lightweight remote metadata ("heartbeat") or content/asset SHA-256 hashes first and skips unchanged pages without re-exporting. `metadata.yaml` is only rewritten when something actually changes.
+- **Built for AI coding agents:** Strips Confluence chrome and noise (breadcrumbs, review comments, TOC/empty-anchor tags, `<font>`, `<mark>`, base64 image blobs, duplicate frontmatter properties, space-padded tables), normalizes Unicode whitespace and Azure DevOps macros (`[[_TOC_]]`, `::: mermaid`), rewrites internal cross-links to relative local `.md` paths, and optionally emits provenance frontmatter, `llms.txt`, and `llms-full.txt`.
+- **Safe by default:** Atomic file and asset installs, SHA-256 local-edit drift detection, origin/path-traversal guards, `--doctor` pre-flight validation, and `--check` CI freshness gates.
+- **Frictionless Azure DevOps auth:** Uses your existing Azure CLI login (`az login`) by default locally or workload identity federation (`AzureCLI@2`) in pipelines—no PAT required unless you want one.
+
+### How It Works
+
+```text
+  sources.yaml     ──▶ Check Source State    ──▶ Decide (EXPORT / SKIP / DRIFT)
+  (URL / path -> .md)  (Confluence / ADO / Local)       │
+                                                        ▼ (when changed)
+  docs/*.md + assets/ + metadata.yaml ◀── Atomic Install ◀── Export + Normalize + Cross-Link
+  (+ optional llms.txt / llms-full.txt)                      (cme / Git Blobs / Local)
+```
+
+---
+
+## Quick Start
+
+Go from zero to synced local documentation in 5 steps.
+
+### Prerequisites
+
+- **Python 3.13**
+- **uv** (`>= 0.13`) — [install uv](https://docs.astral.sh/uv/getting-started/installation/) (`confluence-markdown-exporter` / `cme` is installed automatically with `uv sync`; no manual Confluence CLI setup required)
+- **Azure CLI (`az`)** — *only if syncing Azure DevOps URLs without a PAT* (`az login`)
+
+### 1. Install
+
+- **Option A — Run inside this repository:**
+  ```bash
+  uv sync
+  ```
+
+  Run commands below with `uv run docvendor ...`.
+- **Option B — Run in any other repository (your own project):**
+  ```bash
+  # Install once as a global uv CLI tool:
+  uv tool install --python 3.13 /path/to/docvendor
+  docvendor --doctor
+
+  # Or run directly without global install:
+  uv run --project /path/to/docvendor docvendor --sources ./sources.yaml --doctor
+  ```
+
+### 2. Configure credentials (for the source(s) you use)
+
+- **Confluence Cloud:** copy `.env.example` to `.env` (`cp .env.example .env`) and set `CONFLUENCE_BASE_URL`, `CONFLUENCE_AUTH_TYPE=cloud`, `CONFLUENCE_USERNAME`, and `CONFLUENCE_API_TOKEN` (create a token at [Atlassian API tokens](https://id.atlassian.com/manage-profile/security/api-tokens)).
+- **Confluence Data Center:** copy `.env.example` to `.env` and set `CONFLUENCE_BASE_URL`, `CONFLUENCE_AUTH_TYPE=datacenter`, and `CONFLUENCE_PAT` (create in Confluence **Profile → Personal Access Tokens**).
+- **Azure DevOps Git:** run `az login` once (**no `.env` file needed**); or set `AZURE_DEVOPS_PAT` in `.env` / CI with **`Code (Read)`** scope.
+- **Local Markdown files:** zero credentials required. Paths resolve relative to `sources.yaml` (or `LOCAL_DOCS_ROOT` when set).
+
+> **Note:** Sources initialize lazily from your active manifest entries—if your manifest only lists `azure_devops` URLs, no Confluence credentials are required (and vice versa).
+
+### 3. Create `sources.yaml`
+
+Copy the starter manifest (`cp sources.example.yaml sources.yaml`) and add your document URLs. It includes commented examples for Confluence Cloud/DC, Azure DevOps branches/tags/commits/on-prem, local files, and `collections:`. Uncomment `provenance_frontmatter:` and set it to `true`, and uncomment `outputs:` with `llms_txt: "llms.txt"` (or `llms_full_txt: "llms-full.txt"`) if you want AI frontmatter, an index, or a single-file bundle generated:
+
+```yaml
+version: 1
+defaults:
+  attachments_dir: "assets"
+  provenance_frontmatter: true
+outputs:
+  llms_txt: "llms.txt"
+documents:
+  - url: "https://company.atlassian.net/wiki/spaces/ENG/pages/123456789/Architecture+Overview"
+    destination: "docs/architecture/overview.md"
+  - source: azure_devops
+    url: "https://dev.azure.com/myorg/MyProject/_git/my-repo?path=/docs/guide.md&version=GBmain"
+    destination: "docs/services/guide.md"
+```
+
+**Where to copy URLs from:**
+
+- **Confluence:** open the page in **view mode** (avoid `/pages/edit-v2/...` editor URLs and short `/x/...` "Copy link" URLs) and copy the browser URL.
+- **Azure DevOps:** open the `.md` file in **Repos → Files** and copy the browser URL directly (it already has `?path=...&version=GB<branch>`).
+
+### 4. Validate configuration with `--doctor`
+
+Run read-only checks on your manifest, collections, metadata, credentials, CLI tooling (`cme` / `az`), and local source files. No document is fetched, but with Azure CLI auth it requests one access token, so an expired `az login` shows up here:
+
+```bash
+uv run docvendor --doctor
+```
+
+Example output:
+
+```text
+Pre-flight doctor report
+STATUS    CHECK                DETAILS
+OK        manifest             2 entries valid
+OK        metadata             not created yet
+OK        source:azure_devops  configuration and tooling ready (run --dry-run to verify remote access)
+OK        source:confluence    configuration and tooling ready (run --dry-run to verify remote access)
+OK        entries              all URLs valid and unique
+```
+
+### 5. Preview, sync, and commit
+
+Run `--dry-run` first to verify live remote access and planned actions without writing files, then run `docvendor`:
+
+```bash
+uv run docvendor --dry-run
+uv run docvendor
+```
+
+Example sync summary:
+
+```text
+Sync summary
+STATUS    DESTINATION                    DETAILS
+CREATED   docs/architecture/overview.md  not synced before
+CREATED   docs/services/guide.md         not synced before
+Totals: created=2, updated=0, skipped=0, drifted=0, failed=0 (2.14s)
+```
+
+With `outputs.llms_txt: "llms.txt"`, the run also generates a compact index for AI assistants (auto-grouped by subdirectory when multiple folders exist):
+
+```markdown
+# Documentation Index
+
+> Synced technical documentation index generated by docvendor.
+
+## Architecture
+
+- [Architecture Overview](docs/architecture/overview.md): (confluence, 2026-12-10, ~1.0k tokens) Core system overview. Sections: Services, Data Flow
+```
+
+**What goes into Git?**
+
+| Path                           | Role                                              | Commit to Git?                                      |
+| ------------------------------ | ------------------------------------------------- | --------------------------------------------------- |
+| `sources.yaml`               | Team manifest mapping URLs to `.md` paths       | **Yes**                                       |
+| `docs/**/*.md` & `assets/` | Synced Markdown docs and attachments              | **Yes**                                       |
+| `metadata.yaml`              | Sync revisions, UTC timestamps, SHA-256 checksums | **Yes** *(prevents unnecessary re-exports)* |
+| `llms.txt` / `llms-full.txt` | Optional AI navigation index / single-file bundle | **Yes** *(when configured)*                 |
+| `.env`                       | Local API tokens / PATs                           | **Never** *(ignored via `.gitignore`)*    |
+
+---
+
+## Configuration
+
+Settings load from environment variables or a local `.env` file in your working directory (never commit `.env`). `.env` only feeds the settings listed in this section; `CME_*` overrides for `cme` (see [Corporate Proxies & Custom CAs](#corporate-proxies--custom-cas)) must be set in the real process environment.
+
+### Confluence Source (`source: confluence`, default)
+
+| Variable                 | Required   | Description                                                                                                                     |
+| ------------------------ | ---------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `CONFLUENCE_BASE_URL`  | yes        | Base instance URL, e.g. `https://company.atlassian.net` (Cloud) or `https://confluence.company.com[/context]` (Data Center) |
+| `CONFLUENCE_AUTH_TYPE` | yes        | `cloud` (Basic auth with email + API token) or `datacenter` (Bearer PAT)                                                    |
+| `CONFLUENCE_USERNAME`  | cloud      | Atlassian account email                                                                                                         |
+| `CONFLUENCE_API_TOKEN` | cloud      | Atlassian API token                                                                                                             |
+| `CONFLUENCE_PAT`       | datacenter | Personal Access Token                                                                                                           |
+| `CME_CONFIG_PATH`      | no         | Path to a pre-existing `cme` `app_data.json` (otherwise a temporary `0600` config is created and deleted after the run); the `CONFLUENCE_*` credentials above are still required for metadata checks |
+
+**Supported Confluence URLs:**
+
+- `https://company.atlassian.net/wiki/spaces/ENG/pages/123456789/Page+Title`
+- `https://confluence.company.com/pages/viewpage.action?pageId=123456789`
+- `https://confluence.company.com/display/SPACE/Page+Title` *(Data Center only; rejected on Cloud)*
+
+### Azure DevOps Git Source (`source: azure_devops`)
+
+By default, Azure DevOps authenticates with your **Azure CLI** session (`az login` → `az account get-access-token`). For CI or non-interactive environments, you can set a PAT instead (`AZURE_DEVOPS_PAT` or `AZURE_DEVOPS_EXT_PAT`).
+
+| Variable                   | Required | Description                                                                                                            |
+| -------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `AZURE_DEVOPS_AUTH_TYPE` | no       | `az_cli` (default) or `pat` (auto-selected when a PAT env var is set)                                              |
+| `AZURE_DEVOPS_PAT`       | no       | Optional Personal Access Token (`AZURE_DEVOPS_EXT_PAT` is also accepted)                                             |
+| `AZURE_DEVOPS_ORG_URL`   | no       | Organization/collection URL guard (required for custom/on-prem hosts, e.g. `https://tfs.corp/tfs/DefaultCollection`) |
+| `AZURE_DEVOPS_TENANT`    | no       | Optional Entra ID tenant ID/domain passed to `az account get-access-token --tenant`                                  |
+
+**Supported Azure DevOps Git URLs:**
+
+- `https://dev.azure.com/{org}/{project}/_git/{repo}?path=/docs/guide.md&version=GBmain` (`GB` branch, `GT` tag, `GC` commit)
+- `https://dev.azure.com/{org}/_git/{project}?path=/docs/guide.md` (without `version`, the repository's default branch is read)
+- `https://{org}.visualstudio.com/{project}/_git/{repo}?path=/docs/guide.md`
+- Self-hosted Azure DevOps Server URLs matching `AZURE_DEVOPS_ORG_URL`
+
+Downloads are pinned to the inspected Git `objectId` via the Blobs API (`resolveLfs=true`).
+
+### Local Markdown Source (`source: local`)
+
+Import and keep formatting/tracking in sync for existing local `.md` files (legacy docs, exported notes, or external vaults) without any credentials:
+
+| Variable          | Required | Description                                                                                 |
+| ----------------- | -------- | ------------------------------------------------------------------------------------------- |
+| `LOCAL_DOCS_ROOT` | no       | Optional root directory for `source: local` `path:` & `collections:` (supports `~`; defaults to `sources.yaml` dir) |
+
+- In `sources.yaml`, specify `source: local` with `path:` instead of `url:`, or use `collections:` (`source: local`, `source_dir`, `destination_dir`, optional `glob: "**/*.md"`) to bulk-import an entire folder tree.
+- Both `path:` and `source_dir:` require **relative POSIX paths** (no leading `/` or `..`; `source_dir: "."` is allowed) and must differ from / not overlap destinations. To import from an external folder elsewhere on disk, set `LOCAL_DOCS_ROOT=/abs/path/to/folder` in `.env` and pair it with `source_dir: "."`.
+- Checked offline by `--doctor` (`collections` expansion + `local_files` existence) so typos or missing local files are caught before syncing.
+- Tracked via dual SHA-256 hashes in `metadata.yaml`: `revision` hashes source Markdown bytes plus referenced local assets (ignoring `mtime`-only touches), while `content_sha256` hashes the migrated output file to detect accidental direct edits (`DRIFTED`).
+- When `defaults.attachments_export: referenced` (default), local images and document attachments (`.png`, `.svg`, `.pdf`, `.drawio`, etc.) referenced in the file (including `<path with spaces.png>` destinations and labels such as `![[ADR-1] Flow](...)`) are staged into `<dest_dir>/<attachments_dir>/<doc_id>/` and links rewritten automatically; `disabled` replaces them with `[Image omitted: ...]` / `[Attachment omitted: ...]`. Code/Markdown links remain untouched for `CrossLinkProcessor`.
+
+---
+
+## Manifest Reference
+
+See [sources.example.yaml](sources.example.yaml) for a ready-to-copy template:
+
+```yaml
+version: 1
+defaults:
+  attachments_dir: "assets"        # relative to each destination file's directory
+  # attachments_export: referenced # optional: "referenced" (default) or "disabled"
+  # provenance_frontmatter: false  # optional: inject lean YAML metadata + edit banner
+  # max_doc_size_bytes: 65536      # optional: warn when doc size exceeds bytes (0 disables)
+# outputs:
+#   llms_txt: "llms.txt"           # optional: generate deterministic AI docs index
+#   llms_full_txt: "llms-full.txt" # optional: concatenate all synced Markdown docs into one bundle
+#   title: "Payments Platform"     # optional: H1 of both files (default "Documentation Index" / "Documentation Bundle")
+#   description: "Architecture and runbooks for the payments team."  # optional: their "> summary" line
+documents:
+  - url: "https://company.atlassian.net/wiki/spaces/ENG/pages/123456789/Architecture+Overview"
+    destination: "docs/architecture/overview.md"
+  - source: confluence             # optional, default "confluence"
+    url: "https://company.atlassian.net/wiki/spaces/ENG/pages/987654321/Deployment+Runbook"
+    destination: "docs/operations/deployment-runbook.md"
+  # - source: azure_devops
+  #   url: "https://dev.azure.com/myorg/MyProject/_git/my-repo?path=/docs/guide.md&version=GBmain"
+  #   destination: "docs/services/guide.md"
+  # - source: local                  # path is relative to this manifest (or LOCAL_DOCS_ROOT)
+  #   path: "raw-docs/notes.md"
+  #   destination: "docs/imported/notes.md"
+# collections:                       # optional: bulk-import a folder/glob (currently supports source: local)
+#   - source: local
+#     source_dir: "raw-docs"
+#     destination_dir: "docs/imported"
+#     glob: "**/*.md"
+```
+
+### AI-Ready & Validation Features
+
+- **`defaults.attachments_export`**: `referenced` (default) downloads/stages attachments referenced by Confluence pages or local `.md` files under `<dest_dir>/<attachments_dir>/<document_id>/` (a Confluence page with an attachment that `cme` tried but failed to download is reported `FAILED`, keeps its previous synced copy, and is retried on the next run); `disabled` omits binary attachments for text-only agent repositories and replaces dead local attachment links/images with `[Image omitted: ...]` / `[Attachment omitted: ...]` placeholders.
+- **`defaults.provenance_frontmatter`**: when `true`, injects or merges lean YAML frontmatter (`title`, `source`, `source_url`, `revision`, `last_modified`) plus an `<!-- Generated by docvendor; edit upstream at <url> -->` HTML banner (`cme` emits page properties in a single Markdown table to avoid duplicate frontmatter).
+- **`defaults.max_doc_size_bytes`**: logs a context-budget warning (with estimated tokens) whenever a synced document exceeds the byte limit (`65536` default; `0` disables).
+- **`outputs.llms_txt` & `outputs.llms_full_txt`**: `llms_txt` generates an [`llms.txt`](https://llmstxt.org/) index containing titles, `%20`-safe relative links, source, modification date, approximate tokens, clean plain-text summary prose (skipping HTML containers and macros), and `##` headings (auto-grouped by subdirectory). `llms_full_txt` optionally bundles all synced Markdown bodies with clean `Document` / `Source` / `Upstream` / `Updated` headers into a single file for whole-corpus agent ingestion. Both only rewrite when content changes. Optional single-line `outputs.title` and `outputs.description` replace the generic `# Documentation Index` / `# Documentation Bundle` heading and `>` summary line so agents see whose documentation it is (the `llms.txt` format expects the project name as the H1).
+- **Markdown normalization (`AgentMarkdownProcessor`)**: normalizes line endings (including Unicode `\u2028`/`\u2029`) and Unicode spaces/invisible formatters while preserving frontmatter, code-fence bodies, and ZWJ emojis; strips empty HTML anchors (`<a id="..."></a>`) and trailing `#` closing hashes; drops Azure DevOps `[[_TOC_]]` / `[[_TOSP_]]` directives; converts `::: mermaid` blocks into ```` ```mermaid ```` fences; converts Setext headings to ATX, compacts space-padded GFM pipe tables, standardizes `---` rules and `-` bullets, ensures single blank lines around top-level headings/fences, and warns on missing H1s or skipped heading levels.
+- **Cross-link rewriting (`CrossLinkProcessor`)**: Confluence exports preserve upstream page URLs across pages so both inline links and reference definitions (`[ref]: url`)—plus exact URLs, origin-scoped Confluence refs, full/repo-relative Azure DevOps links, and relative `source: local` Markdown links—resolve to relative local `.md` paths (while unsynced Confluence links stay valid upstream URLs).
+- **Startup validation**: rejects mismatched origins/context paths, Cloud `/display/` links, untrusted non-hosted Azure DevOps URLs, self-overwriting local source/destination pairs, path traversal, case-insensitive duplicate destinations, and duplicate logical documents. The manifest also needs at least one `documents` or `collections` entry; every `destination` must end in `.md`; `url` must be a plain absolute `http`/`https` URL (not a pasted `[text](url)` link); `attachments_dir`, `outputs.llms_txt`, and `outputs.llms_full_txt` must be relative paths inside the project (`attachments_dir` without `{` / `}`), and the two outputs must differ from each other and from every destination; each `collections` item needs an explicit `source: local`. Destinations resolve relative to the directory containing `sources.yaml`.
+
+### Using the Synced Docs with AI Coding Agents
+
+Coding agents read files in your repository, so a short pointer in their instruction file is enough. With `outputs.llms_txt: "llms.txt"`, add a section like this to `AGENTS.md`, `CLAUDE.md`, or `.github/copilot-instructions.md` (adjust `docs/` to your destinations):
+
+```markdown
+## Project documentation
+
+Synced documentation lives in `docs/` and is indexed in `llms.txt` (title, summary, size, and sections of each document).
+Read `llms.txt` first, then open only the documents relevant to the task.
+Do not edit synced files: change them upstream, because local edits are overwritten when the upstream document changes.
+```
+
+- **Claude Code** can also load the index at the start of every session with an import line in `CLAUDE.md`: `@llms.txt`. The whole file is then added to each session's context, so use this only while the index stays small.
+- **MCP clients** (for example Cursor or Claude Desktop) can read the docs through [`mcpdoc`](https://github.com/langchain-ai/mcpdoc). `mcpdoc` only reads the local files it is started with, not the files an index links to, so point it at the single-file bundle (`outputs.llms_full_txt`) and register this command as a stdio MCP server:
+
+  ```bash
+  uvx --from mcpdoc mcpdoc --urls "TeamDocs:/absolute/path/to/repo/llms-full.txt" --transport stdio
+  ```
+
+  `mcpdoc` passes every file through an HTML-to-Markdown converter (`markdownify`), which backslash-escapes `_` and `*` and drops text that looks like an HTML tag, such as `<String, Integer>` in Java generics, even inside code blocks. For code-heavy documentation, prefer the instruction-file pointer above.
+
+---
+
+## CLI Reference
+
+Invoke the CLI as `uv run docvendor` or `uv run python -m docvendor`:
+
+| Option               | Default                         | Description                                                                                                           |
+| -------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `--sources PATH`   | `sources.yaml`                | Path to the input YAML manifest                                                                                       |
+| `--metadata PATH`  | `<sources dir>/metadata.yaml` | Path to the sync state file                                                                                           |
+| `--source SOURCE`  | `None`                        | Sync only entries from one source kind (`confluence`, `azure_devops`, or `local`); `llms.txt` / `llms-full.txt` are not regenerated when this excludes the manifest's `collections` |
+| `--only GLOB`      | `None`                        | Sync only destination paths matching this glob pattern (repeatable), matched against the whole destination path (`*` stays within one folder, `**` spans folders) |
+| `--concurrency N`  | `1`                           | Max concurrent workers for metadata checks and exports (`>= 1`)                                                     |
+| `--use-system-ca`  | `False`                       | Trust the OS certificate store for `httpx` (`cme` still uses `SSL_CERT_FILE`)                                   |
+| `--doctor`         | `False`                       | Validate manifest, collections, metadata, credentials, tooling, and local source files without syncing                |
+| `--dry-run`        | `False`                       | Report planned changes without writing files or updating metadata                                                     |
+| `--check`          | `False`                       | Dry-run CI gate; exits `3` if any document would change or has local drift                                          |
+| `--force`          | `False`                       | Re-export every document, ignoring change detection and overwriting local edits                                       |
+| `--prune-metadata` | `False`                       | Remove metadata entries no longer in the manifest (ignored when filtered)                                             |
+| `--format FORMAT`  | `table`                       | Summary output format: `table`, `json`, or `markdown` (`json` also formats exit `2`/`130` errors cleanly) |
+| `--verbose`        | `False`                       | Enable debug logging (including source adapter details)                                                               |
+
+Table output is colored on a terminal; set `NO_COLOR=1` to disable it. On a terminal, per-document progress lines go to stderr (not with `--format json`).
+
+### Common Commands
+
+```bash
+# Pre-flight validation before syncing
+uv run docvendor --doctor
+
+# Fast dry-run check for PR CI gates (Markdown summary for GitHub/ADO)
+uv run docvendor --check --format markdown
+
+# Concurrent sync with custom manifest/metadata locations
+uv run docvendor --sources docs/sources.yaml --concurrency 4
+
+# Sync only one subset without triggering stale-entry warnings
+uv run docvendor --source azure_devops --only "docs/services/*.md"
+
+# Machine-readable JSON output for automation
+uv run docvendor --format json
+```
+
+### Exit Codes
+
+| Code    | Meaning                                                                                                             |
+| ------- | ------------------------------------------------------------------------------------------------------------------- |
+| `0`   | No document failed: all were created, updated, skipped, or drifted (`DRIFTED` changes the exit code only under `--check`), or `--doctor` passed |
+| `1`   | At least one document `FAILED` (also under `--dry-run` / `--check`); takes precedence over an index write failure (`2`) and over `3` |
+| `2`   | Configuration or pre-flight error (manifest, environment, metadata, missing `cme`/`az`, failed `--doctor`, or no entry matched `--source` / `--only`), or documents synced but `llms.txt`/`llms-full.txt` could not be written (the summary is still printed) |
+| `3`   | `--check` detected upstream changes or local file drift                                                           |
+| `130` | Interrupted with `Ctrl+C` / `SIGTERM` (already-completed documents are saved)                                   |
+
+---
+
+## How Change Detection Works
+
+For each manifest entry, `decide()` evaluates rules in this exact order:
+
+1. `--force` is set -> `EXPORT`
+2. No record exists in `metadata.yaml` -> `EXPORT`
+3. Configured `destination` differs from stored `destination` -> `EXPORT`
+4. Local destination file does not exist -> `EXPORT`
+5. Remote `revision` differs (or UTC `last_modified` differs for non-content-addressed sources such as Confluence) -> `EXPORT` *(warns if local edits will be overwritten)*
+6. Local file SHA-256 differs from stored `content_sha256` -> `DRIFT` *(logged as warning; `--check` exits `3`; use `--force` to restore)*
+7. Otherwise -> `SKIP`
+
+### State File (`metadata.yaml`)
+
+Managed automatically by the tool and flushed atomically after each exported document (or when pruning). When nothing changes, `metadata.yaml` is left untouched to avoid noisy Git diffs:
+
+```yaml
+version: 1
+last_run_at: '2026-12-11T10:30:02Z'
+documents:
+  https://company.atlassian.net/wiki/spaces/ENG/pages/123456789/Architecture+Overview:
+    source: confluence
+    document_id: '123456789'
+    title: Architecture Overview
+    destination: docs/architecture/overview.md
+    revision: '14'
+    last_modified: '2026-12-10T14:22:11Z'
+    last_synced_at: '2026-12-11T10:30:02Z'
+    content_sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+    size_bytes: 4096
+```
+
+---
+
+## CI/CD & Corporate TLS
+
+Ready-to-use workflow templates live in [examples/ci/](examples/ci/):
+
+- [examples/ci/github-actions-sync.yml](examples/ci/github-actions-sync.yml) — PR freshness gate (`--check --format markdown`) + weekday scheduled PR creation
+- [examples/ci/azure-pipelines.yml](examples/ci/azure-pipelines.yml) — scheduled sync using `AzureCLI@2` workload identity federation (zero Azure DevOps PATs) that pushes the result directly to `main`
+
+Minimal CI step:
+
+```bash
+uv sync --locked --no-dev
+uv run --no-sync docvendor --check --format markdown   # in PR checks
+uv run --no-sync docvendor --format markdown           # in scheduled sync jobs
+```
+
+`--no-sync` stops `uv run` from syncing the environment again, which would reinstall the `dev` dependency group that `--no-dev` left out.
+
+### Corporate Proxies & Custom CAs
+
+- Set `SSL_CERT_FILE=/path/to/corp-ca.pem` (in your shell or `.env`): both `httpx` (Confluence heartbeat + Azure DevOps) and `cme` (forwarded as `CME_CONNECTION_CONFIG__CA_BUNDLE` when unset) honor it.
+- Pass `--use-system-ca` to trust your OS certificate store (`truststore`) for `httpx` calls (`cme` still requires `SSL_CERT_FILE` or `CME_CONNECTION_CONFIG__CA_BUNDLE`).
+
+<details>
+<summary>Advanced: Extra <code>CME_EXPORT__*</code> options & environment isolation</summary>
+
+By default, `docvendor` passes AI-friendly `cme` defaults:
+
+- `CME_EXPORT__PAGE_BREADCRUMBS=false`
+- `CME_EXPORT__INCLUDE_TOC=false`
+- `CME_EXPORT__INCLUDE_DOCUMENT_TITLE=true`
+- `CME_EXPORT__COMMENTS_EXPORT=none`
+- `CME_EXPORT__PAGE_METADATA_IN_FRONTMATTER=false`
+- `CME_EXPORT__CONFLUENCE_URL_IN_FRONTMATTER=none`
+- `CME_EXPORT__PAGE_PROPERTIES_FORMAT=table`
+- `CME_EXPORT__PAGE_PROPERTIES_REPORT_FORMAT=frozen`
+- `CME_EXPORT__CONVERT_FONT_COLORS=false`
+- `CME_EXPORT__CONVERT_STATUS_BADGES=false`
+- `CME_EXPORT__CONVERT_TEXT_HIGHLIGHTS=false`
+- `CME_EXPORT__TABLE_FORMAT=markdown`
+- `CME_EXPORT__TABLE_COLUMN_WIDTH=compact`
+- `CME_EXPORT__INCLUDE_MACRO=inline`
+- `CME_CONNECTION_CONFIG__MAX_WORKERS=4`
+
+Explicit `CME_EXPORT__*` and `CME_CONNECTION_CONFIG__*` variables in your process environment (not `.env`) override these defaults, **except** layout, page-link resolution, change-detection, cleanup, Jira-enrichment, image-embedding, and attachment-mode settings (`OUTPUT_PATH`, `PAGE_PATH*`, `PAGE_HREF`, `PAGE_HREF_RELATIVE_ONLY_IF_ANCESTOR_OF`, `ATTACHMENT_PATH*`, `ATTACHMENT_HREF`, `SKIP_UNCHANGED`, `CLEANUP_STALE`, `LOCKFILE_NAME`, `ENABLE_JIRA_ENRICHMENT`, `EMBED_IMAGES=false`, and `ATTACHMENTS_EXPORT` from `defaults.attachments_export`), which are owned by `docvendor`. All `CONFLUENCE_*` and `AZURE_DEVOPS_*` variables are scrubbed from the `cme` subprocess environment. To give `cme` a custom CA from `.env`, set `SSL_CERT_FILE`.
+
+</details>
+
+---
+
+## Troubleshooting & Limitations
+
+### Common Errors
+
+| Symptom                                                      | Cause                                                                | Fix                                                                                           |
+| ------------------------------------------------------------ | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `'/display/' URLs are not supported on Confluence Cloud`   | Cloud URLs need numeric page IDs                                     | Copy the `/wiki/spaces/.../pages/<id>/...` URL instead                                      |
+| `Unsupported Confluence editor URL ('/pages/edit-v2/...')` | Pasted Confluence editor URL instead of view URL                     | Remove `edit-v2/` so the URL uses `/pages/<id>/...`                                       |
+| `Unsupported Confluence short link ('/x/...')`             | Pasted a short "Copy link" URL                                       | Open the link in a browser and copy the full `/pages/<id>/...` (or `?pageId=<id>`) URL     |
+| `HTTP 203` or `Azure CLI authentication failed`          | Expired/missing `az login` session or PAT                          | Run `az login` locally, or set `AZURE_DEVOPS_PAT`                                         |
+| `Untrusted Azure DevOps host`                              | Self-hosted Azure DevOps Server URL without `AZURE_DEVOPS_ORG_URL` | Set `AZURE_DEVOPS_ORG_URL` to your server collection URL                                    |
+| `Local source path cannot equal destination` / overlapping `collections` | `source: local` `path` or `collections` `source_dir` collides with destination | Write migrated docs to a non-overlapping path or move raw files under a separate folder / `LOCAL_DOCS_ROOT` |
+| Exit code `3` / `DRIFTED` status on `--check`          | Upstream changed, an entry was never synced or its destination file is missing or moved, or the local `.md` was edited (`DRIFTED`) | Run `docvendor` and commit the result; for `DRIFTED`, inspect with `git diff`, then revert the file or run `docvendor --force --only <destination>` |
+| `Invalid SSL_CERT_FILE` or TLS certificate errors          | Corporate proxy CA not trusted                                       | Point `SSL_CERT_FILE` to a valid PEM bundle and/or pass `--use-system-ca`                 |
+
+### Known Limitations
+
+- Moving a document's `destination` in `sources.yaml` exports to the new path and logs a warning, leaving the old file in place (the tool never deletes user files).
+- Deleting a Confluence page, Azure DevOps file, or local source file reports `FAILED`; any previously synced destination file stays untouched.
+- Confluence does not change a page's version when only an attachment changes (for example a new version of an embedded image or PDF), so the sync treats the page as unchanged until its text is edited. Run `docvendor --force --only <destination>` to refresh it sooner.
+- Links between synced documents are rewritten only when a document is exported. After you add an entry to `sources.yaml`, documents that were already synced keep the upstream link to it until they change upstream; run `docvendor --force` (optionally with `--only`) to rewrite them. The same applies after an upgrade that changes Markdown processing: unchanged documents are not re-exported.
+- `--prune-metadata` cleans stale records in `metadata.yaml` only—it does not delete orphaned local `.md` or asset files.
+- `azure_devops` downloads Markdown files only (`assets_dir=None`); relative binary image links inside Azure Repos files are not downloaded.
+- On Confluence Data Center, `cme` usually writes links to other pages as `/display/SPACE/Title` URLs. Those links become local relative links only when the target page's entry is also configured with its `/display/SPACE/Title` URL; entries configured by page id (`?pageId=`) keep the upstream link.
+- With `--concurrency` above 1, `SIGTERM` (for example a cancelled CI job) stops new work, but the process exits only after exports already running have finished (a `cme` export can take up to 10 minutes). Those documents are written without being recorded in `metadata.yaml`, so the next run checks them again (use `--force` if one shows as `DRIFTED`). `Ctrl+C` in a terminal also stops running `cme` exports, because the terminal signals the whole process group.
+
+---
+
+## Development & Extending
+
+### Quality Gate
+
+```bash
+uv run ruff format --check .
+uv run ruff check .
+uv run pyrefly check
+uv run pytest --cov=docvendor --cov-report=term-missing --cov-fail-under=90
+uv lock --check
+```
+
+### Adding a New Source
+
+1. Add a member to `SourceKind` in [src/docvendor/domain/models.py](src/docvendor/domain/models.py).
+2. Create an adapter package under `src/docvendor/adapters/sources/<name>/` implementing the `DocumentSource` protocol (`validate`, `canonical_key`, `fetch_remote`, `export`) in [src/docvendor/application/ports.py](src/docvendor/application/ports.py) and a factory matching `SourceFactory`: `(stack: ExitStack, manifest: Manifest, *, sources_root: Path | None = None, use_system_ca: bool = False) -> DocumentSource`. `export` must place assets under `staging_dir / assets_prefix` and link them with relative paths starting with `assets_prefix`; set `RemoteDocument.content_addressed=True` when `revision` hashes exact content (Git/local) so change detection ignores `last_modified`.
+3. Register the factory in `SOURCE_FACTORIES` in [src/docvendor/bootstrap.py](src/docvendor/bootstrap.py) (enforced by [tests/test_architecture.py](tests/test_architecture.py)).
+4. If the source reads secrets from environment variables, add their prefix to `_SECRET_ENV_PREFIXES` in [src/docvendor/adapters/validation.py](src/docvendor/adapters/validation.py) so `cme` / `az` subprocesses never see them; add any new third-party dependency to `INFRASTRUCTURE` in [tests/test_architecture.py](tests/test_architecture.py).
+5. Add offline unit tests under `tests/adapters/<name>/` and update `.env.example`, `sources.example.yaml`, and this README.
+6. Optionally implement `DocumentProcessor` and wire it in `bootstrap.py`.
+
+### IDE & AI Coding Assistants (VS Code, GitHub Copilot & Claude Code)
+
+This repository includes workspace settings ([.vscode/](.vscode/)), GitHub Copilot customizations (`Chat: Open Customizations`), and Claude Code project memory:
+
+- **Copilot Instructions:** [.github/copilot-instructions.md](.github/copilot-instructions.md) and path-scoped rules under [.github/instructions/](.github/instructions/)
+- **Custom Agents:** [.github/agents/](.github/agents/) (`Docs Sync Operator`, read-only `Architecture Reviewer`, `Source Implementer`)
+- **Skills & Prompts:** [.github/skills/](.github/skills/) (`/docvendor-workflow`, `/add-document-source`, `/quality-gate`) and [.github/prompts/](.github/prompts/) (`/add-manifest-entry`)
+- **Claude Code:** [CLAUDE.md](CLAUDE.md) *(with `CLAUDE.local.md` gitignored for personal overrides)*
+
+Further design & planning docs:
+
+- [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)
+- [docs/IMPROVEMENTS_AND_HARDENING.md](docs/IMPROVEMENTS_AND_HARDENING.md)
+- [docs/ARCHITECTURE_AND_PRODUCT_AUDIT.md](docs/ARCHITECTURE_AND_PRODUCT_AUDIT.md)

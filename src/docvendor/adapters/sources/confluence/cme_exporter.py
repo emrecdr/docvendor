@@ -1,0 +1,280 @@
+"""Runs confluence-markdown-exporter (`cme`) as a subprocess into a staging directory."""
+
+import json
+import logging
+import os
+import posixpath
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
+from pathlib import Path, PurePosixPath
+
+from pydantic import BaseModel, Field, ValidationError
+
+from docvendor.adapters.filesystem import is_file
+from docvendor.adapters.http import ssl_cert_file
+from docvendor.adapters.markdown_utils import (
+    LINK_TARGET_TITLE_RE,
+    MARKDOWN_LINK_OR_IMAGE_RE,
+    LineKind,
+    frontmatter_end_index,
+    iter_markdown_lines,
+    split_inline_code,
+)
+from docvendor.adapters.sources.confluence.settings import ConfluenceSettings, secret_value
+from docvendor.adapters.validation import scrubbed_child_env
+from docvendor.domain.errors import ConfigurationError, ExportError
+from docvendor.domain.models import AttachmentsExportMode, StagedDocument
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_TIMEOUT_SECONDS = 600
+_OUTPUT_TAIL_CHARS = 2000
+_AGENT_EXPORT_DEFAULTS: dict[str, str] = {
+    "CME_EXPORT__PAGE_BREADCRUMBS": "false",
+    "CME_EXPORT__INCLUDE_TOC": "false",
+    "CME_EXPORT__INCLUDE_DOCUMENT_TITLE": "true",
+    "CME_EXPORT__COMMENTS_EXPORT": "none",
+    "CME_EXPORT__PAGE_METADATA_IN_FRONTMATTER": "false",
+    "CME_EXPORT__CONFLUENCE_URL_IN_FRONTMATTER": "none",
+    "CME_EXPORT__PAGE_PROPERTIES_FORMAT": "table",
+    "CME_EXPORT__PAGE_PROPERTIES_REPORT_FORMAT": "frozen",
+    "CME_EXPORT__CONVERT_FONT_COLORS": "false",
+    "CME_EXPORT__CONVERT_STATUS_BADGES": "false",
+    "CME_EXPORT__CONVERT_TEXT_HIGHLIGHTS": "false",
+    "CME_EXPORT__TABLE_FORMAT": "markdown",
+    "CME_EXPORT__TABLE_COLUMN_WIDTH": "compact",
+    "CME_EXPORT__INCLUDE_MACRO": "inline",
+    "CME_CONNECTION_CONFIG__MAX_WORKERS": "4",
+}
+_CME_LOCKFILE_NAME = "confluence-lock.json"
+
+
+def resolve_cme_command() -> list[str]:
+    """Find the `cme` executable of the running virtualenv (fallback: PATH)."""
+    venv_bin = str(Path(sys.executable).parent)
+    executable = shutil.which("cme", path=venv_bin) or shutil.which("cme")
+    if executable is None:
+        raise ConfigurationError(
+            "'cme' executable not found; run 'uv sync' to install confluence-markdown-exporter"
+        )
+    return [executable]
+
+
+@contextmanager
+def cme_config_file(settings: ConfluenceSettings) -> Generator[Path]:
+    """Yield the cme config path.
+
+    If CME_CONFIG_PATH is set, that file is used as-is. Otherwise a temporary app_data.json
+    (mode 0600, inside a private temp dir) is generated from our env vars and deleted afterwards.
+    """
+    if settings.cme_config_path is not None:
+        if not settings.cme_config_path.is_file():
+            raise ConfigurationError(f"CME_CONFIG_PATH does not exist: {settings.cme_config_path}")
+        yield settings.cme_config_path
+        return
+
+    if settings.auth_type == "cloud":
+        credentials = {
+            "username": settings.username or "",
+            "api_token": secret_value(settings.api_token),
+        }
+    else:
+        credentials = {"pat": secret_value(settings.pat)}
+    config = {"auth": {"confluence": {settings.base_url: credentials}}}
+
+    with tempfile.TemporaryDirectory(prefix="docvendor-cme-") as tmp:
+        path = Path(tmp) / "app_data.json"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(config, handle)
+        yield path
+
+
+def _tail(text: str) -> str:
+    return text.strip()[-_OUTPUT_TAIL_CHARS:]
+
+
+class _LockAttachment(BaseModel):
+    path: str
+
+
+class _LockPage(BaseModel):
+    attachments: dict[str, _LockAttachment] = Field(default_factory=dict)
+
+
+class _LockSpace(BaseModel):
+    pages: dict[str, _LockPage] = Field(default_factory=dict)
+
+
+class _LockOrg(BaseModel):
+    spaces: dict[str, _LockSpace] = Field(default_factory=dict)
+
+
+class _CmeLock(BaseModel):
+    """The part of cme's lockfile we read: every attachment cme tried to download."""
+
+    orgs: dict[str, _LockOrg] = Field(default_factory=dict)
+
+    def attachment_paths(self) -> set[str]:
+        return {
+            attachment.path
+            for org in self.orgs.values()
+            for space in org.spaces.values()
+            for page in space.pages.values()
+            for attachment in page.attachments.values()
+        }
+
+
+def _check_attachments_downloaded(staging_dir: Path, assets_prefix: PurePosixPath) -> None:
+    """Raise ExportError when cme tried to download an attachment but did not save it.
+
+    cme logs a failed download as a warning, still links the file, and exits 0. Its lockfile
+    lists every attachment it attempted, so a listed file that is missing failed to download.
+    Without a readable lockfile (e.g. a future cme format) the check is skipped.
+    """
+    lockfile = staging_dir / _CME_LOCKFILE_NAME
+    try:
+        lock = _CmeLock.model_validate_json(lockfile.read_bytes())
+    except (OSError, ValidationError) as exc:
+        logger.debug("Skipping attachment check; cannot read cme lockfile: %s", exc)
+        return
+    prefix = f"{assets_prefix.as_posix().rstrip('/')}/"
+    paths = {posixpath.normpath(raw.replace("\\", "/")) for raw in lock.attachment_paths()}
+    missing = sorted(p for p in paths if p.startswith(prefix) and not is_file(staging_dir / p))
+    if missing:
+        shown = ", ".join(missing[:5]) + (
+            f" (+{len(missing) - 5} more)" if len(missing) > 5 else ""
+        )
+        raise ExportError(
+            f"cme could not download {len(missing)} attachment(s): {shown}. "
+            "The page is retried on the next run (--verbose shows cme's log); if an "
+            "attachment is no longer available upstream, fix the page or set "
+            "defaults.attachments_export: disabled"
+        )
+
+
+def _strip_disabled_attachment_links(text: str, assets_prefix: PurePosixPath) -> str:
+    """Replace dead local attachment links/images when attachments export is disabled."""
+    prefix = f"{assets_prefix.as_posix().rstrip('/')}/"
+    lines = text.splitlines(keepends=True)
+    body_start = frontmatter_end_index(lines)
+    out: list[str] = list(lines[:body_start])
+
+    def _replace(match: re.Match[str]) -> str:
+        bang, label, raw_inner = match.groups()
+        target_match = LINK_TARGET_TITLE_RE.match(raw_inner.strip())
+        if target_match is None:
+            return match.group(0)
+        target = target_match.group("target").removeprefix("./")
+        if not target.startswith(prefix):
+            return match.group(0)
+        kind = "Image" if bang == "!" else "Attachment"
+        label_clean = label.strip()
+        return f"[{kind} omitted: {label_clean}]" if label_clean else f"[{kind} omitted]"
+
+    for kind, line in iter_markdown_lines(lines[body_start:]):
+        if kind is not LineKind.TEXT or "](" not in line:
+            out.append(line)
+            continue
+        out.append(
+            "".join(
+                chunk if is_code else MARKDOWN_LINK_OR_IMAGE_RE.sub(_replace, chunk)
+                for is_code, chunk in split_inline_code(line)
+            )
+        )
+    return "".join(out)
+
+
+class CmeExporter:
+    """Exports one page with `cme pages <url>` using a predictable output layout."""
+
+    def __init__(
+        self,
+        command: Sequence[str],
+        config_path: Path,
+        *,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        attachments_export: AttachmentsExportMode = AttachmentsExportMode.REFERENCED,
+    ) -> None:
+        self._command = list(command)
+        self._config_path = config_path
+        self._timeout_seconds = timeout_seconds
+        self._attachments_export = attachments_export
+
+    def export(
+        self, url: str, page_id: str, staging_dir: Path, assets_prefix: PurePosixPath
+    ) -> StagedDocument:
+        page_template = f"{page_id}.md"
+        attachment_template = (
+            f"{assets_prefix.as_posix()}/{{attachment_file_id}}{{attachment_extension}}"
+        )
+        env = {
+            **scrubbed_child_env(),
+            "CME_CONFIG_PATH": str(self._config_path),
+            "CME_EXPORT__OUTPUT_PATH": str(staging_dir),
+            "CME_EXPORT__PAGE_PATH": page_template,
+            "CME_EXPORT__PAGE_PATH_IF_PARENT": page_template,
+            "CME_EXPORT__PAGE_HREF": "relative",
+            "CME_EXPORT__PAGE_HREF_RELATIVE_ONLY_IF_ANCESTOR_OF": "0",
+            "CME_EXPORT__ATTACHMENT_PATH": attachment_template,
+            "CME_EXPORT__ATTACHMENT_PATH_IF_PARENT": attachment_template,
+            "CME_EXPORT__ATTACHMENT_HREF": "relative",
+            "CME_EXPORT__SKIP_UNCHANGED": "false",
+            "CME_EXPORT__CLEANUP_STALE": "false",
+            "CME_EXPORT__LOCKFILE_NAME": _CME_LOCKFILE_NAME,
+            "CME_EXPORT__ENABLE_JIRA_ENRICHMENT": "false",
+            "CME_EXPORT__EMBED_IMAGES": "false",
+            "CME_EXPORT__ATTACHMENTS_EXPORT": self._attachments_export.value,
+        }
+        for key, value in _AGENT_EXPORT_DEFAULTS.items():
+            env.setdefault(key, value)
+        if ca_file := ssl_cert_file():
+            env.setdefault("CME_CONNECTION_CONFIG__CA_BUNDLE", ca_file)
+        command = [*self._command, "pages", url]
+        logger.debug("Running: %s", " ".join(command))
+        try:
+            completed = subprocess.run(  # noqa: S603 - fixed executable, no shell
+                command,
+                env=env,
+                cwd=staging_dir,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                errors="replace",  # undecodable output must not abort the whole run
+                timeout=self._timeout_seconds,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ExportError(f"cannot run cme: {exc}") from exc
+
+        if completed.stdout:
+            logger.debug("cme stdout:\n%s", completed.stdout)
+        if completed.stderr:
+            logger.debug("cme stderr:\n%s", completed.stderr)
+        output = completed.stderr or completed.stdout
+        if completed.returncode != 0:
+            raise ExportError(f"cme exited with code {completed.returncode}: {_tail(output)}")
+
+        markdown_file = staging_dir / page_template
+        if not markdown_file.is_file():
+            raise ExportError(f"cme finished but did not create {page_template}: {_tail(output)}")
+        assets_dir = staging_dir / assets_prefix
+        if self._attachments_export is AttachmentsExportMode.REFERENCED:
+            _check_attachments_downloaded(staging_dir, assets_prefix)
+        if self._attachments_export is AttachmentsExportMode.DISABLED and not assets_dir.is_dir():
+            try:
+                raw_md = markdown_file.read_text(encoding="utf-8")
+                cleaned_md = _strip_disabled_attachment_links(raw_md, assets_prefix)
+                if cleaned_md != raw_md:
+                    markdown_file.write_text(cleaned_md, encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise ExportError(f"cannot clean staged file {page_template}: {exc}") from exc
+        return StagedDocument(
+            markdown_file=markdown_file,
+            assets_dir=assets_dir if assets_dir.is_dir() else None,
+        )

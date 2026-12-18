@@ -1,0 +1,53 @@
+# docvendor
+
+Syncs documentation from **Confluence** (Cloud & Data Center), **Azure DevOps Git repositories**, and **local Markdown files** (`LOCAL_DOCS_ROOT`, manifest-relative `path:`, or `collections:` with `source: local`) into repository-local, AI-agent-friendly Markdown (`sources.yaml` -> `docs/*.md`, `metadata.yaml`, optional `llms.txt`, and optional `llms-full.txt`).
+
+The CLI command is `docvendor` (`docvendor.cli:app`).
+
+This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI defaults to `./sources.yaml`, so pass `--sources <file>` when running it here. `docs/` holds the project's own design docs, not synced output.
+
+## Toolchain & Rules
+
+- **Python:** 3.13 only. Use `type X = ...`, `StrEnum`, `Self`, and `match`/`case` where they improve clarity.
+- **Dependencies:** `uv` only (never call `pip`). Preserve `[tool.uv] exclude-newer = "P3D"` in `pyproject.toml`.
+- **Quality gate (run after code edits):**
+  - `uv run ruff format --check .`
+  - `uv run ruff check .`
+  - `uv run pyrefly check` (0 errors, 0 `# type: ignore`, avoid `Any`)
+  - `uv run pytest --cov=docvendor --cov-report=term-missing --cov-fail-under=90`
+  - `uv lock --check`
+- **Common user commands:**
+  - `uv run docvendor --doctor` (validate manifest, collections, metadata, credentials, `cme`/`az` tooling, and local source files)
+  - `uv run docvendor --dry-run` (preview planned sync actions)
+  - `uv run docvendor` (sync changed documents cleanly)
+  - `uv run docvendor --check --format markdown` (CI drift/freshness gate; exits `3` on drift or updates)
+
+## Architecture (Inward Dependencies Only)
+
+`tests/test_architecture.py` enforces layer boundaries via AST inspection:
+
+1. `src/docvendor/domain/` — frozen dataclasses (`slots=True`; `SyncState` is the one mutable aggregate), pure rules (`decide()`), and `SyncError` hierarchy (`ConfigurationError`, `RemoteDocumentError`, `ExportError`). **Stdlib only (no `subprocess`); never imports `application/`.**
+2. `src/docvendor/application/` — `typing.Protocol` ports (`DocumentSource`, `DocumentProcessor`, `DocumentWriter`, `StateRepository`), `SyncService`, `manifest_ops`. **Imports `domain/` and stdlib only (no `subprocess`).**
+3. `src/docvendor/adapters/` — YAML manifest/state loaders, atomic filesystem & root-containment helpers, shared HTTP retries/TLS/origin helpers, Markdown hygiene/provenance/cross-link processors, `llms.txt` / `llms-full.txt` writer, and source adapters (`sources/confluence/`, `sources/azure_devops/`, `sources/local/`).
+4. `src/docvendor/bootstrap.py` — thin composition root (`SOURCE_FACTORIES`, `ExitStack`, `run_doctor`, `run_sync`).
+5. `src/docvendor/cli.py` — Typer CLI, logging, Table/JSON/Markdown output, SIGTERM handling, exit codes (`0` ok, `1` any `FAILED` document — takes precedence over `3`, `2` `ConfigurationError`, failed `--doctor`, or `llms.txt` / `llms-full.txt` write failure after a sync (summary still printed), `3` `--check` found changes or drift, `130` SIGINT/SIGTERM).
+
+## Sync Pipeline
+
+1. `load_manifest` -> expand local `collections` (only when `--source` is unset or `local`) -> `filter_manifest` (`--source`, `--only`) -> build only the sources the filtered manifest uses -> `validate_entries` (each source's `validate` plus a `canonical_key` duplicate check).
+2. Per entry (`SyncService._sync_entry`): `fetch_remote` (metadata only) -> `is_safe_relative_id` -> `decide()` -> `export` into a writer staging dir -> processors in fixed order `AgentMarkdownProcessor` -> `CrossLinkProcessor` -> `ProvenanceProcessor` (only if `provenance_frontmatter`) -> SHA-256 of the processed bytes -> `install`.
+3. After the run (never on `--dry-run`/`--check`), state is reloaded and `llms.txt` / `llms-full.txt` are regenerated (written only when their content changed); skipped when `--source` excluded the manifest's `collections`.
+
+- Confluence checks metadata over the REST API (httpx) but exports through the `cme` CLI subprocess, so `--use-system-ca` covers httpx only. Azure DevOps uses the Git REST API for both. Local hashes source bytes plus referenced assets as its `revision`.
+- With `--concurrency > 1`, step 2 runs on a `ThreadPoolExecutor` sharing one source instance per kind; only the main thread commits state. Keep `fetch_remote`, `export`, and `process` free of shared mutable state.
+- `CrossLinkProcessor` resolves links against the full (unfiltered) manifest and the state loaded *before* the run, so `--only` runs still rewrite links to other synced docs.
+- `content_sha256` hashes post-processor output and records carry no processor version: changing processor output does not re-export unchanged docs; regenerate with `--force`.
+
+## Engineering & Security Guardrails
+
+- Prioritize clarity over cleverness. Avoid single-use wrappers, speculative abstractions, or extra frameworks.
+- Never log, print, or commit secrets (`.env`, API tokens, PATs, temporary `cme` `app_data.json`). Format Pydantic errors with `include_input=False`.
+- Keep all tests offline and deterministic (fakes, `respx`, `fake_cme`, `fake_az`).
+- Do **not** modify `docs/gemini-code-1796981350689.md` (original immutable spec).
+- When CLI options, exit codes, or env vars change, update `README.md`, `.env.example`, and `sources.example.yaml` to match `src/docvendor/cli.py`, the source `settings.py` modules, and `adapters/http.py` (`SSL_CERT_FILE`).
+- Before asking the user a question or requesting a decision, research, analyze, and validate the codebase first; present meaningful options with trade-offs and a clear, reasoned recommendation.

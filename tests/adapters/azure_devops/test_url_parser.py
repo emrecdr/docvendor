@@ -1,0 +1,140 @@
+"""Unit tests for Azure DevOps Git URL parser."""
+
+import pytest
+
+from docvendor.adapters.sources.azure_devops.url_parser import (
+    RepoFileRef,
+    parse_repo_file_url,
+)
+from docvendor.domain.errors import ConfigurationError
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (
+            "https://dev.azure.com/org/proj/_git/repo?path=/docs/guide.md&version=GBmain",
+            RepoFileRef(
+                org_url="https://dev.azure.com/org",
+                project="proj",
+                repository="repo",
+                file_path="/docs/guide.md",
+                version="main",
+                version_type="branch",
+            ),
+        ),
+        (
+            "https://dev.azure.com/org/_git/proj?path=README.md&version=GTv1.0",
+            RepoFileRef(
+                org_url="https://dev.azure.com/org",
+                project="proj",
+                repository="proj",
+                file_path="/README.md",
+                version="v1.0",
+                version_type="tag",
+            ),
+        ),
+        (
+            "https://dev.azure.com/org/My%20Proj/_git/repo?path=%2Fdocs%2Fsub%2Fa.md&version=GCabc123",
+            RepoFileRef(
+                org_url="https://dev.azure.com/org",
+                project="My Proj",
+                repository="repo",
+                file_path="/docs/sub/a.md",
+                version="abc123",
+                version_type="commit",
+            ),
+        ),
+        (
+            "https://org.visualstudio.com/proj/_git/repo?path=/README.md",
+            RepoFileRef(
+                org_url="https://org.visualstudio.com",
+                project="proj",
+                repository="repo",
+                file_path="/README.md",
+            ),
+        ),
+        (
+            "https://org.visualstudio.com/_git/proj?path=/README.md",
+            RepoFileRef(
+                org_url="https://org.visualstudio.com",
+                project="proj",
+                repository="proj",
+                file_path="/README.md",
+            ),
+        ),
+        (
+            "https://org.visualstudio.com/DefaultCollection/proj/_git/repo?path=/README.md",
+            RepoFileRef(
+                org_url="https://org.visualstudio.com/DefaultCollection",
+                project="proj",
+                repository="repo",
+                file_path="/README.md",
+            ),
+        ),
+        (
+            "https://dev.azure.com/org/proj/_git/repo?path=/docs/C++Guide.md&version=GBfeat/a+b",
+            RepoFileRef(
+                org_url="https://dev.azure.com/org",
+                project="proj",
+                repository="repo",
+                file_path="/docs/C++Guide.md",
+                version="feat/a+b",
+                version_type="branch",
+            ),
+        ),
+    ],
+)
+def test_parse_repo_file_url_valid(url: str, expected: RepoFileRef) -> None:
+    assert parse_repo_file_url(url) == expected
+
+
+def test_repo_file_ref_document_id() -> None:
+    ref1 = parse_repo_file_url("https://dev.azure.com/org1/proj/_git/repo?path=/docs/guide.md")
+    ref2 = parse_repo_file_url("https://dev.azure.com/org2/proj/_git/repo?path=/docs/guide.md")
+    ref_vs = parse_repo_file_url("https://acme.visualstudio.com/proj/_git/repo?path=/docs/guide.md")
+    assert ref1.document_id == "org1/proj/repo/docs/guide.md"
+    assert ref2.document_id == "org2/proj/repo/docs/guide.md"
+    assert ref_vs.document_id == "acme/proj/repo/docs/guide.md"
+    assert ref1.document_id != ref2.document_id
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://dev.azure.com/org/proj/repo?path=/README.md",
+        "https://dev.azure.com/org/proj/_git/repo",
+        "https://dev.azure.com/org/proj/_git/repo?path=/../secret.md",
+        "https://dev.azure.com/org/proj/_git/repo?path=/",
+        "https://dev.azure.com/org/proj/_git/repo?path=/README.md&version=XYmain",
+        "https://dev.azure.com/org/proj/_git/repo?path=/README.md&version=GB",
+        "https://dev.azure.com/org/proj/_git/repo/extra?path=/README.md",
+        "https://dev.azure.com/_git/repo?path=/README.md",
+        "https://org.visualstudio.com/a/b/c/_git/repo?path=/README.md",
+        "https://attacker.example/org/proj/_git/repo?path=/README.md",
+        "http://dev.azure.com/org/proj/_git/repo?path=/README.md",
+        "https://dev.azure.com:8443/org/proj/_git/repo?path=/README.md",
+        "https://dev.azure.com/org/%2e%2e/_git/%2e%2e?path=/a.md",
+        "https://dev.azure.com/org/a%2fb/_git/repo?path=/a.md",
+        "https://dev.azure.com/org/%20/_git/repo?path=/a.md",
+        "https://dev.azure.com/org/proj/_git/repo?path=/docs/%20/a.md",
+        "https://a.b.visualstudio.com/proj/_git/repo?path=/a.md",
+    ],
+)
+def test_parse_repo_file_url_invalid(url: str) -> None:
+    with pytest.raises(ConfigurationError):
+        parse_repo_file_url(url)
+
+
+def test_parse_repo_file_url_custom_on_prem_server() -> None:
+    url = "https://ado.corp:8443/tfs/DefaultCollection/Proj/_git/Repo?path=/docs/C++Guide.md"
+    ref = parse_repo_file_url(url, allowed_org_url="https://ado.corp:8443/tfs/DefaultCollection")
+    assert ref == RepoFileRef(
+        org_url="https://ado.corp:8443/tfs/DefaultCollection",
+        project="Proj",
+        repository="Repo",
+        file_path="/docs/C++Guide.md",
+    )
+
+    with pytest.raises(ConfigurationError):
+        parse_repo_file_url(url, allowed_org_url="https://ado.corp:8443/tfs/OtherCollection")

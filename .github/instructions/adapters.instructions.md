@@ -1,0 +1,17 @@
+---
+name: "Adapters & Source Integrations"
+description: "Reuse shared HTTP/TLS, URL validation, filesystem, and Markdown helpers and enforce security boundaries across adapters/."
+applyTo: "src/docvendor/adapters/**/*.py"
+---
+
+# Adapter Implementation Guidelines
+
+- **Reuse shared adapter helpers instead of duplicating logic:**
+  - `docvendor.adapters.http`: `get_with_retries`, `ensure_ok_response`, `build_ssl_context`, `ssl_cert_file`, `effective_port`, `url_origin`, `REQUEST_TIMEOUT_SECONDS`.
+  - `docvendor.adapters.validation`: `validate_http_url`, `secret_value`, `format_validation_error`, `scrubbed_child_env`.
+  - `docvendor.adapters.filesystem`: `atomic_write_bytes`, `ensure_within_root`, `is_file`.
+  - `docvendor.adapters.markdown_utils`: `LineKind`, `parse_frontmatter`, `frontmatter_end_index`, `iter_markdown_lines`, `extract_first_h1`, `strip_html_comment_line`, `split_inline_code`, `LINK_TARGET_TITLE_RE`, `REF_DEF_RE`, `MARKDOWN_LINK_OR_IMAGE_RE`, `LINK_LABEL_PART` / `LINK_DESTINATION_PART` (building blocks for new link regexes), `THEMATIC_BREAK_RE`, `GENERATED_BANNER_PREFIX`.
+- **Network & URL security:** Set `follow_redirects=False` on every `httpx.Client` (treat `3xx` as explicit auth/SSO/URL errors). Enforce scheme/host/port/prefix checks before sending credentials, reject decoded `.` / `..` / `\` / `\x00` segments, and check `ensure_within_root` before reading or writing local files.
+- **Subprocess safety:** Pass `stdin=subprocess.DEVNULL`, `errors="replace"`, `check=False`, explicit timeouts, and pass `env=scrubbed_child_env()` so child processes never see `CONFLUENCE_*` / `AZURE_DEVOPS_*` keys (add a new source's secret prefix to `_SECRET_ENV_PREFIXES` in `adapters/validation.py`). Create temporary credential files with mode `0600` inside `tempfile.TemporaryDirectory`.
+- **Boundary typing & error translation:** Validate external YAML/JSON/env payloads with Pydantic v2 (`extra="forbid"` for the files the tool owns, `sources.yaml` and `metadata.yaml`; remote JSON response models keep Pydantic's default and `BaseSettings` env models use `extra="ignore"`; format errors with `include_input=False`), narrow dict keys/values at the boundary (avoid `Any` escaping), and translate `OSError`, `UnicodeDecodeError`, `yaml.YAMLError`, `ValidationError`, and `httpx.TransportError` into `ConfigurationError`, `RemoteDocumentError`, or `ExportError`.
+- **Azure DevOps URL parsing:** Parse query strings with RFC 3986 `unquote` (not `parse_qs`) so literal `+` characters in paths and branches (e.g. `C++Guide.md`) are preserved.

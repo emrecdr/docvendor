@@ -1,0 +1,144 @@
+"""Local filesystem adapter: atomic writes and installing staged documents."""
+
+import os
+import shutil
+import tempfile
+import uuid
+from collections.abc import Generator
+from contextlib import contextmanager
+from pathlib import Path, PurePosixPath
+
+from docvendor.domain.errors import ExportError, SyncError
+from docvendor.domain.models import StagedDocument
+
+FILE_MODE = 0o644
+
+
+def ensure_within_root(
+    root: Path,
+    candidate: Path,
+    label: str,
+    *,
+    allow_root: bool,
+    error_cls: type[SyncError] = ExportError,
+) -> None:
+    """Verify `candidate` resolves inside `root`, raising `error_cls` on escape."""
+    try:
+        root_resolved = root.resolve()
+        resolved = candidate.resolve()
+    except (OSError, ValueError) as exc:  # e.g. a NUL byte in a path taken from a Markdown link
+        raise error_cls(f"{label} cannot be resolved: {exc}") from exc
+    if not resolved.is_relative_to(root_resolved) or (not allow_root and resolved == root_resolved):
+        raise error_cls(f"{label} escapes target root {root}: {candidate}")
+
+
+def is_file(path: Path) -> bool:
+    """`Path.is_file()` that treats a name the OS rejects (e.g. too long) as missing."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Write `data` to `path` so that readers never see a partially written file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        tmp_path.chmod(FILE_MODE)  # mkstemp creates 0600 files
+        tmp_path.replace(path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+class LocalDocumentWriter:
+    """DocumentWriter that saves documents below `root` (the manifest directory)."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+
+    def exists(self, destination: PurePosixPath) -> bool:
+        target = self._root / destination
+        try:
+            self._ensure_within_root(target, "destination file", allow_root=False)
+            return target.is_file()
+        except ExportError:
+            return False
+
+    def read_bytes(self, destination: PurePosixPath) -> bytes | None:
+        target = self._root / destination
+        try:
+            self._ensure_within_root(target, "destination file", allow_root=False)
+            return target.read_bytes() if target.is_file() else None
+        except (OSError, ExportError):
+            return None
+
+    @contextmanager
+    def staging(self) -> Generator[Path]:
+        with tempfile.TemporaryDirectory(prefix="docvendor-") as tmp:
+            yield Path(tmp)
+
+    def _ensure_within_root(self, candidate: Path, label: str, *, allow_root: bool) -> None:
+        ensure_within_root(self._root, candidate, label, allow_root=allow_root)
+
+    def install(
+        self,
+        staged: StagedDocument,
+        destination: PurePosixPath,
+        assets_destination: PurePosixPath,
+    ) -> None:
+        target_file = self._root / destination
+        target_assets = self._root / assets_destination
+        self._ensure_within_root(target_file.parent, "destination directory", allow_root=True)
+        self._ensure_within_root(target_file, "destination file", allow_root=False)
+        self._ensure_within_root(target_assets, "assets directory", allow_root=False)
+        try:
+            markdown_bytes = staged.markdown_file.read_bytes()
+            if staged.assets_dir is not None and staged.assets_dir.is_dir():
+                self._install_with_assets(
+                    target_file, target_assets, staged.assets_dir, markdown_bytes
+                )
+            else:
+                atomic_write_bytes(target_file, markdown_bytes)
+                if target_assets.exists():
+                    shutil.rmtree(target_assets)
+        except OSError as exc:
+            raise ExportError(f"cannot write {destination}: {exc}") from exc
+
+    def _install_with_assets(
+        self,
+        target_file: Path,
+        target_assets: Path,
+        staged_assets: Path,
+        markdown_bytes: bytes,
+    ) -> None:
+        target_assets.parent.mkdir(parents=True, exist_ok=True)
+        new_assets = Path(
+            tempfile.mkdtemp(dir=target_assets.parent, prefix=f".{target_assets.name}.new.")
+        )
+        old_assets: Path | None = None
+        try:
+            shutil.copytree(staged_assets, new_assets, dirs_exist_ok=True)
+            atomic_write_bytes(target_file, markdown_bytes)
+            if target_assets.exists():
+                old_assets = (
+                    target_assets.parent / f".{target_assets.name}.old.{uuid.uuid4().hex[:8]}"
+                )
+                target_assets.replace(old_assets)
+            try:
+                new_assets.replace(target_assets)
+            except BaseException:
+                if old_assets is not None and old_assets.exists() and not target_assets.exists():
+                    old_assets.replace(target_assets)
+                raise
+        except BaseException:
+            shutil.rmtree(new_assets, ignore_errors=True)
+            raise
+        if old_assets is not None and old_assets.exists():
+            shutil.rmtree(old_assets, ignore_errors=True)

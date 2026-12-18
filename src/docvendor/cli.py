@@ -1,0 +1,318 @@
+"""Command-line interface (presentation layer)."""
+
+import json
+import logging
+import os
+import signal
+import sys
+import threading
+from collections.abc import Sequence
+from enum import StrEnum
+from pathlib import Path
+from types import FrameType
+from typing import Annotated, Literal
+
+import typer
+
+from docvendor.bootstrap import RunOptions, run_doctor, run_sync
+from docvendor.domain.errors import ConfigurationError
+from docvendor.domain.models import (
+    DoctorReport,
+    DocumentResult,
+    SourceKind,
+    SyncReport,
+    SyncStatus,
+)
+
+EXIT_OK = 0
+EXIT_FAILURES = 1
+EXIT_CONFIG_ERROR = 2
+EXIT_DRIFT_OR_CHANGES = 3
+EXIT_INTERRUPTED = 130
+DEFAULT_SOURCES = Path("sources.yaml")
+
+_STATUS_COLORS: dict[str, str] = {
+    SyncStatus.CREATED.value: typer.colors.GREEN,
+    SyncStatus.UPDATED.value: typer.colors.CYAN,
+    SyncStatus.SKIPPED.value: typer.colors.BRIGHT_BLACK,
+    SyncStatus.DRIFTED.value: typer.colors.YELLOW,
+    SyncStatus.FAILED.value: typer.colors.RED,
+    "OK": typer.colors.GREEN,
+    "FAIL": typer.colors.RED,
+}
+
+
+class OutputFormat(StrEnum):
+    """Supported CLI summary output formats."""
+
+    TABLE = "table"
+    JSON = "json"
+    MARKDOWN = "markdown"
+
+
+_APP_HELP = (
+    "Sync documentation from Confluence, Azure DevOps Repos, and local Markdown files "
+    "to AI-ready local Markdown files."
+)
+
+logger = logging.getLogger("docvendor")
+app = typer.Typer(
+    add_completion=False,
+    help=_APP_HELP,
+)
+
+
+def configure_logging(*, verbose: bool) -> None:
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format="%(levelname)s %(name)s: %(message)s",
+        force=True,
+    )
+    if not verbose:
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
+def _format_json(report: SyncReport) -> str:
+    payload = {
+        "dry_run": report.dry_run,
+        "elapsed_seconds": report.elapsed_seconds,
+        "totals": {status.value.lower(): report.count(status) for status in SyncStatus},
+        "stale_urls": list(report.stale_urls),
+        "pruned": report.pruned,
+        "index_error": report.index_error,
+        "results": [
+            {
+                "status": result.status.value,
+                "destination": result.destination.as_posix(),
+                "url": result.url,
+                "message": result.message,
+                "elapsed_seconds": result.elapsed_seconds,
+            }
+            for result in report.results
+        ],
+    }
+    return json.dumps(payload, indent=2)
+
+
+def _format_grid(
+    title: str,
+    column_header: str,
+    rows: Sequence[tuple[str, str, str]],
+    output_format: Literal[OutputFormat.TABLE, OutputFormat.MARKDOWN],
+    *,
+    color: bool = False,
+) -> list[str]:
+    if output_format is OutputFormat.MARKDOWN:
+        lines = [f"### {title}", "", f"| Status | {column_header} | Details |", "|---|---|---|"]
+        for status, col, details in rows:
+            col_safe = col.replace("|", "\\|")
+            det_safe = " ".join(details.splitlines()).replace("|", "\\|")
+            lines.append(f"| {status} | `{col_safe}` | {det_safe} |")
+        return lines
+
+    width = max([len(column_header), *(len(col) for _, col, _ in rows)])
+    lines = [title, f"{'STATUS':<8}  {column_header.upper():<{width}}  DETAILS"]
+    for status, col, details in rows:
+        det = " ".join(details.splitlines())
+        padded = f"{status:<8}"
+        if color and (fg := _STATUS_COLORS.get(status)) is not None:
+            padded = typer.style(padded, fg=fg)
+        lines.append(f"{padded}  {col:<{width}}  {det}")
+    return lines
+
+
+def format_report(
+    report: SyncReport,
+    output_format: OutputFormat = OutputFormat.TABLE,
+    *,
+    color: bool = False,
+) -> str:
+    match output_format:
+        case OutputFormat.JSON:
+            return _format_json(report)
+        case OutputFormat.TABLE | OutputFormat.MARKDOWN as grid_format:
+            title = "Sync summary (dry run, nothing written)" if report.dry_run else "Sync summary"
+            rows = [(r.status.value, r.destination.as_posix(), r.message) for r in report.results]
+            lines = _format_grid(title, "Destination", rows, grid_format, color=color)
+            totals = ", ".join(
+                f"{status.value.lower()}={report.count(status)}" for status in SyncStatus
+            )
+            totals_line = f"Totals: {totals} ({report.elapsed_seconds:.2f}s)"
+            if grid_format is OutputFormat.MARKDOWN:
+                lines.extend(["", f"**Totals:** {totals} ({report.elapsed_seconds:.2f}s)"])
+            else:
+                lines.append(totals_line)
+            # Markdown: a blank line keeps each note from joining the previous paragraph.
+            gap = "\n" if grid_format is OutputFormat.MARKDOWN else ""
+            if report.stale_urls:
+                action = "removed" if report.pruned else "found (use --prune-metadata to remove)"
+                lines.append(f"{gap}Stale metadata entries {action}: {len(report.stale_urls)}")
+            if report.index_error is not None:
+                lines.append(f"{gap}Index not updated: {report.index_error}")
+            return "\n".join(lines)
+
+
+def format_doctor_report(
+    report: DoctorReport,
+    output_format: OutputFormat = OutputFormat.TABLE,
+    *,
+    color: bool = False,
+) -> str:
+    match output_format:
+        case OutputFormat.JSON:
+            return json.dumps(
+                {
+                    "ok": report.ok,
+                    "checks": [
+                        {"name": c.name, "ok": c.ok, "detail": c.detail} for c in report.checks
+                    ],
+                },
+                indent=2,
+            )
+        case OutputFormat.TABLE | OutputFormat.MARKDOWN as grid_format:
+            rows = [("OK" if c.ok else "FAIL", c.name, c.detail) for c in report.checks]
+            return "\n".join(
+                _format_grid("Pre-flight doctor report", "Check", rows, grid_format, color=color)
+            )
+
+
+@app.command()
+def main(
+    *,
+    sources: Annotated[
+        Path, typer.Option("--sources", help="Path to the input YAML manifest.")
+    ] = DEFAULT_SOURCES,
+    metadata: Annotated[
+        Path | None,
+        typer.Option(
+            "--metadata",
+            help="Path to the sync state file (defaults to metadata.yaml beside --sources).",
+        ),
+    ] = None,
+    source: Annotated[
+        SourceKind | None,
+        typer.Option("--source", help="Sync only entries from this source kind."),
+    ] = None,
+    only: Annotated[
+        list[str] | None,
+        typer.Option("--only", help="Sync only destination paths matching this glob (repeatable)."),
+    ] = None,
+    concurrency: Annotated[
+        int,
+        typer.Option(
+            "--concurrency", min=1, help="Max concurrent workers for metadata checks and exports."
+        ),
+    ] = 1,
+    use_system_ca: Annotated[
+        bool,
+        typer.Option(
+            "--use-system-ca",
+            help="Trust the OS certificate store for httpx (cme uses SSL_CERT_FILE).",
+        ),
+    ] = False,
+    doctor: Annotated[
+        bool,
+        typer.Option(
+            "--doctor",
+            help=(
+                "Validate manifest, collections, metadata, credentials, tooling, and "
+                "local source files without syncing."
+            ),
+        ),
+    ] = False,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Report planned changes without writing files.")
+    ] = False,
+    check: Annotated[
+        bool,
+        typer.Option(
+            "--check",
+            help="Dry-run CI gate; exit with code 3 if any doc changed or drifted locally.",
+        ),
+    ] = False,
+    force: Annotated[
+        bool, typer.Option("--force", help="Re-export every document, ignoring change detection.")
+    ] = False,
+    prune_metadata: Annotated[
+        bool, typer.Option("--prune-metadata", help="Remove metadata entries not in the manifest.")
+    ] = False,
+    output_format: Annotated[
+        OutputFormat,
+        typer.Option("--format", help="Summary output format: table, json, or markdown."),
+    ] = OutputFormat.TABLE,
+    verbose: Annotated[
+        bool,
+        typer.Option("--verbose", help="Enable debug logging (including source adapter details)."),
+    ] = False,
+) -> None:
+    """Sync documentation sources listed in the manifest into local Markdown files."""
+    configure_logging(verbose=verbose)
+
+    def _progress(result: DocumentResult, idx: int, total: int) -> None:
+        timing = f" ({result.elapsed_seconds:.2f}s)" if result.elapsed_seconds is not None else ""
+        typer.echo(
+            f"[{idx}/{total}] {result.status.value} {result.destination.as_posix()}{timing}",
+            err=True,
+        )
+
+    progress_cb = (
+        _progress if sys.stderr.isatty() and output_format is not OutputFormat.JSON else None
+    )
+    options = RunOptions(
+        sources_file=sources,
+        metadata_file=metadata,
+        dry_run=dry_run or check,
+        force=force,
+        prune_metadata=prune_metadata,
+        source_filter=source,
+        only_patterns=tuple(only or ()),
+        concurrency=concurrency,
+        use_system_ca=use_system_ca,
+        on_document_done=progress_cb,
+    )
+
+    def _handle_sigterm(_signum: int, _frame: FrameType | None) -> None:
+        raise KeyboardInterrupt
+
+    def _emit_json_error(message: str, exit_code: int) -> None:
+        if output_format is OutputFormat.JSON:
+            typer.echo(
+                json.dumps({"ok": False, "error": message, "exit_code": exit_code}, indent=2)
+            )
+
+    use_color = (
+        sys.stdout.isatty()
+        and not os.environ.get("NO_COLOR")
+        and output_format is OutputFormat.TABLE
+    )
+    previous_sigterm = (
+        signal.signal(signal.SIGTERM, _handle_sigterm)
+        if threading.current_thread() is threading.main_thread()
+        else None
+    )
+    try:
+        if doctor:
+            doctor_report = run_doctor(options)
+            typer.echo(format_doctor_report(doctor_report, output_format, color=use_color))
+            raise typer.Exit(EXIT_OK if doctor_report.ok else EXIT_CONFIG_ERROR)
+        report = run_sync(options)
+    except ConfigurationError as exc:
+        logger.error("%s", exc)
+        _emit_json_error(str(exc), EXIT_CONFIG_ERROR)
+        raise typer.Exit(EXIT_CONFIG_ERROR) from exc
+    except KeyboardInterrupt:
+        msg = "Interrupted; documents completed so far were saved"
+        logger.error(msg)
+        _emit_json_error(msg, EXIT_INTERRUPTED)
+        raise typer.Exit(EXIT_INTERRUPTED) from None
+    finally:
+        if previous_sigterm is not None:
+            signal.signal(signal.SIGTERM, previous_sigterm)
+    typer.echo(format_report(report, output_format, color=use_color))
+    if report.has_failures:
+        raise typer.Exit(EXIT_FAILURES)
+    if report.index_error is not None:
+        raise typer.Exit(EXIT_CONFIG_ERROR)
+    if check and report.has_drift_or_changes:
+        raise typer.Exit(EXIT_DRIFT_OR_CHANGES)
+    raise typer.Exit(EXIT_OK)

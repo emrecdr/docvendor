@@ -1,0 +1,57 @@
+trigger: none
+
+schedules:
+  - cron: "0 6 * * 1-5"
+    displayName: Weekday morning documentation sync
+    branches:
+      include:
+        - main
+    always: true
+
+pool:
+  vmImage: ubuntu-latest
+
+steps:
+  - checkout: self
+    persistCredentials: true
+    fetchDepth: 1
+
+  - task: UsePythonVersion@0
+    inputs:
+      versionSpec: "3.13"
+
+  - script: |
+      python -m pip install --upgrade uv
+      uv sync --locked --no-dev
+    displayName: Install dependencies with uv
+
+  # Uses AzureCLI@2 workload identity federation (az account get-access-token) — zero ADO PATs needed.
+  # Requires adding Confluence variables in a pipeline Variable Group if your manifest includes Confluence pages.
+  - task: AzureCLI@2
+    displayName: Sync remote documentation
+    inputs:
+      azureSubscription: "your-ado-oidc-service-connection"
+      scriptType: bash
+      scriptLocation: inlineScript
+      inlineScript: |
+        set -euo pipefail
+        uv run --no-sync docvendor --format markdown
+    env:
+      CONFLUENCE_BASE_URL: $(CONFLUENCE_BASE_URL)
+      CONFLUENCE_AUTH_TYPE: $(CONFLUENCE_AUTH_TYPE)
+      CONFLUENCE_USERNAME: $(CONFLUENCE_USERNAME)
+      CONFLUENCE_API_TOKEN: $(CONFLUENCE_API_TOKEN)
+      CONFLUENCE_PAT: $(CONFLUENCE_PAT)  # Data Center only
+
+  - script: |
+      set -euo pipefail
+      if [[ -z "$(git status --porcelain)" ]]; then
+        echo "No documentation updates."
+        exit 0
+      fi
+      git config user.name "docvendor-bot"
+      git config user.email "docvendor-bot@example.invalid"
+      git add -A
+      git commit -m "chore(docs): sync remote documentation [skip ci]"
+      git push origin HEAD:main
+    displayName: Commit synced documentation changes

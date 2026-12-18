@@ -1,0 +1,158 @@
+"""Read-only Confluence REST lookups ("heartbeat"): page id, title, version, timestamp."""
+
+import time
+from collections.abc import Callable
+from datetime import UTC
+
+import httpx
+from pydantic import AliasChoices, AwareDatetime, BaseModel, Field, ValidationError
+
+from docvendor.adapters.http import (
+    REQUEST_TIMEOUT_SECONDS,
+    build_ssl_context,
+    ensure_ok_response,
+    get_with_retries,
+)
+from docvendor.adapters.sources.confluence.settings import (
+    AuthType,
+    ConfluenceSettings,
+    secret_value,
+)
+from docvendor.adapters.sources.confluence.url_parser import (
+    PageIdRef,
+    PageRef,
+    SpaceTitleRef,
+)
+from docvendor.domain.errors import RemoteDocumentError
+from docvendor.domain.models import RemoteDocument
+
+_STATUS_MESSAGES = {
+    401: "HTTP 401: authentication failed (check credentials)",
+    403: "HTTP 403: permission denied",
+    404: "HTTP 404: page not found (deleted, moved or no access)",
+}
+
+
+class _PageVersion(BaseModel):
+    number: int
+    timestamp: AwareDatetime = Field(validation_alias=AliasChoices("createdAt", "when"))
+
+
+class _ConfluencePage(BaseModel):
+    page_id: str = Field(alias="id")
+    title: str
+    version: _PageVersion
+
+    def to_remote(self) -> RemoteDocument:
+        return RemoteDocument(
+            document_id=self.page_id,
+            title=self.title,
+            revision=str(self.version.number),
+            last_modified=self.version.timestamp.astimezone(UTC),
+        )
+
+
+class _DataCenterSearch(BaseModel):
+    results: list[_ConfluencePage]
+
+
+def create_http_client(
+    settings: ConfluenceSettings, *, use_system_ca: bool = False
+) -> httpx.Client:
+    """httpx client with auth, JSON accept header and a 10 s timeout."""
+    headers = {"Accept": "application/json"}
+    auth: httpx.Auth | None = None
+    if settings.auth_type == "cloud":
+        auth = httpx.BasicAuth(settings.username or "", secret_value(settings.api_token))
+    else:
+        headers["Authorization"] = f"Bearer {secret_value(settings.pat)}"
+    return httpx.Client(
+        base_url=settings.base_url,
+        auth=auth,
+        headers=headers,
+        timeout=httpx.Timeout(REQUEST_TIMEOUT_SECONDS),
+        follow_redirects=False,
+        verify=build_ssl_context(use_system_ca=use_system_ca),
+    )
+
+
+class ConfluenceApiClient:
+    """Fetches page metadata without downloading the body or attachments."""
+
+    def __init__(
+        self,
+        client: httpx.Client,
+        auth_type: AuthType,
+        *,
+        max_retries: int = 3,
+        sleep: Callable[[float], None] = time.sleep,
+        jitter: Callable[[], float] | None = None,
+    ) -> None:
+        self._client = client
+        self._auth_type = auth_type
+        self._max_retries = max_retries
+        self._sleep = sleep
+        self._jitter = jitter
+
+    def get_page(self, ref: PageRef) -> RemoteDocument:
+        match ref:
+            case SpaceTitleRef():
+                return self._get_page_by_title(ref)
+            case PageIdRef():
+                return self._get_page_by_id(ref)
+
+    def _get_page_by_id(self, ref: PageIdRef) -> RemoteDocument:
+        if self._auth_type == "cloud":
+            data = self._get_json(f"/wiki/api/v2/pages/{ref.page_id}")
+        else:
+            data = self._get_json(f"/rest/api/content/{ref.page_id}", params={"expand": "version"})
+        return _parse_page(data)
+
+    def _get_page_by_title(self, ref: SpaceTitleRef) -> RemoteDocument:
+        if self._auth_type == "cloud":
+            raise RemoteDocumentError("'/display/' URLs are not supported on Confluence Cloud")
+        data = self._get_json(
+            "/rest/api/content",
+            params={
+                "spaceKey": ref.space_key,
+                "title": ref.title,
+                "type": "page",
+                "expand": "version",
+            },
+        )
+        try:
+            search = _DataCenterSearch.model_validate(data)
+        except ValidationError as exc:
+            raise RemoteDocumentError("unexpected response format from Confluence") from exc
+        if not search.results:
+            raise RemoteDocumentError(f"page '{ref.title}' not found in space {ref.space_key}")
+        return search.results[0].to_remote()
+
+    def _get_json(self, path: str, params: dict[str, str] | None = None) -> object:
+        response = get_with_retries(
+            self._client,
+            path,
+            params=params,
+            max_retries=self._max_retries,
+            sleep=self._sleep,
+            jitter=self._jitter,
+            error_cls=RemoteDocumentError,
+        )
+        ensure_ok_response(
+            response,
+            status_messages=_STATUS_MESSAGES,
+            redirect_hint="check CONFLUENCE_BASE_URL or SSO configuration",
+            error_cls=RemoteDocumentError,
+        )
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise RemoteDocumentError(f"invalid JSON returned by {path}") from exc
+
+
+def _parse_page(data: object) -> RemoteDocument:
+    try:
+        page = _ConfluencePage.model_validate(data)
+    except ValidationError as exc:
+        raise RemoteDocumentError("unexpected response format from Confluence") from exc
+    return page.to_remote()

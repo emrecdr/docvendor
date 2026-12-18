@@ -1,0 +1,52 @@
+"""Guards the dependency rule: inner layers never import outer layers or infrastructure."""
+
+import ast
+from pathlib import Path
+
+import pytest
+
+from docvendor.bootstrap import SOURCE_FACTORIES
+from docvendor.domain.models import SourceKind
+
+PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "docvendor"
+OUTER = ("docvendor.adapters", "docvendor.bootstrap", "docvendor.cli")
+INFRASTRUCTURE = (
+    "httpx",
+    "yaml",
+    "pydantic",
+    "pydantic_settings",
+    "typer",
+    "subprocess",
+    "truststore",
+    "confluence_markdown_exporter",
+)
+FORBIDDEN: dict[str, tuple[str, ...]] = {
+    "domain": ("docvendor.application", *OUTER, *INFRASTRUCTURE),
+    "application": (*OUTER, *INFRASTRUCTURE),
+}
+
+
+def _imported_modules(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules.add(node.module)
+    return modules
+
+
+@pytest.mark.parametrize("layer", sorted(FORBIDDEN))
+def test_layer_does_not_import_outer_layers(layer: str) -> None:
+    violations = [
+        f"{file.relative_to(PACKAGE_ROOT)} imports {module}"
+        for file in (PACKAGE_ROOT / layer).rglob("*.py")
+        for module in _imported_modules(file)
+        if any(module == bad or module.startswith(f"{bad}.") for bad in FORBIDDEN[layer])
+    ]
+    assert violations == []
+
+
+def test_every_source_kind_has_a_factory() -> None:
+    assert set(SOURCE_FACTORIES) == set(SourceKind)

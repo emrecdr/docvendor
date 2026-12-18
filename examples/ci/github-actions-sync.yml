@@ -1,0 +1,75 @@
+name: Documentation Sync
+
+on:
+  pull_request:
+    paths:
+      - "sources.yaml"
+      - "metadata.yaml"
+      - "docs/**"
+  schedule:
+    - cron: "0 6 * * 1-5"
+  workflow_dispatch:
+
+jobs:
+  check-freshness:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked --no-dev
+
+      - name: Check documentation drift and upstream freshness
+        env:
+          CONFLUENCE_BASE_URL: ${{ vars.CONFLUENCE_BASE_URL }}
+          CONFLUENCE_AUTH_TYPE: ${{ vars.CONFLUENCE_AUTH_TYPE }}
+          CONFLUENCE_USERNAME: ${{ vars.CONFLUENCE_USERNAME }}
+          CONFLUENCE_API_TOKEN: ${{ secrets.CONFLUENCE_API_TOKEN }}
+          CONFLUENCE_PAT: ${{ secrets.CONFLUENCE_PAT }}  # Data Center only
+          AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
+        run: |
+          set -euo pipefail
+          uv run --no-sync docvendor --check --format markdown >> "$GITHUB_STEP_SUMMARY"
+
+  sync:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked --no-dev
+
+      - name: Sync remote documentation
+        env:
+          CONFLUENCE_BASE_URL: ${{ vars.CONFLUENCE_BASE_URL }}
+          CONFLUENCE_AUTH_TYPE: ${{ vars.CONFLUENCE_AUTH_TYPE }}
+          CONFLUENCE_USERNAME: ${{ vars.CONFLUENCE_USERNAME }}
+          CONFLUENCE_API_TOKEN: ${{ secrets.CONFLUENCE_API_TOKEN }}
+          CONFLUENCE_PAT: ${{ secrets.CONFLUENCE_PAT }}  # Data Center only
+          AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
+        run: |
+          set -euo pipefail
+          uv run --no-sync docvendor --format markdown >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open Pull Request for synced updates
+        uses: peter-evans/create-pull-request@v7
+        with:
+          commit-message: "chore(docs): sync remote documentation"
+          branch: "docs/automated-sync"
+          title: "chore(docs): sync remote documentation"
+          body: "Automated documentation sync from upstream Confluence / Azure DevOps sources."

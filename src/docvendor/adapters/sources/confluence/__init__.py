@@ -1,0 +1,1 @@
+"""Confluence document source adapter."""

@@ -1,0 +1,97 @@
+# docvendor manifest template
+# Quick start:
+#   cp sources.example.yaml sources.yaml
+#   uv run docvendor --doctor     # validate manifest, credentials, tooling & local files
+#   uv run docvendor --dry-run    # preview changes without writing
+#   uv run docvendor              # sync docs, attachments, metadata & outputs
+#
+# All destination paths use forward slashes '/' and resolve relative to this file's directory.
+
+version: 1
+
+defaults:
+  attachments_dir: "assets"        # relative to each destination file's parent directory
+  # attachments_export: referenced # "referenced" (default: download/stage media) or "disabled"
+  # provenance_frontmatter: false  # true: inject lean YAML provenance + edit-upstream banner
+  # max_doc_size_bytes: 65536      # warn when a doc exceeds bytes (default 65536; 0 disables)
+
+# outputs:                         # optional AI-agent discovery outputs
+#   llms_txt: "llms.txt"           # concise Markdown catalog index (or e.g. "docs/llms.txt")
+#   llms_full_txt: "llms-full.txt" # single-file bundle concatenating all synced Markdown bodies
+#   title: "Payments Platform"     # H1 of both files (default "Documentation Index" / "Documentation Bundle")
+#   description: "Architecture and runbooks for the payments team."  # their "> summary" line
+
+documents:
+  # --- Confluence Cloud (default when `source` is omitted; use view URLs, not edit-v2 or short /x/ links) ---
+  - url: "https://company.atlassian.net/wiki/spaces/ENG/pages/123456789/Architecture+Overview"
+    destination: "docs/architecture/overview.md"
+  - source: confluence             # optional, defaults to "confluence"
+    url: "https://company.atlassian.net/wiki/spaces/ENG/pages/987654321/Deployment+Runbook"
+    destination: "docs/operations/deployment-runbook.md"
+
+  # --- Confluence Data Center / Server ---
+  # - source: confluence
+  #   url: "https://confluence.company.com/pages/viewpage.action?pageId=123456789"
+  #   destination: "docs/platform/viewpage-example.md"
+  # - source: confluence           # Data Center only (/display/ URLs are rejected on Cloud)
+  #   url: "https://confluence.company.com/display/ENG/Incident+Response"
+  #   destination: "docs/operations/incident-response.md"
+
+  # --- Azure DevOps Git Repositories (`az login` by default, or AZURE_DEVOPS_PAT) ---
+  # Branch (GB), tag (GT), or commit (GC) via `?path=...&version=...`:
+  # - source: azure_devops
+  #   url: "https://dev.azure.com/myorg/MyProject/_git/my-repo?path=/docs/guide.md&version=GBmain"
+  #   destination: "docs/services/guide.md"
+  # - source: azure_devops
+  #   url: "https://dev.azure.com/myorg/MyProject/_git/my-repo?path=/docs/release.md&version=GTv1.0.0"
+  #   destination: "docs/services/release-v1.md"
+  # - source: azure_devops
+  #   url: "https://dev.azure.com/myorg/MyProject/_git/my-repo?path=/docs/spec.md&version=GCa1b2c3d4"
+  #   destination: "docs/services/spec-pinned.md"
+  # Default project repository shorthand (omits explicit repo name) & legacy visualstudio.com:
+  # - source: azure_devops
+  #   url: "https://dev.azure.com/myorg/_git/MyProject?path=/README.md&version=GBmain"
+  #   destination: "docs/services/my-project-readme.md"
+  # - source: azure_devops
+  #   url: "https://myorg.visualstudio.com/MyProject/_git/my-repo?path=/docs/legacy.md"
+  #   destination: "docs/services/legacy.md"
+  # Self-hosted Azure DevOps Server (requires AZURE_DEVOPS_ORG_URL in .env / environment):
+  # - source: azure_devops
+  #   url: "https://tfs.corp/tfs/DefaultCollection/MyProject/_git/my-repo?path=/docs/runbook.md&version=GBmain"
+  #   destination: "docs/services/onprem-runbook.md"
+
+  # --- Local Markdown Files (`path` must be relative POSIX, no leading `/` or `..`) ---
+  # Resolves relative to this manifest's directory, or LOCAL_DOCS_ROOT if set in .env:
+  # - source: local
+  #   path: "raw-docs/notes.md"
+  #   destination: "docs/imported/notes.md"
+  # - source: local                # with LOCAL_DOCS_ROOT=~/notes/obsidian-vault in .env
+  #   path: "architecture/adr-001.md"
+  #   destination: "docs/adr/adr-001.md"
+
+# --- Bulk Folder / Glob Collections ---
+# Currently supports `source: local`. `source_dir` must be a relative POSIX path (or "."),
+# resolved under the manifest directory or LOCAL_DOCS_ROOT, and must not overlap
+# `destination_dir`. To import from a full/absolute path on disk, set
+# LOCAL_DOCS_ROOT=/abs/path/to/folder (supports ~) in .env or your environment:
+# collections:
+#   # 1. Import all Markdown files recursively from a repo-local folder:
+#   - source: local
+#     source_dir: "raw-docs"
+#     destination_dir: "docs/imported"
+#     glob: "**/*.md"                # optional, default "**/*.md"
+#   # 2. Import only top-level Markdown files (non-recursive):
+#   - source: local
+#     source_dir: "legacy-notes"
+#     destination_dir: "docs/legacy"
+#     glob: "*.md"
+#   # 3. Import only files matching a filename pattern:
+#   - source: local
+#     source_dir: "engineering"
+#     destination_dir: "docs/adr"
+#     glob: "**/ADR-*.md"
+#   # 4. Import an entire external folder by setting LOCAL_DOCS_ROOT=/path/to/vault in .env:
+#   - source: local
+#     source_dir: "."
+#     destination_dir: "docs/vault"
+#     glob: "**/*.md"
