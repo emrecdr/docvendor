@@ -18,6 +18,21 @@ from docvendor.domain.errors import ExportError, RemoteDocumentError
 from docvendor.domain.models import StagedDocument
 
 
+@pytest.mark.parametrize("prefix", ["\\\\?\\", "\\\\?\\UNC\\"])
+def test_a_long_path_prefix_is_no_escape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    """Windows returns it when another thread creates a parent folder at the same moment."""
+    root = "\\\\server\\share" if "UNC" in prefix else str(tmp_path)
+    long_root = prefix + root.removeprefix("\\\\")
+    resolved = {"inside": f"{long_root}{os.sep}docs", "outside": f"{long_root}-other"}
+    monkeypatch.setattr(Path, "resolve", lambda self: Path(resolved.get(str(self), root)))
+
+    ensure_within_root(Path(root), Path("inside"), "folder", allow_root=False)
+    with pytest.raises(ExportError, match="escapes"):
+        ensure_within_root(Path(root), Path("outside"), "folder", allow_root=False)
+
+
 def test_atomic_write_bytes_creates_overwrites_and_sets_mode(tmp_path: Path) -> None:
     target = tmp_path / "nested/dir/doc.md"
     atomic_write_bytes(target, b"first")

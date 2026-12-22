@@ -12,6 +12,8 @@ from docvendor.domain.errors import ExportError, SyncError
 from docvendor.domain.models import StagedDocument
 
 FILE_MODE = 0o644
+_LONG_PATH_PREFIX = "\\\\?\\"
+_NETWORK_PREFIX = f"{_LONG_PATH_PREFIX}UNC\\"
 
 
 def ensure_within_root(
@@ -26,12 +28,23 @@ def ensure_within_root(
     if "\x00" in str(candidate):  # e.g. from a Markdown link; Windows resolves it without an error
         raise error_cls(f"{label} cannot be resolved: NUL byte in path")
     try:
-        root_resolved = root.resolve()
-        resolved = candidate.resolve()
+        root_resolved = _resolve(root)
+        resolved = _resolve(candidate)
     except (OSError, ValueError) as exc:
         raise error_cls(f"{label} cannot be resolved: {exc}") from exc
     if not resolved.is_relative_to(root_resolved) or (not allow_root and resolved == root_resolved):
         raise error_cls(f"{label} escapes target root {root}: {candidate}")
+
+
+def _resolve(path: Path) -> Path:
+    r"""Resolve `path` without the Windows prefix `\\?\`, which would look like another place.
+
+    Python keeps the prefix when another thread creates a parent folder of `path` in between.
+    """
+    resolved = str(path.resolve())
+    if resolved.startswith(_NETWORK_PREFIX):
+        return Path("\\\\" + resolved.removeprefix(_NETWORK_PREFIX))
+    return Path(resolved.removeprefix(_LONG_PATH_PREFIX))
 
 
 def is_file(path: Path) -> bool:
