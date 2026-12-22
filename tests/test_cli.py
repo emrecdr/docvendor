@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import signal
 import sys
 from collections.abc import Callable
@@ -1092,4 +1093,6 @@ def test_sync_options_before_fetch_are_refused(
     monkeypatch.setattr("docvendor.cli.run_sync", _unexpected)
     res = runner.invoke(app, [*option, "fetch", URL_123, "--out", "x"])
     assert res.exit_code == 2
-    assert f"{option[0]} must come after 'fetch'" in res.output
+    # Typer always colors errors on GitHub Actions, also inside an option name.
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", res.output)
+    assert f"{option[0]} must come after 'fetch'" in plain
