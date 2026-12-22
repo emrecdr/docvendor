@@ -27,8 +27,9 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: python3 docs/project-records/tools/records.py gate --base "$BASE"
       - name: Pushed decisions are recorded and accepted
-        # Without PR_BODY the gate reads the commit messages.
-        if: github.event_name == 'push' && !contains(github.event.head_commit.message, 'dependabot')
+        # Without PR_BODY the gate reads the commit messages. Dependabot writes no decision lines, so skip its
+        # commits and merges. Look for its own marks: a commit by a person can name Dependabot too.
+        if: github.event_name == 'push' && !contains(github.event.head_commit.message, 'dependabot[bot]') && !contains(github.event.head_commit.message, '/dependabot/')
         run: python3 docs/project-records/tools/records.py gate --base "$BASE"
       - name: Nothing is out of date
         if: github.event_name == 'schedule'

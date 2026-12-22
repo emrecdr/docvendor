@@ -1,6 +1,7 @@
 #!/bin/sh
 # The decision gate needs commit messages, so it runs in CI and not here.
-# On Windows the command is often called python.
+# On Windows the command is often called python, and python3 may only open the Microsoft Store.
+# So start it once: looking for the name is not enough.
 python=python3
 "$python" -c "" 2>/dev/null || python=python
 exec "$python" docs/project-records/tools/records.py check

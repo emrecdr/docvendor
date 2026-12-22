@@ -540,6 +540,14 @@ class DocsTest(unittest.TestCase):
         self.write("migrations/001.sql", "select 1;\n")
         self.assertEqual({}, self.hook("Stop"))
 
+    def test_stop_hook_ignores_decisions_of_older_work_on_develop(self):
+        self.write(NEXT, DECISION)
+        self.commit("Older work, not in main yet")
+        self.git("update-ref", "refs/remotes/origin/main", "main")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.write("package.json", "{}\n")
+        self.assertEqual("block", self.hook("Stop").get("decision"))
+
 
 if __name__ == "__main__":
     unittest.main()

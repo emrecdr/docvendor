@@ -276,7 +276,7 @@ def check_story(warnings):
 
 
 def hard_rules(text):
-    """Return {id: section text} for each `## RULE-000: title` section."""
+    """Return an (id, section text) pair for each `## RULE-000: title` section."""
     parts = re.split(r"^## (RULE-\d+): ", text, flags=re.M)[1:]
     return list(zip(parts[::2], parts[1::2]))
 
@@ -562,7 +562,8 @@ def once(name, items):
 
 
 def default_branch():
-    for ref in ("origin/HEAD", "origin/main", "origin/master", "main", "master"):
+    """Return the branch that gathers the work. Where `develop` exists, `main` can be a release behind."""
+    for ref in ("origin/develop", "origin/HEAD", "origin/main", "origin/master", "main", "master"):
         if git("rev-parse", "--verify", "--quiet", ref, check=False):
             return ref
     return "HEAD"
