@@ -8,6 +8,7 @@ from docvendor.adapters.sources.confluence.api_client import PageAttachment
 from docvendor.adapters.sources.confluence.page_checks import (
     attachment_findings,
     confluence_link_findings,
+    lost_text_findings,
     storage_findings,
 )
 from docvendor.domain.models import Finding, FindingKind
@@ -40,6 +41,26 @@ def test_storage_findings() -> None:
         "Merged table cells: 2. The value is repeated in each cell that it covers."
     ]
     assert storage_findings('<p>Text</p><ac:structured-macro ac:name="toc"/>') == ()
+
+
+def test_words_of_the_page_that_are_lost_are_reported() -> None:
+    storage = (
+        "<h1>First&nbsp;title</h1>"
+        "<p>a <strong>bo</strong>ld word &lt;tool&gt; snake_case<br/>x1</p>"
+        '<ac:link><ri:page ri:content-title="Hidden"/><ac:plain-text-link-body>'
+        "<![CDATA[the > link]]></ac:plain-text-link-body></ac:link>"
+        '<ac:structured-macro ac:name="code">'
+        '<ac:parameter ac:name="language">python</ac:parameter>'
+        "<ac:plain-text-body><![CDATA[a*b = <p>code</p>]]></ac:plain-text-body>"
+        "</ac:structured-macro><ac:task-list><ac:task><ac:task-id>77</ac:task-id>"
+        "<ac:task-status>incomplete</ac:task-status><ac:task-body>do it</ac:task-body></ac:task>"
+        "</ac:task-list><p><ac:placeholder>type here</ac:placeholder></p>"
+    )
+    kept = "# First title\n\na **bo**ld word \\<tool\\> snake\\_case\nx1\n- [ ] do it\n"
+    assert lost_text_findings(storage, f"{kept}[the > link](https://example.com)\n") == ()
+    assert _texts(lost_text_findings(storage, f"{kept}[Page not accessible (ID: 4)]\n")) == [
+        "Words that are not in source.md: 2, for example `link`, `the`"
+    ]
 
 
 def test_attachment_findings(tmp_path: Path) -> None:

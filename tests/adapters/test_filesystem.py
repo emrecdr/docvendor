@@ -282,3 +282,32 @@ def test_swap_outputs_puts_the_old_result_back_after_an_error(
         assert str(kept) in str(error.value)
         files = [kept / "source.md", kept / "attachments/a.png", kept / "provenance.json"]
         assert [file.read_text(encoding="utf-8") for file in files] == ["out"] * len(files)
+
+
+@pytest.mark.parametrize("after", range(1, 7))
+def test_an_interrupted_swap_loses_no_old_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after: int
+) -> None:
+    """Ctrl+C can arrive when a file is moved, but before the program knows it."""
+    names = ("source.md", "attachments", "provenance.json")
+    out, new_dir = tmp_path / "out", tmp_path / "new"
+    for folder in (out, new_dir):
+        folder.mkdir()
+        for name in names:
+            (folder / name).write_text(folder.name, encoding="utf-8")
+
+    real_replace, moves = Path.replace, []
+
+    def _interrupt(self: Path, target: Path) -> Path:
+        moved = real_replace(self, target)
+        moves.append(target)
+        if len(moves) == after:
+            raise KeyboardInterrupt
+        return moved
+
+    monkeypatch.setattr(Path, "replace", _interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        swap_outputs(new_dir, out, names)
+    assert {path.name: path.read_text(encoding="utf-8") for path in out.iterdir()} == dict.fromkeys(
+        names, "out"
+    )

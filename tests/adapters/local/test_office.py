@@ -123,6 +123,10 @@ def test_powerpoint_content_that_is_lost_is_reported(tmp_path: Path) -> None:
     label.text_frame.text = "Internal use"
     slide.slide_layout.shapes._spTree.append(label._element)  # moves it out of the slide
     slide.shapes.add_table(1, 1, *area).table.cell(0, 0).text = "read|write"
+    limit = slide.shapes.add_textbox(*area).text_frame.paragraphs[0]
+    limit.add_run().text = "Run <tool> for 10"
+    limit.add_run().text = "6"
+    limit.runs[1].font._element.set("baseline", "30000")
     buffer = io.BytesIO()
     presentation.save(buffer)
     with zipfile.ZipFile(buffer, "a") as archive:
@@ -131,9 +135,13 @@ def test_powerpoint_content_that_is_lost_is_reported(tmp_path: Path) -> None:
 
     markdown, findings = _convert(buffer.getvalue(), ".pptx", tmp_path)
     assert "Internal use" not in markdown
+    assert "Run \\<tool> for 106" in markdown
+    assert "\n<!-- Slide number: 1 -->" in f"\n{markdown}"
     assert findings == [
         "Not converted: diagrams (1)",
         "Table cells with `|`: 1. The next values are in a wrong column.",
+        "Superscript or subscript: 1. It is normal text in source.md, so a power looks like "
+        "another number.",
         "Comments are not copied.",
         "Text of the slide master is not in source.md: `Internal use`",
         "Bullet points and their levels are plain lines in source.md.",
@@ -155,6 +163,22 @@ def test_images_that_browsers_do_not_show_are_reported(tmp_path: Path) -> None:
     assert "![Flow (new)](attachments/deck/image-1.png)" in markdown
     assert (tmp_path / PREFIX / "image-2.emf").read_bytes() == b"drawing"
     assert findings == ["Browsers do not show this image: `attachments/deck/image-2.emf`"]
+
+
+def test_an_example_of_an_embedded_image_is_text(tmp_path: Path) -> None:
+    text = "![x](data:image/png;base64,abc)"
+    markdown, _ = _convert(make_pdf(f"{text} <tool>"), ".pdf", tmp_path)
+    assert markdown == "![x]\\(data:image/png;base64,abc) \\<tool>"
+    assert not (tmp_path / PREFIX).exists()
+
+    presentation = Presentation(io.BytesIO(make_pptx()))
+    title = presentation.slides[0].shapes.title
+    assert title is not None
+    title.text = text
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+    markdown, _ = _convert(buffer.getvalue(), ".pptx", tmp_path)
+    assert f"# {text}" in markdown
 
 
 def test_pdf(tmp_path: Path) -> None:
@@ -197,3 +221,13 @@ def test_missing_extra(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "markitdown", None)
     with pytest.raises(ConfigurationError, match=r"docvendor\[office\]"):
         OfficeFileSource(tmp_path / "guide.docx").validate(ENTRY)
+
+
+def test_converter_that_cannot_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "guide.docx"
+    path.write_bytes(make_docx(paragraph("Hello")))
+    source = OfficeFileSource(path)
+    monkeypatch.delitem(sys.modules, "docvendor.adapters.sources.local.office_converter")
+    monkeypatch.setitem(sys.modules, "pdfplumber", None)
+    with pytest.raises(ConfigurationError, match=r"pdfplumber.*docvendor\[office\]"):
+        source.export(ENTRY, source.fetch_remote(ENTRY), tmp_path, PREFIX)

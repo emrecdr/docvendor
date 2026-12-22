@@ -90,13 +90,14 @@ def swap_outputs(new_dir: Path, out: Path, names: Sequence[str]) -> None:
     try:
         for source, target in moves:
             if source.exists(follow_symlinks=False):
+                done.append((source, target))  # before the move: Ctrl+C can arrive in between
                 source.replace(target)
-                done.append((source, target))
     except BaseException as exc:
         hint = ""
         try:
             for source, target in reversed(done):
-                target.replace(source)
+                if target.exists(follow_symlinks=False):
+                    target.replace(source)
         except OSError:
             hint = f"; the earlier files are in {old_dir}"
         else:

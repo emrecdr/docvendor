@@ -17,7 +17,13 @@ _OBJECTS = (
     ("charts", re.compile(r"/charts/chart[^/]*\.xml$")),
     ("diagrams", re.compile(r"/diagrams/data[^/]*\.xml$")),
     ("embedded files", re.compile(r"/embeddings/[^/]+$")),
-    ("audio or video files", re.compile(r"/media/[^/]+\.(?:avi|m4[av]|mov|mp[34]|wav|wm[av])$")),
+    (
+        "audio or video files",
+        re.compile(
+            r"/media/[^/]+\.(?:aac|avi|flac|m4[av]|mkv|mov|mp[34]|mpe?g|og[agv]|wav|webm|wm[av])$",
+            re.IGNORECASE,
+        ),
+    ),
 )
 
 

@@ -9,11 +9,14 @@ from urllib.parse import urlsplit
 
 TITLE = "Überblick → 概要"
 _WHEN = {"number": 1, "when": "2026-12-01T10:00:00.000Z", "by": {"displayName": "Author"}}
-# The macro "roadmap" is only in the stored page, as on a server without that app.
+# The macro "roadmap" is only in the stored page, as on a server without that app. The view has no
+# text for a link to a deleted page, and cme does not copy a caption.
 _STORAGE = (
     '<p>Body text</p><ac:structured-macro ac:name="roadmap"/>'
     '<ac:structured-macro ac:name="info"/>'
-    '<ac:image><ri:attachment ri:filename="flow.png"/></ac:image>'
+    '<ac:image><ri:attachment ri:filename="flow.png"/><ac:caption><p>caption</p></ac:caption>'
+    '</ac:image><p><ac:link><ri:page ri:content-title="Old"/><ac:plain-text-link-body>'
+    "<![CDATA[checklist]]></ac:plain-text-link-body></ac:link></p>"
 )
 _VIEW = (
     "<p>Body text</p>"

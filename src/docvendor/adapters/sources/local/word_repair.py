@@ -1,8 +1,10 @@
 """Changes a Word file, so that its conversion keeps the meaning, and reports what is lost."""
 
 import io
+import posixpath
 import re
 import zipfile
+from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -10,17 +12,22 @@ from pathlib import PurePosixPath
 from lxml import etree
 from lxml.builder import ElementMaker
 
+from docvendor.adapters.markdown_utils import escape_literal_text
 from docvendor.adapters.sources.local.office_archive import (
     count_objects,
     objects_text,
     open_archive,
     parse_xml,
 )
+from docvendor.adapters.sources.local.word_styles import WordStyles, property_value
 from docvendor.domain.errors import ExportError
 from docvendor.domain.models import Finding, FindingKind
 
 _MAX_COLUMNS = 63  # the limit of Word
+_MAX_HEADING_LEVEL = 6  # the limit of Markdown
 _CELL_SEPARATOR = " / "
+_EXAMPLE_LENGTH = 40
+_HEADING_MARK_RE = re.compile(r"\A(\s*)(?=#{1,6}(?:\s|\Z))")
 # A merged cell repeats its text only. Copies of these would repeat pictures and notes.
 _NOT_REPEATED = (
     "{*}AlternateContent",
@@ -45,14 +52,18 @@ class RepairedWord:
 class _Part:
     """One XML part of a Word file. The namespace differs between the two Word formats."""
 
-    def __init__(self, root: etree._Element) -> None:
+    def __init__(self, root: etree._Element, styles: WordStyles) -> None:
         self.root = root
+        self._styles = styles
         namespace = etree.QName(root).namespace
         self._w = f"{{{namespace}}}"
         self._new = ElementMaker(namespace=namespace)
         # Word saves some objects twice. The converter reads the fallback only.
         for choice in list(root.iter("{*}Choice")):
-            if choice.find("../{*}Fallback") is not None:
+            fallback = choice.find("../{*}Fallback")
+            if fallback is not None:
+                if _has_text(choice) and not _has_text(fallback):
+                    fallback.append(self._new("pict", *choice.iter("{*}txbxContent")))
                 _replace(choice, [])
 
     def _all(self, *names: str) -> list[etree._Element]:
@@ -66,11 +77,6 @@ class _Part:
             for element in container.iter(tag)
             if next(element.iterancestors(container.tag, tag), None) is container
         ]
-
-    def _property(self, element: etree._Element, path: str) -> str | None:
-        """The value of a property such as `tcPr/gridSpan`. None when it is absent."""
-        found = element.find("/".join(self._w + name for name in path.split("/")))
-        return None if found is None else str(found.get(f"{self._w}val", ""))
 
     def _text_run(self, text: str) -> etree._Element:
         return self._new("r", self._new("t", text))
@@ -88,6 +94,9 @@ class _Part:
     def count_images(self) -> int:
         return sum(1 for _ in self.root.iter("{*}blip", "{*}imagedata"))
 
+    def count_imported_documents(self) -> int:
+        return len(self._all("altChunk"))
+
     def accept_changes(self) -> tuple[int, int]:
         """Return the number of insertions and deletions. The converter ignores the rest."""
         formats = {f"{self._w}{name}" for name in ("numPr", "rPr", "trPr")}
@@ -99,7 +108,7 @@ class _Part:
             ]
             for names in (("ins", "moveTo"), ("del", "moveFrom"))
         )
-        deleted += [row for row in self._all("tr") if self._property(row, "trPr/del") is not None]
+        deleted += [row for row in self._all("tr") if property_value(row, "trPr/del") is not None]
         for element in deleted:
             _replace(element, [])
         return len(inserted), len(deleted)
@@ -108,13 +117,60 @@ class _Part:
         """Return the number of paragraphs with hidden text."""
         paragraphs = set()
         for run in self._all("r"):
-            hidden = self._property(run, "rPr/vanish")
-            if hidden is None or hidden in {"0", "false", "off"}:
+            if not self._styles.is_hidden(run):
                 continue
             if run.find(f"{self._w}t") is not None:
                 paragraphs.add(next(run.iterancestors(f"{self._w}p"), run))
             _replace(run, [])
         return len(paragraphs)
+
+    def remove_note_separators(self) -> None:
+        """Word keeps the line above the footnotes as a footnote with a type."""
+        for note in self._all("footnote", "endnote"):
+            if note.get(f"{self._w}type", "normal") != "normal":
+                _replace(note, [])
+
+    def changed_numbers(self) -> list[str]:
+        """The start of each paragraph whose automatic number is not the same in Markdown."""
+        changed = []
+        started: set[etree._Element] = set()
+        interrupted: set[etree._Element] = set()
+        for paragraph in self._all("p"):
+            text = "".join(part.text or "" for part in paragraph.iter(f"{self._w}t")).strip()
+            if not text:
+                continue
+            item = self._styles.list_item(paragraph)
+            is_heading = self._styles.heading_level(paragraph) is not None
+            if item is None or is_heading or item.level == 0:
+                interrupted |= started - {item.source if item else None}
+            if item is None or not item.is_number:
+                continue
+            if is_heading or item.has_parts or item.source in interrupted:
+                changed.append(text[:_EXAMPLE_LENGTH])
+            started.add(item.source)
+            interrupted.discard(item.source)
+        return changed
+
+    def name_headings(self) -> None:
+        """The converter knows only the built-in headings, not `Title` or a company style."""
+        for paragraph in self._all("p"):
+            style = paragraph.find(f"{self._w}pPr/{self._w}pStyle")
+            level = self._styles.heading_level(paragraph)
+            if style is None or level is None:
+                continue
+            in_table = next(paragraph.iterancestors(f"{self._w}tc"), None) is not None
+            is_heading = _has_text(paragraph) and not in_table
+            name = f"Heading{min(level, _MAX_HEADING_LEVEL)}" if is_heading else ""
+            style.set(f"{self._w}val", name)
+
+    def escape_markup(self) -> None:
+        """Text that looks like a tag, an image or a heading must stay text."""
+        for text in self._all("t"):
+            text.text = escape_literal_text(text.text or "")
+        for paragraph in self._all("p"):
+            first = next(paragraph.iter(f"{self._w}t"), None)
+            if first is not None:
+                first.text = _HEADING_MARK_RE.sub(r"\1\\", first.text or "")
 
     def keep_all_text(self) -> None:
         """Keep what the converter drops: the text in some elements, and a space in bold."""
@@ -127,12 +183,12 @@ class _Part:
                 run[:] = content  # without its format
 
     def clean_alternative_texts(self) -> None:
-        """A square bracket in the text would end the Markdown image."""
-        brackets = str.maketrans("[]", "()")
+        """A square bracket in the text would end the Markdown image, and a bar the table cell."""
+        replacements = str.maketrans({"[": "(", "]": ")", "|": "\\|"})
         for element in self.root.iter("{*}docPr", "{*}imagedata"):
             for name, value in element.attrib.items():
                 if etree.QName(name).localname in {"descr", "title"}:
-                    element.set(name, str(value).translate(brackets))
+                    element.set(name, str(value).translate(replacements))
 
     def flatten_nested_tables(self) -> int:
         """Markdown has no table inside a cell, so each row becomes one line of text."""
@@ -172,6 +228,8 @@ class _Part:
             rows[0].extend(self._new("tc") for _ in range(max(columns) - columns[0]))
             for text in table.iter(f"{self._w}t"):
                 text.text = (text.text or "").replace("|", "\\|")
+            for formula in table.iter("{*}oMath"):
+                _replace_bars(formula)
         # The rows are complete now. With these, the converter would merge the cells again.
         etree.strip_elements(self.root, f"{self._w}tcPr", with_tail=False)
         return len(merged)
@@ -186,13 +244,13 @@ class _Part:
     ) -> set[etree._Element]:
         """`starts` holds the cell that starts a merge down, for each column."""
         merged = set()
-        column = _span(self._property(row, "trPr/gridBefore"), default=0)
+        column = _span(property_value(row, "trPr/gridBefore"), default=0)
         cells = self._own(row, "tc")
         if cells:
             _replace(cells[0], [*(self._new("tc") for _ in range(column)), cells[0]])
         for cell in cells:
-            down = self._property(cell, "tcPr/vMerge")
-            across = _span(self._property(cell, "tcPr/gridSpan"), default=1)
+            down = property_value(cell, "tcPr/vMerge")
+            across = _span(property_value(cell, "tcPr/gridSpan"), default=1)
             start = starts.get(column)
             if down in {None, "restart"} or start is None:
                 for covered in range(column, column + across):
@@ -217,38 +275,75 @@ def _replace(element: etree._Element, replacement: list[etree._Element]) -> None
         parent[index : index + 1] = replacement
 
 
+def _has_text(element: etree._Element) -> bool:
+    return any((text.text or "").strip() for text in element.iter("{*}t"))
+
+
+def _replace_bars(formula: etree._Element) -> None:
+    """A bar would end the table cell. This LaTeX command gives the same sign."""
+    for text in formula.iter("{*}t"):
+        text.text = (text.text or "").replace("|", r"\vert ")
+    for bracket in formula.iter("{*}begChr", "{*}endChr"):
+        for name, value in bracket.attrib.items():
+            bracket.set(name, str(value).replace("|", r"\vert "))
+
+
 def _span(value: str | None, *, default: int) -> int:
     return default if value is None else min(int(value), _MAX_COLUMNS)
 
 
-def _main_part(archive: zipfile.ZipFile) -> str:
-    for link in parse_xml(archive.read("_rels/.rels")):
-        if link.get("Type", "").endswith("/officeDocument"):
-            return str(link.get("Target", "")).lstrip("/")
-    return ""
+def _linked_parts(archive: zipfile.ZipFile, name: str) -> dict[str, str]:
+    """The parts that `name` links to, by type, such as `styles`. No name means the file itself."""
+    folder, _, base = name.rpartition("/")
+    links = f"{folder}/_rels/{base}.rels".lstrip("/")
+    if links not in archive.namelist():
+        return {}
+    return {
+        link.get("Type", "").rpartition("/")[2]: posixpath.join(
+            "/", folder, link.get("Target", "")
+        ).lstrip("/")
+        for link in parse_xml(archive.read(links))
+    }
 
 
-def _with_part(archive: zipfile.ZipFile, name: str, content: bytes) -> bytes:
+def _read_part(archive: zipfile.ZipFile, name: str) -> etree._Element | None:
+    return parse_xml(archive.read(name)) if name in archive.namelist() else None
+
+
+def _with_parts(archive: zipfile.ZipFile, parts: Mapping[str, _Part]) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as output:
         for item in archive.infolist():
             # The converter does not need customXml. Some programs write its name in two
             # spellings, and zipfile cannot read such a part.
             if not item.filename.lower().startswith("customxml/"):
-                part = content if item.filename == name else archive.read(item)
-                output.writestr(item.filename, part)
+                part = parts.get(item.filename)
+                output.writestr(
+                    item.filename,
+                    archive.read(item)
+                    if part is None
+                    else etree.tostring(part.root, encoding="UTF-8"),
+                )
     return buffer.getvalue()
 
 
-def _repair_document(document: _Part) -> list[Finding]:
-    """Repair the document in place. The order matters: later steps see the repaired text."""
-    inserted, deleted = document.accept_changes()
-    hidden = document.remove_hidden_text()
-    document.keep_all_text()
-    document.clean_alternative_texts()
-    nested = document.flatten_nested_tables()
-    merged = document.repair_tables()
-    document.remove_layout()
+def _repair_parts(parts: Iterable[_Part]) -> list[Finding]:
+    """Repair the parts in place. The order matters: later steps see the repaired text."""
+    inserted = deleted = hidden = nested = merged = 0
+    numbers: list[str] = []
+    for part in parts:
+        new, old = part.accept_changes()
+        inserted += new
+        deleted += old
+        hidden += part.remove_hidden_text()
+        numbers += part.changed_numbers()
+        part.name_headings()
+        part.keep_all_text()
+        part.escape_markup()
+        part.clean_alternative_texts()
+        nested += part.flatten_nested_tables()
+        merged += part.repair_tables()
+        part.remove_layout()
 
     findings = []
     if inserted or deleted:
@@ -272,14 +367,22 @@ def _repair_document(document: _Part) -> list[Finding]:
             "across columns are followed by empty cells."
         )
         findings.append(Finding(FindingKind.CHANGED, text))
+    if numbers:
+        text = (
+            f"Automatic numbers that are missing or different in source.md: {len(numbers)}, for "
+            f"example at `{numbers[0]}`. Check references such as `section 2`."
+        )
+        findings.append(Finding(FindingKind.CHECK, text))
     return findings
 
 
-def _findings_beside_the_document(archive: zipfile.ZipFile, folder: str) -> list[Finding]:
+def _findings_beside_the_document(
+    archive: zipfile.ZipFile, folder: str, document: _Part, styles: WordStyles
+) -> list[Finding]:
     texts = []
     margins = re.compile(rf"{re.escape(folder)}/(?:header|footer)\d*\.xml")
     for name in filter(margins.fullmatch, sorted(archive.namelist(), reverse=True)):
-        text = _Part(parse_xml(archive.read(name))).text()
+        text = _Part(parse_xml(archive.read(name)), styles).text()
         if any(character.isalpha() for character in text):  # not only a page number
             texts.append(f"Page header or footer text is not in source.md: `{text}`")
     comments = f"{folder}/comments.xml"
@@ -287,7 +390,10 @@ def _findings_beside_the_document(archive: zipfile.ZipFile, folder: str) -> list
         count = sum(1 for _ in parse_xml(archive.read(comments)).iter("{*}comment"))
         if count:
             texts.append(f"Comments: {count}. They are not copied.")
-    if objects := count_objects(archive):
+    objects = count_objects(archive)
+    if imported := document.count_imported_documents():
+        objects["imported documents"] = imported
+    if objects:
         texts.append(f"Not converted: {objects_text(objects)}")
     return [Finding(FindingKind.CHECK, text) for text in dict.fromkeys(texts)]
 
@@ -295,17 +401,32 @@ def _findings_beside_the_document(archive: zipfile.ZipFile, folder: str) -> list
 def repair_word(data: bytes) -> RepairedWord:
     """Raise ExportError when the file has no Word document."""
     with open_archive(data) as archive:
-        name = _main_part(archive) if "_rels/.rels" in archive.namelist() else ""
-        root = parse_xml(archive.read(name)) if name in archive.namelist() else None
+        name = _linked_parts(archive, "").get("officeDocument", "")
+        root = _read_part(archive, name)
         if root is None or etree.QName(root).localname != "document":
             raise ExportError("The file contains no Word document")
-        document = _Part(root)
-        findings = _repair_document(document)
-        findings += _findings_beside_the_document(archive, str(PurePosixPath(name).parent))
+        linked = _linked_parts(archive, name)
+        names = {
+            kind: linked.get(kind, str(PurePosixPath(name).with_name(f"{kind}.xml")))
+            for kind in ("styles", "numbering", "footnotes", "endnotes")
+        }
+        styles = WordStyles(
+            _read_part(archive, names["styles"]), _read_part(archive, names["numbering"])
+        )
+        document = _Part(root, styles)
+        parts = {name: document}
+        for notes in (names["footnotes"], names["endnotes"]):
+            if (notes_root := _read_part(archive, notes)) is not None:
+                parts[notes] = _Part(notes_root, styles)
+                parts[notes].remove_note_separators()
+        findings = _repair_parts(parts.values())
+        findings += _findings_beside_the_document(
+            archive, str(PurePosixPath(name).parent), document, styles
+        )
         return RepairedWord(
-            data=_with_part(archive, name, etree.tostring(root, encoding="UTF-8")),
+            data=_with_parts(archive, parts),
             findings=tuple(findings),
-            text=document.text(),
-            formulas=document.count_formulas(),
-            images=document.count_images(),
+            text=" ".join(part.text() for part in parts.values()),
+            formulas=sum(part.count_formulas() for part in parts.values()),
+            images=sum(part.count_images() for part in parts.values()),
         )

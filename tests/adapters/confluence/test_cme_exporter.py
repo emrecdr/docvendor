@@ -293,18 +293,30 @@ def test_cme_config_file_cloud_and_datacenter(tmp_path: Path) -> None:
 
 def test_check_cme_starts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = [sys.executable, str(FAKE_CME)]
-    check_cme_starts(fake)
+    config = tmp_path / "app_data.json"
+    check_cme_starts(fake, config)
 
     with pytest.raises(ConfigurationError, match=r"cme cannot start .*uv sync"):
-        check_cme_starts([str(tmp_path / "deleted-python")])
+        check_cme_starts([str(tmp_path / "deleted-python")], config)
 
     monkeypatch.setenv("FAKE_CME_MODE", "fail")
     with pytest.raises(ConfigurationError, match=r"exit code 3: boom.*uv sync"):
-        check_cme_starts(fake)
+        check_cme_starts(fake, config)
 
     monkeypatch.setenv("FAKE_CME_MODE", "sleep")
     with pytest.raises(ConfigurationError, match=r"timed out.*uv sync"):
-        check_cme_starts(fake, timeout_seconds=0.2)
+        check_cme_starts(fake, config, timeout_seconds=0.2)
+
+
+def test_check_cme_starts_leaves_the_home_folder_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"):
+        monkeypatch.setenv(name, str(home))
+    check_cme_starts(resolve_cme_command(), tmp_path / "app_data.json")
+    assert list(home.iterdir()) == []
 
 
 def test_resolve_cme_command_finds_installed_cme() -> None:

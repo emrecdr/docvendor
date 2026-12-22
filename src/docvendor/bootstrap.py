@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import tempfile
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -402,7 +403,9 @@ _CONVERTER_PACKAGES = {
     SourceKind.CONFLUENCE: ("confluence-markdown-exporter",),
     SourceKind.LOCAL: ("markitdown",),
 }
-_SECRET_QUERY_KEYS = frozenset({"access_token", "sig", "tempauth", "token"})
+_SECRET_KEY_RE = re.compile(
+    r"token|sig$|signature|auth$|authkey|api_?key|secret|passw|credential", re.IGNORECASE
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -431,8 +434,8 @@ def _checked_source_url(source_url: str | None) -> str:
         raise ConfigurationError("--source-url must be an absolute http(s) URL") from None
     if parts.username or parts.password:
         raise ConfigurationError("--source-url must not contain a user name or password")
-    keys = {key.lower() for key, _ in parse_qsl(parts.query, keep_blank_values=True)}
-    if secrets := sorted(keys & _SECRET_QUERY_KEYS):
+    values = parse_qsl(f"{parts.query}&{parts.fragment}", keep_blank_values=True)
+    if secrets := sorted({key.lower() for key, _ in values if _SECRET_KEY_RE.search(key)}):
         raise ConfigurationError(
             f"--source-url contains an access key ({', '.join(secrets)}), and provenance.json "
             "would record it; copy the address of the page from the browser instead"
@@ -458,8 +461,8 @@ def _url_entry(options: FetchOptions) -> DocumentEntry:
     try:
         parts = urlsplit(url)
         host = parts.hostname or ""
-    except ValueError as exc:
-        raise ConfigurationError(f"Invalid URL: {exc}") from exc
+    except ValueError:  # its text can repeat a password in the URL
+        raise ConfigurationError("Invalid URL") from None
     if parts.username or parts.password:
         raise ConfigurationError("The URL must not contain a user name or password")
     if host.endswith(".sharepoint.com"):
@@ -513,6 +516,17 @@ def _previous_fetch(out: Path, *, force: bool) -> tuple[str, SyncRecord] | None:
         )
     ((url, record),) = records.items()
     return url, record
+
+
+def _is_same_document(
+    source: DocumentSource, entry: DocumentEntry, recorded: DocumentEntry
+) -> bool:
+    """Page ids repeat between servers, so the recorded URL must be on the configured one too."""
+    try:
+        source.validate(recorded)
+    except ConfigurationError:
+        return False
+    return source.canonical_key(recorded) == source.canonical_key(entry)
 
 
 def _check_again(
@@ -613,9 +627,7 @@ def run_fetch(options: FetchOptions) -> FetchReport:
         if previous is not None:
             recorded_url, record = previous
             recorded = replace(entry, url=recorded_url)
-            if record.source is not entry.source or (
-                source.canonical_key(recorded) != source.canonical_key(entry)
-            ):
+            if record.source is not entry.source or not _is_same_document(source, entry, recorded):
                 raise ConfigurationError(
                     f"{options.out} holds another document: {recorded_url}; use a new folder"
                 )

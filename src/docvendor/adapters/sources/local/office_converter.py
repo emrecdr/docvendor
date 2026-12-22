@@ -1,10 +1,10 @@
 """Converts Word, PowerPoint and PDF files with MarkItDown. Needs the extra `docvendor[office]`."""
 
 import base64
+import binascii
 import io
 import os
 import re
-from collections import Counter
 from pathlib import Path, PurePosixPath
 
 # MarkItDown loads ONNX Runtime, which sends usage data to Microsoft unless this is set before.
@@ -14,6 +14,8 @@ import pdfplumber
 from markitdown import ArchiveLimits, DocumentConverter, MarkItDown, StreamInfo
 from markitdown.converters import DocxConverter, PdfConverter, PptxConverter
 
+from docvendor.adapters.conversion_report import missing_words
+from docvendor.adapters.markdown_utils import escape_literal_text
 from docvendor.adapters.sources.local import office_archive
 from docvendor.adapters.sources.local.powerpoint_checks import powerpoint_findings
 from docvendor.adapters.sources.local.word_repair import repair_word
@@ -36,12 +38,12 @@ _IMAGE_SUFFIXES = {
 }
 _SHOWN_IN_BROWSERS = frozenset({".bmp", ".gif", ".jpg", ".png", ".svg", ".webp"})
 _DATA_URI_RE = re.compile(r"\]\(data:([^;,()\s]*);base64,([A-Za-z0-9+/=]*)")
+_LINK_TARGET_RE = re.compile(r"(?<!\\)\]\([^()\s]*")
+_NOTE_LINK_RE = re.compile(r"(?:<sup>)+(\[\[\d+\]\]\(#(?:foot|end)note-\d+\))(?:</sup>)+")
+# The comments that the converter writes are the only tags in the Markdown of a PowerPoint file.
+_SLIDE_TEXT_TAG_RE = re.compile(r"<(?!!-- Slide number: \d+ -->)(?=[A-Za-z/!?])")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f]")
-# The star of an escaped "\*" is text.
-_MARKUP_RE = re.compile(r"\\(?=[*_|])|(?<!\\)\*|~~|</?(?:s|sub|sup|u)>")
-_WORD_RE = re.compile(r"\w{2,}")
 _FORMULA_RE = re.compile(r"\$\$.+?\$\$|(?<!\$)\$(?![\s$])[^$\n]*(?<!\s)\$(?!\d)", re.DOTALL)
-_WORDS_SHOWN = 10
 
 
 def convert_office_file(
@@ -85,7 +87,11 @@ def _to_markdown(data: bytes, suffix: str, converter: DocumentConverter) -> str:
     )
     markitdown.register_converter(converter)
     result = markitdown.convert_stream(
-        io.BytesIO(data), stream_info=StreamInfo(extension=suffix), keep_data_uris=True
+        io.BytesIO(data),
+        stream_info=StreamInfo(extension=suffix),
+        keep_data_uris=True,
+        sub_symbol="<sub>",
+        sup_symbol="<sup>",
     )
     return _CONTROL_RE.sub(" ", result.markdown).strip()
 
@@ -93,39 +99,35 @@ def _to_markdown(data: bytes, suffix: str, converter: DocumentConverter) -> str:
 def _save_images(
     markdown: str, assets_dir: Path, assets_prefix: PurePosixPath
 ) -> tuple[str, list[str]]:
-    """Turn each data URI into a file. The same image gives one file."""
+    """Turn each data URI into a file. The same image gives one file. An example stays text."""
     names: dict[tuple[str, ...], str] = {}
 
     def save(uri: re.Match[str]) -> str:
         image = uri.groups()
         kind, content = image
         if image not in names:
+            try:
+                saved = base64.b64decode(content)
+            except binascii.Error:
+                return uri[0]
             names[image] = f"image-{len(names) + 1}{_IMAGE_SUFFIXES.get(kind.lower(), '.bin')}"
             assets_dir.mkdir(parents=True, exist_ok=True)
-            (assets_dir / names[image]).write_bytes(base64.b64decode(content))
+            (assets_dir / names[image]).write_bytes(saved)
         return f"]({assets_prefix / names[image]}"
 
     return _DATA_URI_RE.sub(save, markdown), list(names.values())
 
 
-def _words(text: str) -> Counter[str]:
-    soft_hyphen = "\xad"  # it splits a word on the page only
-    return Counter(_WORD_RE.findall(text.replace(soft_hyphen, "").casefold()))
-
-
 def _missing_words(text: str, markdown: str) -> list[Finding]:
-    """Report words of the file that `markdown` does not have, whatever the reason is."""
-    prose = _MARKUP_RE.sub("", _DATA_URI_RE.sub("", markdown))
-    missing = _words(text) - _words(prose)
-    if not missing:
-        return []
-    examples = ", ".join(f"`{word}`" for word in sorted(missing)[:_WORDS_SHOWN])
-    return [_check(f"Words that are not in source.md: {missing.total()}, for example {examples}")]
+    return list(missing_words(text, _DATA_URI_RE.sub("", markdown)))
 
 
 def _convert_word(data: bytes) -> tuple[str, list[Finding]]:
     word = repair_word(data)
     markdown = _to_markdown(word.data, ".docx", DocxConverter())
+    markdown = _NOTE_LINK_RE.sub(r"\1", markdown)
+    # A bar in an address would end the table cell.
+    markdown = _LINK_TARGET_RE.sub(lambda link: link[0].replace("|", "%7C"), markdown)
     findings = [*word.findings]
     if word.formulas:
         converted = len(_FORMULA_RE.findall(markdown))
@@ -139,11 +141,12 @@ def _convert_word(data: bytes) -> tuple[str, list[Finding]]:
 def _convert_powerpoint(data: bytes) -> tuple[str, list[Finding]]:
     findings, text = powerpoint_findings(data)
     markdown = _to_markdown(data, ".pptx", PptxConverter())
+    markdown = _SLIDE_TEXT_TAG_RE.sub(r"\\<", markdown)
     return markdown, findings + _missing_words(text, markdown)
 
 
 def _convert_pdf(data: bytes) -> tuple[str, list[Finding]]:
-    markdown = _to_markdown(data, ".pdf", PdfConverter())
+    markdown = escape_literal_text(_to_markdown(data, ".pdf", PdfConverter()))
     findings = [_check("Headings, lists and images of a PDF are not kept. Compare all pages.")]
     with pdfplumber.open(io.BytesIO(data)) as pdf:
         empty = []

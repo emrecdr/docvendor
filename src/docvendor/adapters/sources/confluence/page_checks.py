@@ -1,11 +1,13 @@
 """Finds what a Confluence page loses in the conversion, for the report of `docvendor fetch`."""
 
+import html
 import re
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 
+from docvendor.adapters.conversion_report import missing_words
 from docvendor.adapters.http import url_origin
 from docvendor.adapters.markdown_utils import iter_link_targets
 from docvendor.adapters.sources.confluence.api_client import PageAttachment
@@ -22,6 +24,35 @@ _MACRO_RE = re.compile(rf"<ac:(?:structured-)?macro\b{_ATTRIBUTES}>")
 _MACRO_NAME_RE = re.compile(r"""\sac:name\s*=\s*["']([^"']*)["']""")
 _CELL_RE = re.compile(rf"<t[dh]\b{_ATTRIBUTES}>")
 _MERGED_RE = re.compile(r"""\s(?:col|row)span\s*=\s*["']0*(?:[2-9]|1\d)""")
+
+_LINK_TEXT_RE = re.compile(
+    r"<ac:plain-text-link-body>\s*<!\[CDATA\[(.*?)\]\]>\s*</ac:plain-text-link-body>", re.DOTALL
+)
+# Settings, not text of the page.
+_NO_TEXT_RE = re.compile(
+    r"<ac:(parameter|placeholder|task-id|task-status|task-uuid|adf-attribute)\b"
+    rf"{_ATTRIBUTES}(?<!/)>.*?</ac:\1>",
+    re.DOTALL,
+)
+# These can be inside a word. Every other tag ends a word.
+_INLINE_TAG_RE = re.compile(
+    r"</?(?:a|b|code|del|em|i|ins|s|small|span|strong|sub|sup|u|ac:inline-comment-marker)\b"
+    rf"{_ATTRIBUTES}>"
+)
+_TAG_RE = re.compile(rf"</?[A-Za-z]{_ATTRIBUTES}>")
+
+
+def lost_text_findings(storage: str, markdown: str) -> tuple[Finding, ...]:
+    """Report words of the stored page that `markdown` does not have. cme converts code safely."""
+    text = _LINK_TEXT_RE.sub(lambda link: html.escape(link[1]), storage)
+    for pattern, replacement in (
+        (_CDATA_RE, " "),
+        (_NO_TEXT_RE, " "),
+        (_INLINE_TAG_RE, ""),
+        (_TAG_RE, " "),
+    ):
+        text = pattern.sub(replacement, text)
+    return missing_words(html.unescape(text), markdown)
 
 
 def storage_findings(storage: str) -> tuple[Finding, ...]:

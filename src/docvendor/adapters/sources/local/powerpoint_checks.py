@@ -3,6 +3,7 @@
 import io
 from collections.abc import Iterable, Iterator
 
+from lxml import etree
 from pptx import Presentation
 from pptx.shapes.autoshape import Shape
 from pptx.slide import Slide
@@ -33,6 +34,11 @@ def powerpoint_findings(data: bytes) -> tuple[list[Finding], str]:
     if objects:
         checks.append(f"Not converted: {objects_text(objects)}")
     checks += _table_checks(slides)
+    if raised := sum(_is_raised(run) for slide in slides for run in slide._element.iter("{*}r")):
+        checks.append(
+            f"Superscript or subscript: {raised}. It is normal text in source.md, so a power looks "
+            "like another number."
+        )
     if hidden := [n for n, slide in enumerate(slides, 1) if slide._element.get("show") == "0"]:
         checks.append(f"Hidden slides are included: {', '.join(map(str, hidden))}")
     if has_comments:
@@ -59,6 +65,11 @@ def _table_checks(slides: Iterable[Slide]) -> list[str]:
     if split := sum("|" in cell.text for cell in cells):
         checks.append(f"Table cells with `|`: {split}. The next values are in a wrong column.")
     return checks
+
+
+def _is_raised(run: etree._Element) -> bool:
+    properties = run.find("{*}rPr")
+    return properties is not None and properties.get("baseline", "0") != "0"
 
 
 def _has_notes(slide: Slide) -> bool:

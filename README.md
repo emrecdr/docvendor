@@ -363,6 +363,7 @@ For a Confluence page, the report also lists:
 
 - macros that may not convert well, by name and count
 - merged table cells
+- words of the page that are missing in `source.md`, such as an image caption or the text of a link to a deleted page
 - attachments that were not saved, or that `source.md` does not link
 - the number of comments, which are not copied
 - links that still point to Confluence
@@ -389,7 +390,7 @@ When you run it again for the same folder:
 | A file of the result is missing                | Stops with exit code `2`                | Replaces the result  |
 | The folder holds another document              | Stops with exit code `2`                | Stops too            |
 
-Other files in the folder always stay. A failed fetch keeps the earlier result.
+Other files in the folder always stay. A failed fetch keeps the earlier result. When it cannot move the earlier files back, the error names the folder in `--out` that holds them.
 
 From Python, call `run_fetch(FetchOptions(target, out))` from `docvendor.bootstrap`.
 
@@ -397,12 +398,12 @@ From Python, call `run_fetch(FetchOptions(target, out))` from `docvendor.bootstr
 
 `fetch` converts a downloaded `.docx`, `.pptx` or `.pdf` file on your computer. It sends nothing to a server and does not open links in the file. It also turns off the usage data that ONNX Runtime, a package that MarkItDown needs, sends to Microsoft by default. The conversion needs the optional packages of `docvendor[office]`, see [Install](#1-install).
 
-`fetch` repairs a Word file before the conversion: it repeats the value of merged rows, adds empty cells for merged columns, removes hidden text and accepts tracked changes.
+`fetch` repairs a Word file before the conversion: it repeats the value of merged rows, adds empty cells for merged columns, removes hidden text and accepts tracked changes. It keeps the headings of a company template when their style is based on a built-in heading or has an outline level. Text such as `<service>` stays visible, because `fetch` writes it as `\<service>`.
 
 | File       | The report lists                                                                                                          |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------- |
-| Word       | Merged cells, tables inside a cell, hidden text, tracked changes, comments, page header and footer text, formulas, charts, diagrams, embedded files, images that were not saved |
-| PowerPoint | Merged cells, hidden slides, speaker notes, comments, text of the slide master, charts, diagrams, embedded files, formulas |
+| Word       | Merged cells, tables inside a cell, hidden text, tracked changes, comments, page header and footer text, automatic numbers that are missing or different, formulas, charts, diagrams, embedded files, imported documents, audio and video files, images that were not saved |
+| PowerPoint | Merged cells, superscript and subscript text, hidden slides, speaker notes, comments, text of the slide master, charts, diagrams, embedded files, audio and video files, formulas |
 | PDF        | A fixed note, because headings, lists and images are not kept; pages without text; characters that cannot be read          |
 
 For Word and PowerPoint, the report also names words of the file that are missing in `source.md`. A PDF without text fails, because it is probably a scan. A file with a password fails too: save a copy without the password first.

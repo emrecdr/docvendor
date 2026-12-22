@@ -57,9 +57,14 @@ class OfficeFileSource:
         assets_prefix: PurePosixPath,
     ) -> StagedDocument:
         # The converter is an optional package, and it is slow to import.
-        from docvendor.adapters.sources.local.office_converter import (  # noqa: PLC0415
-            convert_office_file,
-        )
+        try:
+            from docvendor.adapters.sources.local.office_converter import (  # noqa: PLC0415
+                convert_office_file,
+            )
+        except ImportError as exc:
+            raise ConfigurationError(
+                f"The converter cannot start ({exc}); reinstall docvendor[office], see README.md"
+            ) from exc
 
         assets_dir = staging_dir / assets_prefix
         markdown_file = staging_dir / "document.md"

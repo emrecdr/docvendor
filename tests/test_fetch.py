@@ -214,6 +214,7 @@ def test_a_document_that_cannot_be_checked_fails(repo: FakeRepo, out: Path) -> N
         ("https://[broken", None, "Invalid URL"),
         (URL.replace("https://", "https://me:hunter2@"), None, "user name or password"),
         ("https://me:hunter2@[broken", None, "Invalid URL"),
+        ("https://me:hunter2\uff20x@example.com/x", None, "Invalid URL"),
         ("missing.docx", SHAREPOINT_URL, "not found"),
         ("table.xlsx", SHAREPOINT_URL, r"\.xlsx"),
         ("guide.docx", None, "--source-url"),
@@ -221,6 +222,9 @@ def test_a_document_that_cannot_be_checked_fails(repo: FakeRepo, out: Path) -> N
         ("guide.docx", "https://me:hunter2@contoso.com/guide.docx", "--source-url"),
         ("guide.docx", f"{SHAREPOINT_URL}?web=1&TempAuth=hunter2", "tempauth"),
         ("guide.docx", f"{SHAREPOINT_URL}?sig=hunter2", "sig"),
+        ("guide.docx", f"{SHAREPOINT_URL}?guestaccesstoken=hunter2", "guestaccesstoken"),
+        ("guide.docx", f"{SHAREPOINT_URL}?X-Amz-Signature=hunter2", "x-amz-signature"),
+        ("guide.docx", f"{SHAREPOINT_URL}#access_token=hunter2", "access_token"),
     ],
 )
 def test_fetch_refuses_bad_input(
@@ -324,6 +328,7 @@ def test_fetch_confluence_reports_every_loss(confluence_env: ConfluenceServer, o
         "Comments: at least 2. They are not copied.",
         "Image is not saved: `attachments/123/502.png`",
         "Macro `roadmap`: 1",
+        "Words that are not in source.md: 2, for example `caption`, `checklist`",
     ]
 
     assert run_fetch(FetchOptions(confluence_env.page_url, out)).result.status is SyncStatus.SKIPPED
@@ -336,6 +341,21 @@ def test_a_check_that_fails_is_in_the_report(confluence_env: ConfluenceServer, o
     texts = [finding.text for finding in report.findings]
     assert any(text.startswith("Not checked: comments (HTTP 403") for text in texts)
     assert "Macro `roadmap`: 1" in texts
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_the_same_page_id_on_another_server_is_another_document(
+    confluence_env: ConfluenceServer, out: Path, force: bool
+) -> None:
+    run_fetch(FetchOptions(confluence_env.page_url, out))
+    provenance = out / "provenance.json"
+    text = provenance.read_text(encoding="utf-8")
+    other = text.replace(confluence_env.url, "https://old.example.com")
+    provenance.write_text(other, encoding="utf-8", newline="\n")
+    before = _files(out)
+    with pytest.raises(ConfigurationError, match=r"another document: https://old\.example\.com"):
+        run_fetch(FetchOptions(confluence_env.page_url, out, force=force))
+    assert _files(out) == before
 
 
 def test_fetch_refuses_another_confluence_host(confluence_env: ConfluenceServer, out: Path) -> None:

@@ -194,3 +194,196 @@ def test_text_that_the_converter_drops_is_reported(tmp_path: Path) -> None:
     ruby = "<w:p><w:ruby><w:rubyBase><w:r><w:t>Tokyo Osaka</w:t></w:r></w:rubyBase></w:ruby></w:p>"
     result = _convert(tmp_path, paragraph("Text **a|b** snake_case") + ruby)
     assert result.endswith("Words that are not in source.md: 2, for example `osaka`, `tokyo`")
+
+
+def _style(name: str, content: str = "", *, based_on: str = "", kind: str = "paragraph") -> str:
+    """The id of a style is its name without spaces."""
+    base = f'<w:basedOn w:val="{based_on}"/>' if based_on else ""
+    return (
+        f'<w:style w:type="{kind}" w:styleId="{name.replace(" ", "")}"><w:name w:val="{name}"/>'
+        f"{base}{content}</w:style>"
+    )
+
+
+def _styled(style: str, text: str, properties: str = "") -> str:
+    found = f'<w:pPr><w:pStyle w:val="{style}"/>{properties}</w:pPr>'
+    return paragraph(text).replace("<w:p>", f"<w:p>{found}")
+
+
+def test_headings_of_a_company_template_are_kept(tmp_path: Path) -> None:
+    styles = (
+        _style("heading 2")
+        + _style("Title")
+        + _style("Corp Heading", based_on="heading2")
+        + _style("Corp Chapter", '<w:pPr><w:outlineLvl w:val="2"/></w:pPr>')
+        + _style("TOC Heading", '<w:pPr><w:outlineLvl w:val="9"/></w:pPr>', based_on="heading2")
+        + _style("Loop", based_on="Loop")
+    )
+    names = ("Title", "CorpHeading", "CorpChapter", "TOCHeading", "Loop", "Unknown")
+    body = "".join(_styled(name, f"{name} text") for name in names)
+    body += _styled("Title", "").replace("<w:t ", "<w:br/><w:t ")
+    table = _table(_row("A"), _row(_cell(_styled("CorpHeading", "in a cell"))))
+    result = _convert(tmp_path, body + table, {"word/styles.xml": word_xml("styles", styles)})
+    assert [line for line in result.split("\n") if line] == [
+        "# Title text",
+        "## CorpHeading text",
+        "### CorpChapter text",
+        "TOCHeading text",
+        "Loop text",
+        "Unknown text",
+        "| A |",
+        "| --- |",
+        "| in a cell |",
+        "== report ==",
+    ]
+
+
+def test_text_that_a_style_hides_is_removed(tmp_path: Path) -> None:
+    vanish = "<w:rPr><w:vanish/></w:rPr>"
+    styles = _style("Guidance", vanish) + _style("Secret", vanish, kind="character")
+    body = (
+        _styled("Guidance", "one")
+        + paragraph("two", '<w:rStyle w:val="Secret"/>')
+        + paragraph("three", '<w:rStyle w:val="Secret"/><w:vanish w:val="0"/>')
+    )
+    result = _convert(tmp_path, body, {"word/styles.xml": word_xml("styles", styles)})
+    assert result == "three\n== report ==\nHidden text is removed, passages: 2"
+
+
+def test_footnotes_are_repaired_too(tmp_path: Path) -> None:
+    note = paragraph("draft", HIDDEN) + paragraph("Run &lt;tool&gt;")
+    note += "<w:p><w:del><w:r><w:t>old</w:t></w:r></w:del></w:p>"
+    ruby = "<w:p><w:ruby><w:rubyBase><w:r><w:t>Tokyo</w:t></w:r></w:rubyBase></w:ruby></w:p>"
+    body = paragraph("Text").replace("</w:p>", '<w:r><w:footnoteReference w:id="2"/></w:r></w:p>')
+    result = _convert(
+        tmp_path,
+        body,
+        {
+            "word/_rels/document.xml.rels": relationships({"one-footnotes": "footnotes.xml"}),
+            "word/footnotes.xml": word_xml(
+                "footnotes",
+                f'<w:footnote w:id="1" w:type="separator">{paragraph("Notes")}</w:footnote>'
+                f'<w:footnote w:id="2">{note}{ruby}</w:footnote>',
+            ),
+        },
+    )
+    markdown, report = result.split("== report ==\n")
+    assert "Text[[1]](#footnote-2)" in markdown
+    assert "Run \\<tool>" in markdown
+    assert "draft" not in markdown
+    assert "old" not in markdown
+    assert report.split("\n") == [
+        CHANGES.format(0, 1),
+        "Hidden text is removed, passages: 1",
+        "Words that are not in source.md: 1, for example `tokyo`",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "properties", "expected"),
+    [
+        ("Run &lt;tool&gt; if a &lt; b", "", "Run \\<tool> if a < b"),
+        ("# Install", "", "\\# Install"),
+        ("6", '<w:vertAlign w:val="superscript"/>', "<sup>6</sup>"),
+        ("2", '<w:vertAlign w:val="subscript"/>', "<sub>2</sub>"),
+        (
+            "Use ![x](data:image/png;base64,abc) here",
+            "",
+            "Use ![x]\\(data:image/png;base64,abc) here",
+        ),
+    ],
+)
+def test_text_keeps_its_meaning(tmp_path: Path, text: str, properties: str, expected: str) -> None:
+    assert _convert(tmp_path, paragraph(text, properties)) == f"{expected}\n== report =="
+
+
+def test_a_bar_does_not_split_a_table_cell(tmp_path: Path) -> None:
+    norm = '<m:d><m:dPr><m:begChr m:val="|"/><m:endChr m:val="|"/></m:dPr>'
+    norm += "<m:e><m:r><m:t>a|b</m:t></m:r></m:e></m:d>"
+    link = '<w:p><w:hyperlink r:id="one-hyperlink"><w:r><w:t>site</w:t></w:r></w:hyperlink></w:p>'
+    cells = [f"<w:p><m:oMath>{norm}</m:oMath></w:p>", picture('r:embed="one-image"', "a|b"), link]
+    result = _convert(
+        tmp_path,
+        _table(_row("A", "B", "C"), _row(*(_cell(cell) for cell in cells))),
+        {
+            "word/_rels/document.xml.rels": relationships(
+                {"one-image": "media/a.png", "one-hyperlink": "https://example.com/?q=a|b"}
+            ),
+            "word/media/a.png": b"image",
+        },
+    )
+    row = result.split("\n")[2]
+    assert row.count("|") - row.count("\\|") == len(cells) + 1
+    assert r"\left\vert a\vert b\right\vert" in row
+    assert r"![a\|b](attachments/guide/image-1.png)" in row
+    assert "[site](https://example.com/?q=a%7Cb)" in row
+
+
+def test_text_of_a_shape_without_a_text_fallback_is_kept(tmp_path: Path) -> None:
+    box = f"<w:txbxContent>{paragraph('Boxed text')}</w:txbxContent>"
+    shape = "<w:r><mc:AlternateContent><mc:Choice><w:drawing>{}</w:drawing></mc:Choice>"
+    shape = shape.format(box) + "<mc:Fallback/></mc:AlternateContent></w:r>"
+    result = _convert(tmp_path, paragraph("Text").replace("</w:p>", f"{shape}</w:p>"))
+    assert result.split("\n") == ["Text", "", "Boxed text", "== report =="]
+
+
+def test_imported_documents_and_all_media_are_reported(tmp_path: Path) -> None:
+    result = _convert(
+        tmp_path,
+        paragraph("Text") + '<w:altChunk r:id="one-aFChunk"/>',
+        {"word/media/clip.MP4": b"film", "word/media/clip.webm": b"film"},
+    )
+    assert "Not converted: audio or video files (2), imported documents (1)" in result
+
+
+NUMBERING = "".join(
+    f'<w:abstractNum w:abstractNumId="{key}"><w:lvl w:ilvl="0"><w:numFmt w:val="{kind}"/>'
+    f'<w:lvlText w:val="{text}"/></w:lvl></w:abstractNum>'
+    f'<w:num w:numId="{key}"><w:abstractNumId w:val="{key}"/></w:num>'
+    for key, kind, text in (
+        (1, "decimal", "%1."),
+        (2, "bullet", "-"),
+        (3, "decimal", "%1.%2"),
+    )
+)
+NUMBERING += (
+    '<w:num w:numId="4"><w:abstractNumId w:val="1"/>'
+    '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>'
+)
+
+
+def _item(text: str, number: int, style: str = "Normal") -> str:
+    found = f'<w:numPr><w:ilvl w:val="0"/><w:numId w:val="{number}"/></w:numPr>'
+    return _styled(style, text, found)
+
+
+@pytest.mark.parametrize(
+    ("body", "count", "example"),
+    [
+        (_item("Scope", 1, "heading1") + _styled("Numbered", "Roles"), 2, "Scope"),
+        (_item("one", 1) + paragraph("between") + _item("two", 1), 1, "two"),
+        (_item("one", 1) + _item("two", 1) + paragraph("after"), 0, ""),
+        (_item("one", 1) + paragraph("between") + _item("new list", 4), 0, ""),
+        (_item("one", 2) + paragraph("between") + _item("two", 2), 0, ""),
+        (_item("one", 0) + _item("Scope", 0, "heading1"), 0, ""),
+        (_item("The clause", 3), 1, "The clause"),
+    ],
+)
+def test_numbers_that_change_are_reported(
+    tmp_path: Path, body: str, count: int, example: str
+) -> None:
+    number = '<w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>'
+    styles = (
+        _style("Normal") + _style("heading 1") + _style("Numbered", number, based_on="heading1")
+    )
+    parts: dict[str, str | bytes] = {
+        "word/styles.xml": word_xml("styles", styles),
+        "word/numbering.xml": word_xml("numbering", NUMBERING),
+        "word/_rels/document.xml.rels": relationships({"one-numbering": "numbering.xml"}),
+    }
+    report = _convert(tmp_path, body, parts).partition("== report ==\n")[2]
+    expected = (
+        f"Automatic numbers that are missing or different in source.md: {count}, for example at "
+        f"`{example}`. Check references such as `section 2`."
+    )
+    assert report == (expected if count else "")

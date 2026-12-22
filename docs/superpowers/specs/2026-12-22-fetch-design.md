@@ -152,7 +152,8 @@ The file is validated with Pydantic and `extra="forbid"`, like the other files t
 - Turn off the usage data of ONNX Runtime, which MarkItDown loads.
 - Images are saved as files under `attachments/`.
 - **Word:** before conversion, repeat merged row values, pad merged columns, mark the first table row as the
-  header, and remove hidden text.
+  header, and remove hidden text. Keep headings of a company style, superscript and subscript, and
+  text that looks like a tag. Repair footnotes and endnotes in the same way.
 - **PDF:** a file without readable text fails with a clear message, because it is probably a scan.
 - Limit the unpacked size of a Word or PowerPoint file, and read its XML without external entities.
 - MarkItDown is an optional install: `docvendor[office]`. Without it, `fetch` explains how to add it.
@@ -162,10 +163,10 @@ The file is validated with Pydantic and `extra="forbid"`, like the other files t
 | Source | Report |
 |---|---|
 | All | Tables, images, image links without a local file, relative links |
-| Word | Merged cells, removed hidden text, header and footer text, comments, tracked changes, embedded objects, formula count in the file and in `source.md`, words of the file that `source.md` does not have |
-| PowerPoint | Merged cells, charts and other objects without text, hidden slides, comments, slide master text, speaker notes that were included, words of the file that `source.md` does not have |
+| Word | Merged cells, removed hidden text, header and footer text, comments, tracked changes, embedded objects, imported documents, automatic numbers that are missing or different, formula count in the file and in `source.md`, words of the file that `source.md` does not have |
+| PowerPoint | Merged cells, superscript and subscript text, charts and other objects without text, hidden slides, comments, slide master text, speaker notes that were included, words of the file that `source.md` does not have |
 | PDF | A fixed note that headings and images are not kept, pages without text, unreadable characters |
-| Confluence | Every macro by name and count, except a short list known to convert well; merged cells; number of comments; names of attachments that the page does not use or that failed to download; links that still point to Confluence |
+| Confluence | Every macro by name and count, except a short list known to convert well; merged cells; words of the page that `source.md` does not have; number of comments; names of attachments that the page does not use or that failed to download; links that still point to Confluence |
 | Azure DevOps | Images that were not downloaded |
 
 - The Confluence list must flag an unknown macro. A false alarm costs a minute, and a silent loss costs content.

@@ -5,7 +5,7 @@ date: 2026-12-22
 applies_to:
   - "src/docvendor/adapters/sources/local/office*.py"
   - "src/docvendor/adapters/sources/local/powerpoint_checks.py"
-  - "src/docvendor/adapters/sources/local/word_repair.py"
+  - "src/docvendor/adapters/sources/local/word_*.py"
   - "pyproject.toml"
 rejected:
   - "MarkItDown as a normal dependency - it adds 20 packages and about 140 MB, and a sync does not use them"

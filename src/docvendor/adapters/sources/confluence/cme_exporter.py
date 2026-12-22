@@ -67,16 +67,19 @@ def resolve_cme_command() -> list[str]:
 
 
 def check_cme_starts(
-    command: Sequence[str], *, timeout_seconds: float = START_CHECK_TIMEOUT_SECONDS
+    command: Sequence[str],
+    config_path: Path,
+    *,
+    timeout_seconds: float = START_CHECK_TIMEOUT_SECONDS,
 ) -> None:
     """Run `cme version`; raise ConfigurationError when cme is installed but cannot start.
 
     Renaming or moving the project folder leaves scripts in `.venv` that point to a deleted Python.
+    Without `config_path`, cme creates a settings folder in the home folder, which can be read-only.
     """
+    env = {**scrubbed_child_env(), "CME_CONFIG_PATH": str(config_path)}
     try:
-        completed = _run_cme(
-            [*command, "version"], scrubbed_child_env(), timeout_seconds=timeout_seconds
-        )
+        completed = _run_cme([*command, "version"], env, timeout_seconds=timeout_seconds)
     except (OSError, subprocess.TimeoutExpired) as exc:
         cause = str(exc)
     else:

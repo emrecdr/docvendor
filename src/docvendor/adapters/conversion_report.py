@@ -1,5 +1,7 @@
 """Builds conversion-report.md: what a person must check after `docvendor fetch`."""
 
+import re
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -22,6 +24,26 @@ from docvendor.domain.models import (
 )
 
 _NOTHING_FOUND = "No loss was found automatically. Compare source.md with the original."
+
+_WORD_RE = re.compile(r"\w{2,}")
+# The star of an escaped "\*" is text.
+_MARKUP_RE = re.compile(r"\\(?=[*_|])|(?<!\\)\*|~~|</?(?:s|sub|sup|u)>")
+_WORDS_SHOWN = 10
+
+
+def _words(text: str) -> Counter[str]:
+    soft_hyphen = "\xad"  # it splits a word on the page only
+    return Counter(_WORD_RE.findall(text.replace(soft_hyphen, "").casefold()))
+
+
+def missing_words(text: str, markdown: str) -> tuple[Finding, ...]:
+    """Report words of the original `text` that `markdown` does not have, whatever the reason."""
+    missing = _words(text) - _words(_MARKUP_RE.sub("", markdown))
+    if not missing:
+        return ()
+    examples = ", ".join(f"`{word}`" for word in sorted(missing)[:_WORDS_SHOWN])
+    found = f"Words that are not in source.md: {missing.total()}, for example {examples}"
+    return (Finding(FindingKind.CHECK, found),)
 
 
 def _is_external(target: str) -> bool:

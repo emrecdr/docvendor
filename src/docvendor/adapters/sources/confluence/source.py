@@ -21,6 +21,7 @@ from docvendor.adapters.sources.confluence.cme_exporter import (
 from docvendor.adapters.sources.confluence.page_checks import (
     attachment_findings,
     confluence_link_findings,
+    lost_text_findings,
     storage_findings,
 )
 from docvendor.adapters.sources.confluence.settings import (
@@ -117,10 +118,12 @@ class ConfluenceSource:
             text = f"Comments: at least {count}. They are not copied."
             return (Finding(FindingKind.CHECK, text),) if count else ()
 
+        def _stored_page() -> tuple[Finding, ...]:
+            storage = self._api.get_storage_body(page_id)
+            return (*storage_findings(storage), *lost_text_findings(storage, markdown))
+
         checks: dict[str, Callable[[], tuple[Finding, ...]]] = {
-            "macros and merged cells": lambda: storage_findings(
-                self._api.get_storage_body(page_id)
-            ),
+            "macros, merged cells and lost words": _stored_page,
             "attachments": lambda: attachment_findings(
                 self._api.list_attachments(page_id), markdown, staging_dir, assets_prefix
             ),
@@ -146,9 +149,9 @@ def create_confluence_source(
     del sources_root
     settings = load_confluence_settings()
     command = resolve_cme_command()
-    check_cme_starts(command)
     client = stack.enter_context(create_http_client(settings, use_system_ca=use_system_ca))
     config_path = stack.enter_context(cme_config_file(settings))
+    check_cme_starts(command, config_path)
     return ConfluenceSource(
         settings,
         ConfluenceApiClient(client, settings.auth_type),
