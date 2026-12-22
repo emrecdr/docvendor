@@ -1,0 +1,2 @@
+# LF in every checkout. With Windows line endings, the commit hook cannot start.
+* text=auto eol=lf

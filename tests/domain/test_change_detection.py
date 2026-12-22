@@ -156,6 +156,7 @@ def test_is_safe_relative_id(value: str, expected: bool) -> None:
     assert is_safe_relative_id(value) is expected
 
 
+# Guards RULE-003 in docs/project-records/HARD_RULES.md.
 def test_decide_local_drift_detection_and_overwrite_rules() -> None:
     record_with_sha = SyncRecord(
         source=SourceKind.CONFLUENCE,

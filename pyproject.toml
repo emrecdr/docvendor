@@ -38,6 +38,7 @@ dev = [
 
 [tool.ruff]
 line-length = 100
+extend-exclude = ["docs/project-records"]
 src = ["src", "tests"]
 
 [tool.ruff.lint]

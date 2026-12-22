@@ -1,0 +1,32 @@
+name: project-records
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 6 1 * *"
+permissions:
+  contents: read
+jobs:
+  project-records:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: The checker works
+        run: python3 docs/project-records/tools/selftest.py
+      - name: Records are valid
+        env:
+          BASE: ${{ github.base_ref && format('origin/{0}', github.base_ref) || github.event.before || 'HEAD' }}
+        run: python3 docs/project-records/tools/records.py check --base "$BASE"
+      - name: Decisions are recorded and accepted
+        if: github.event_name == 'pull_request' && !contains(fromJSON('["dependabot[bot]", "renovate[bot]"]'), github.event.pull_request.user.login)
+        env:
+          BASE: origin/${{ github.base_ref }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 docs/project-records/tools/records.py gate --base "$BASE"
+      - name: Nothing is out of date
+        if: github.event_name == 'schedule'
+        run: python3 docs/project-records/tools/records.py check --strict

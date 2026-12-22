@@ -1,0 +1,2 @@
+# Extra Markdown files of this project. One glob on each line.
+docs/superpowers/**

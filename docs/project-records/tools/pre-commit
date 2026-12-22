@@ -1,0 +1,6 @@
+#!/bin/sh
+# The decision gate needs commit messages, so it runs in CI and not here.
+# On Windows the command is often called python.
+python=python3
+"$python" -c "" 2>/dev/null || python=python
+exec "$python" docs/project-records/tools/records.py check

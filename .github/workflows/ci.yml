@@ -10,6 +10,7 @@ jobs:
     strategy:
       fail-fast: false # show the result of both systems
       matrix:
+        # Guards RULE-004 in docs/project-records/HARD_RULES.md.
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15

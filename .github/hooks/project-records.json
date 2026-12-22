@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "hooks": {
+    "PreToolUse": [
+      { "type": "command", "matcher": "Edit|Write", "command": "python3 docs/project-records/tools/records.py hook || true",
+        "powershell": "python docs/project-records/tools/records.py hook; exit 0", "timeoutSec": 10 }
+    ],
+    "PostToolUse": [
+      { "type": "command", "command": "python3 docs/project-records/tools/records.py hook || true",
+        "powershell": "python docs/project-records/tools/records.py hook; exit 0", "timeoutSec": 10 }
+    ],
+    "Stop": [
+      { "type": "command", "command": "python3 docs/project-records/tools/records.py hook || true",
+        "powershell": "python docs/project-records/tools/records.py hook; exit 0", "timeoutSec": 20 }
+    ]
+  }
+}

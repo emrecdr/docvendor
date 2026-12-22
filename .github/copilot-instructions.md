@@ -52,3 +52,10 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 - Do **not** modify `docs/gemini-code-1796981350689.md` (original immutable spec).
 - When CLI options, exit codes, or env vars change, update `README.md`, `.env.example`, and `sources.example.yaml` to match `src/docvendor/cli.py`, the source `settings.py` modules, and `adapters/http.py` (`SSL_CERT_FILE`).
 - Before asking the user a question or requesting a decision, research, analyze, and validate the codebase first; present meaningful options with trade-offs and a clear, reasoned recommendation.
+
+## Project records
+
+`AGENTS.md` says when to read and write the records in `docs/project-records/`. When you review a pull request, report these two problems:
+
+- A change that breaks a hard rule, or goes against an accepted decision, in `docs/project-records/`.
+- A choice between real alternatives that has no decision record and no `Decision:` line.

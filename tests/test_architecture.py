@@ -37,6 +37,7 @@ def _imported_modules(path: Path) -> set[str]:
     return modules
 
 
+# Guards RULE-001 in docs/project-records/HARD_RULES.md.
 @pytest.mark.parametrize("layer", sorted(FORBIDDEN))
 def test_layer_does_not_import_outer_layers(layer: str) -> None:
     violations = [

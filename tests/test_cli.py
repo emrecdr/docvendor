@@ -138,6 +138,7 @@ def test_missing_username_returns_exit_2_without_leaking_token(
     assert "token-value" not in res.output
 
 
+# Guards RULE-002 in docs/project-records/HARD_RULES.md.
 def test_foreign_host_returns_exit_2(tmp_path: Path) -> None:
     _write_manifest(
         tmp_path,

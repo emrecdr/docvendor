@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+@AGENTS.md
+
 ## Overview
 
 `docvendor` (package and CLI command) syncs documentation from Confluence (Cloud & Data Center), Azure DevOps Git repositories, and local Markdown files (`LOCAL_DOCS_ROOT`, manifest-relative `path:`, or `collections:` with `source: local`) into repository-local Markdown files (`sources.yaml` -> `docs/*.md`, `metadata.yaml`, optional `llms.txt`, and optional `llms-full.txt`). Synced `.md` files target AI coding assistants and LLM agents, prioritizing clean semantic Markdown, token efficiency, provenance metadata, and deterministic paths.

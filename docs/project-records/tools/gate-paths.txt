@@ -1,0 +1,5 @@
+# A change to one of these paths needs a decision, or a stated reason why there is none.
+# One glob on each line. Keep the list short. Delete a line that only causes noise.
+pyproject.toml
+src/docvendor/application/ports.py
+.github/workflows/**
