@@ -1,0 +1,246 @@
+"""End-to-end tests for `run_fetch`, from the options to the files on disk."""
+
+import json
+from collections.abc import Callable, Generator
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+
+from docvendor.bootstrap import FetchOptions, run_fetch
+from docvendor.domain.errors import ConfigurationError
+from docvendor.domain.models import SyncStatus
+
+ORG = "https://dev.azure.com/myorg"
+REPO_API = f"{ORG}/proj/_apis/git/repositories/repo"
+URL = f"{ORG}/proj/_git/repo?path=/docs/guide.md&version=GBmain"
+OTHER_URL = f"{ORG}/proj/_git/repo?path=/docs/other.md&version=GBmain"
+SHAREPOINT_URL = "https://contoso.sharepoint.com/sites/home/Release%20guideline.docx"
+
+
+class FakeRepo:
+    """Azure DevOps answers for one file; tests change `revision` or `blob_status`."""
+
+    def __init__(self, router: respx.MockRouter) -> None:
+        self.router = router
+        self.revision = "sha-1"
+        self.blob_status = 200
+        router.get(f"{REPO_API}/items").mock(side_effect=self._item)
+        router.get(url__startswith=f"{REPO_API}/blobs/").mock(side_effect=self._blob)
+
+    def _item(self, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"objectId": self.revision, "path": request.url.params["path"]}
+        )
+
+    def _blob(self, request: httpx.Request) -> httpx.Response:
+        revision = request.url.path.rpartition("/")[2]
+        content = f"# Guide {revision}\n\n![Flow](img/flow.png)\n"
+        return httpx.Response(self.blob_status, content=content.encode())
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[FakeRepo]:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AZURE_DEVOPS_ORG_URL", ORG)
+    monkeypatch.setenv("AZURE_DEVOPS_PAT", "pat")
+    with respx.mock(assert_all_called=False) as router:
+        yield FakeRepo(router)
+
+
+@pytest.fixture
+def out(tmp_path: Path) -> Path:
+    return tmp_path / ".local/migration/MIG-001"
+
+
+def _files(folder: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(folder).as_posix(): path.read_bytes()
+        for path in folder.rglob("*")
+        if path.is_file()
+    }
+
+
+def test_fetch_writes_the_result(repo: FakeRepo, out: Path) -> None:
+    report = run_fetch(FetchOptions(URL, out))
+
+    assert report.result.status is SyncStatus.CREATED
+    assert report.output_dir == out
+    assert sorted(path.name for path in out.iterdir()) == [
+        "conversion-report.md",
+        "provenance.json",
+        "source.md",
+    ]
+    assert (out / "source.md").read_bytes() == b"# Guide sha-1\n\n![Flow](img/flow.png)\n"
+    provenance = json.loads((out / "provenance.json").read_bytes())
+    assert (provenance["url"], provenance["revision"]) == (URL, "sha-1")
+    assert provenance["file"] == "source.md"
+    assert provenance["tools"]["docvendor"]
+    assert "img/flow.png" in report.findings[0].text
+    assert report.result.message == f"1 point(s) to check, see {out / 'conversion-report.md'}"
+    assert "- [ ] Image is not saved: `img/flow.png`" in (out / "conversion-report.md").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_unchanged_document_is_skipped_and_hand_edits_stay(repo: FakeRepo, out: Path) -> None:
+    run_fetch(FetchOptions(URL, out))
+    (out / "source.md").write_text("edited by hand", encoding="utf-8")
+    (out / "notes.txt").write_text("mine", encoding="utf-8")
+    before = _files(out)
+
+    assert run_fetch(FetchOptions(URL, out)).result.status is SyncStatus.SKIPPED
+    assert _files(out) == before
+
+    forced = run_fetch(FetchOptions(URL, out, force=True))
+    assert forced.result.status is SyncStatus.UPDATED
+    assert (out / "source.md").read_bytes().startswith(b"# Guide sha-1")
+    assert (out / "notes.txt").read_bytes() == b"mine"
+
+
+@pytest.mark.parametrize(
+    ("damage", "revision", "message"),
+    [
+        ([], "sha-2", r"sha-1 -> sha-2"),
+        (["conversion-report.md"], "sha-1", r"conversion-report\.md"),
+        (["source.md"], "sha-1", r"source\.md"),
+        (["provenance.json"], "sha-1", r"provenance\.json"),
+    ],
+    ids=["changed", "no-report", "no-source", "no-provenance"],
+)
+def test_nothing_is_replaced_without_force(
+    repo: FakeRepo, out: Path, damage: list[str], revision: str, message: str
+) -> None:
+    run_fetch(FetchOptions(URL, out))
+    for name in damage:
+        (out / name).unlink()
+    stale = out / "attachments/old/stale.png"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"old")
+    (out / "notes.txt").write_text("mine", encoding="utf-8")
+    repo.revision = revision
+    before = _files(out)
+
+    with pytest.raises(ConfigurationError, match=message):
+        run_fetch(FetchOptions(URL, out))
+    assert _files(out) == before
+
+    forced = run_fetch(FetchOptions(URL, out, force=True))
+    assert forced.result.status is SyncStatus.UPDATED
+    assert sorted(_files(out)) == [
+        "conversion-report.md",
+        "notes.txt",
+        "provenance.json",
+        "source.md",
+    ]
+    assert json.loads((out / "provenance.json").read_bytes())["revision"] == revision
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_another_document_always_stops(repo: FakeRepo, out: Path, force: bool) -> None:
+    run_fetch(FetchOptions(URL, out))
+    before = _files(out)
+    with pytest.raises(ConfigurationError) as stopped:
+        run_fetch(FetchOptions(OTHER_URL, out, force=force))
+    assert URL in str(stopped.value)
+    assert _files(out) == before
+
+
+def test_same_document_under_another_url(repo: FakeRepo, out: Path) -> None:
+    run_fetch(FetchOptions(URL, out))
+    spelling = URL.replace("/docs/guide.md", "%2Fdocs%2Fguide.md")
+    assert run_fetch(FetchOptions(spelling, out)).result.status is SyncStatus.SKIPPED
+
+    run_fetch(FetchOptions(spelling, out, force=True))
+    assert json.loads((out / "provenance.json").read_bytes())["url"] == URL
+
+
+def test_a_failed_fetch_keeps_the_old_result(repo: FakeRepo, out: Path) -> None:
+    run_fetch(FetchOptions(URL, out))
+    before = _files(out)
+    repo.blob_status = 403
+    report = run_fetch(FetchOptions(URL, out, force=True))
+    assert report.result.status is SyncStatus.FAILED
+    assert "403" in report.result.message
+    assert _files(out) == before
+
+
+def test_a_blocked_file_keeps_the_old_result(
+    repo: FakeRepo, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_fetch(FetchOptions(URL, out))
+    before = _files(out)
+    real_replace = Path.replace
+
+    def _source_is_open(self: Path, target: Path) -> Path:
+        if self == out / "source.md":
+            raise PermissionError("file is open")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _source_is_open)
+    report = run_fetch(FetchOptions(URL, out, force=True))
+    assert report.result.status is SyncStatus.FAILED
+    assert "file is open" in report.result.message
+    assert _files(out) == before
+
+
+def test_a_broken_symlink_is_not_replaced_without_force(
+    repo: FakeRepo, out: Path, make_symlink: Callable[[Path, Path], None]
+) -> None:
+    out.mkdir(parents=True)
+    make_symlink(out / "source.md", out / "missing.md")
+    with pytest.raises(ConfigurationError, match=r"source\.md"):
+        run_fetch(FetchOptions(URL, out))
+    assert (out / "source.md").is_symlink()
+
+
+def test_a_document_that_cannot_be_checked_fails(repo: FakeRepo, out: Path) -> None:
+    run_fetch(FetchOptions(URL, out))
+    repo.router.get(f"{REPO_API}/items").mock(return_value=httpx.Response(404))
+    assert run_fetch(FetchOptions(URL, out)).result.status is SyncStatus.FAILED
+
+
+@pytest.mark.parametrize(
+    ("target", "source_url", "message"),
+    [
+        (URL.replace("/myorg/", "/other/"), None, "AZURE_DEVOPS_ORG_URL"),
+        (URL, SHAREPOINT_URL, "--source-url"),
+        (SHAREPOINT_URL, None, "--source-url"),
+        (f"{ORG}/proj/_wiki/wikis/proj.wiki/1/Home", None, "/_git/"),
+        ("https://[broken", None, "Invalid URL"),
+        (URL.replace("https://", "https://me:hunter2@"), None, "user name or password"),
+        ("https://me:hunter2@[broken", None, "Invalid URL"),
+        ("missing.docx", SHAREPOINT_URL, "not found"),
+        ("table.xlsx", SHAREPOINT_URL, r"\.xlsx"),
+        ("guide.docx", None, "--source-url"),
+        ("guide.docx", "contoso/guide.docx", "--source-url"),
+        ("guide.docx", "https://me:hunter2@contoso.com/guide.docx", "--source-url"),
+        ("guide.docx", f"{SHAREPOINT_URL}?web=1&TempAuth=hunter2", "tempauth"),
+        ("guide.docx", f"{SHAREPOINT_URL}?sig=hunter2", "sig"),
+    ],
+)
+def test_fetch_refuses_bad_input(
+    repo: FakeRepo, out: Path, target: str, source_url: str | None, message: str
+) -> None:
+    for name in ("guide.docx", "table.xlsx"):
+        Path(name).write_bytes(b"file")
+    with pytest.raises(ConfigurationError, match=message) as refused:
+        run_fetch(FetchOptions(target, out, source_url=source_url))
+    assert "hunter2" not in str(refused.value)
+    assert not repo.router.calls
+    assert not out.exists()
+
+
+def test_fetch_needs_the_organization_and_a_folder(
+    repo: FakeRepo, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out.parent.mkdir(parents=True)
+    out.write_text("a file", encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="not a folder"):
+        run_fetch(FetchOptions(URL, out))
+
+    monkeypatch.delenv("AZURE_DEVOPS_ORG_URL")
+    with pytest.raises(ConfigurationError, match="AZURE_DEVOPS_ORG_URL"):
+        run_fetch(FetchOptions(URL, out.with_name("new")))
+    assert not repo.router.calls

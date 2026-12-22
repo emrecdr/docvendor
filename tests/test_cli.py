@@ -13,11 +13,15 @@ import respx
 import yaml
 from typer.testing import CliRunner
 
+from docvendor.bootstrap import FetchOptions, FetchReport
 from docvendor.cli import app, format_doctor_report, format_report
+from docvendor.domain.errors import ConfigurationError
 from docvendor.domain.models import (
     DoctorCheck,
     DoctorReport,
     DocumentResult,
+    Finding,
+    FindingKind,
     SyncReport,
     SyncStatus,
 )
@@ -999,3 +1003,93 @@ def test_index_write_failure_does_not_hide_document_failures(
     assert payload["totals"]["failed"] == 1
     assert payload["totals"]["created"] == 1
     assert payload["index_error"].startswith("Cannot read index file")
+
+
+@pytest.mark.parametrize(
+    ("status", "exit_code"),
+    [
+        (SyncStatus.CREATED, 0),
+        (SyncStatus.UPDATED, 0),
+        (SyncStatus.SKIPPED, 0),
+        (SyncStatus.FAILED, 1),
+    ],
+)
+def test_fetch_command_reports_the_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: SyncStatus, exit_code: int
+) -> None:
+    out = tmp_path / "MIG-001"
+    seen: list[FetchOptions] = []
+
+    def _fake_fetch(options: FetchOptions) -> FetchReport:
+        seen.append(options)
+        return FetchReport(
+            DocumentResult(options.target, PurePosixPath("source.md"), status, "2 point(s)"),
+            options.out,
+            (Finding(FindingKind.CHECK, "Header"), Finding(FindingKind.CHANGED, "Cells")),
+        )
+
+    monkeypatch.setattr("docvendor.cli.run_fetch", _fake_fetch)
+    args = ["fetch", URL_123, "--out", str(out)]
+
+    table = runner.invoke(app, args)
+    assert table.exit_code == exit_code, table.output
+    assert status.value in table.stdout
+    assert out.as_posix() in table.stdout
+    assert "2 point(s)" in table.stdout
+
+    as_json = runner.invoke(
+        app,
+        [*args, "--format", "json", "--force", "--use-system-ca", "--source-url", "https://x/y"],
+    )
+    assert as_json.exit_code == exit_code
+    assert json.loads(as_json.stdout) == {
+        "status": status.value,
+        "url": URL_123,
+        "output_dir": out.as_posix(),
+        "message": "2 point(s)",
+        "check_by_hand": ["Header"],
+        "changed": ["Cells"],
+    }
+    assert seen == [
+        FetchOptions(URL_123, out),
+        FetchOptions(URL_123, out, source_url="https://x/y", force=True, use_system_ca=True),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("error", "exit_code", "message"),
+    [
+        (ConfigurationError("holds another document"), 2, "holds another document"),
+        (KeyboardInterrupt(), 130, "Interrupted"),
+    ],
+)
+def test_fetch_command_stops(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: BaseException,
+    exit_code: int,
+    message: str,
+) -> None:
+    def _stop(_options: FetchOptions) -> FetchReport:
+        raise error
+
+    monkeypatch.setattr("docvendor.cli.run_fetch", _stop)
+    res = runner.invoke(app, ["fetch", URL_123, "--out", str(tmp_path), "--format", "json"])
+    assert res.exit_code == exit_code
+    payload = json.loads(res.stdout)
+    assert (payload["ok"], payload["exit_code"]) == (False, exit_code)
+    assert message in payload["error"]
+
+
+@pytest.mark.parametrize("option", [["--force"], ["--only", "x"], ["--format", "json"]])
+def test_sync_options_before_fetch_are_refused(
+    monkeypatch: pytest.MonkeyPatch, option: list[str]
+) -> None:
+    def _unexpected(_options: object) -> None:
+        raise AssertionError("must not run")
+
+    monkeypatch.setattr("docvendor.cli.run_fetch", _unexpected)
+    monkeypatch.setattr("docvendor.cli.run_sync", _unexpected)
+    res = runner.invoke(app, [*option, "fetch", URL_123, "--out", "x"])
+    assert res.exit_code == 2
+    assert f"{option[0]} must come after 'fetch'" in res.output

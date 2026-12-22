@@ -68,6 +68,7 @@ class Manifest:
     llms_description: str | None = None  # their summary blockquote; None keeps the defaults
     max_doc_size_bytes: int = 65_536
     collections: tuple[LocalCollection, ...] = ()
+    conversion_details: bool = False  # `fetch` only: sources also report what conversion lost
 
     @property
     def source_kinds(self) -> frozenset[SourceKind]:
@@ -103,12 +104,28 @@ class RemoteDocument:
             raise ValueError("last_modified must be timezone-aware")
 
 
+class FindingKind(StrEnum):
+    """Section of the conversion report that lists a finding."""
+
+    CHECK = "check"  # a person must compare this with the original
+    CHANGED = "changed"  # conversion changed this on purpose
+
+
+@dataclass(frozen=True, slots=True)
+class Finding:
+    """One thing that conversion lost or changed."""
+
+    kind: FindingKind
+    text: str
+
+
 @dataclass(frozen=True, slots=True)
 class StagedDocument:
     """A document exported into a temporary staging directory, ready to be saved."""
 
     markdown_file: Path
     assets_dir: Path | None = None
+    findings: tuple[Finding, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

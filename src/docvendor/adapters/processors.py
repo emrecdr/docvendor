@@ -19,6 +19,7 @@ from docvendor.adapters.markdown_utils import (
     LineKind,
     extract_first_h1,
     frontmatter_end_index,
+    is_table_delimiter,
     iter_markdown_lines,
     parse_frontmatter,
     split_inline_code,
@@ -66,11 +67,10 @@ _TOP_LEVEL_ATX_RE = re.compile(r"^#{1,6}\s+\S")
 _SETEXT_UNDERLINE_RE = re.compile(r"^\s{0,3}(={3,}|-{3,})\s*$")
 _ORDERED_LIST_RE = re.compile(r"^\s*\d+[.)]\s")
 _UNORDERED_LIST_RE = re.compile(r"^(\s*)[*+](\s+\S.*)$")
-_TABLE_DELIM_MULTI_RE = re.compile(r"^\s{0,3}\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$")
-_TABLE_DELIM_SINGLE_RE = re.compile(r"^\s{0,3}\|\s*:?-{3,}:?\s*\|\s*$")
 
 
-def _read_utf8(path: Path, *, newline: str | None = None) -> str:
+def read_utf8(path: Path, *, newline: str | None = None) -> str:
+    """Read a staged file. Raise ExportError when it is unreadable or not UTF-8."""
     try:
         return path.read_text(encoding="utf-8", newline=newline)
     except (UnicodeDecodeError, OSError) as exc:
@@ -198,13 +198,6 @@ def _is_setext_heading_candidate(
     return True, f"{indent}{prefix} {stripped}"
 
 
-def _is_table_delimiter(line: str) -> bool:
-    return (
-        _TABLE_DELIM_MULTI_RE.fullmatch(line) is not None
-        or _TABLE_DELIM_SINGLE_RE.fullmatch(line) is not None
-    )
-
-
 def _split_table_row(line: str) -> tuple[str, list[str]]:
     """Split a GFM pipe-table row on unescaped ``|`` outside inline code spans."""
     stripped = line.lstrip(" ")
@@ -296,7 +289,7 @@ def _format_text_blocks(body_lines: list[str]) -> list[tuple[LineKind, str]]:
             and "|" in line
             and idx + 1 < total
             and classified[idx + 1][0] is LineKind.TEXT
-            and _is_table_delimiter(classified[idx + 1][1])
+            and is_table_delimiter(classified[idx + 1][1])
         ):
             scan = idx + 2
             while scan < total:
@@ -497,7 +490,7 @@ class AgentMarkdownProcessor:
         remote: RemoteDocument,  # noqa: ARG002
     ) -> None:
         # Keep CRLF visible here, so that a file with CRLF counts as changed and is rewritten.
-        raw = _read_utf8(staged.markdown_file, newline="")
+        raw = read_utf8(staged.markdown_file, newline="")
         normalized, data_uri_count = normalize_agent_markdown(raw)
         if data_uri_count:
             logger.warning(
@@ -528,7 +521,7 @@ class ProvenanceProcessor:
         entry: DocumentEntry,
         remote: RemoteDocument,
     ) -> None:
-        raw = _read_utf8(staged.markdown_file)
+        raw = read_utf8(staged.markdown_file)
         meta, body = _split_frontmatter(raw)
         if not meta.get("title"):
             h1_title = (
@@ -836,7 +829,7 @@ class CrossLinkProcessor:
         entry: DocumentEntry,
         remote: RemoteDocument,  # noqa: ARG002
     ) -> None:
-        text = _read_utf8(staged.markdown_file)
+        text = read_utf8(staged.markdown_file)
         lines = text.splitlines(keepends=True)
         body_start = frontmatter_end_index(lines)
         out: list[str] = list(lines[:body_start])

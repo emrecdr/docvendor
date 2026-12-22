@@ -333,13 +333,53 @@ uv run docvendor --source azure_devops --only "docs/services/*.md"
 uv run docvendor --format json
 ```
 
+### Fetch One Document
+
+`docvendor fetch` saves one document in a folder, with its origin and a list of what to check by hand. Use it to migrate a document: it needs no `sources.yaml` and does not change `metadata.yaml`.
+
+```bash
+docvendor fetch "https://dev.azure.com/myorg/myproj/_git/myrepo?path=/docs/guide.md" --out .local/migration/guide
+```
+
+| File                     | Content                                                                                     |
+| ------------------------ | ------------------------------------------------------------------------------------------- |
+| `source.md`            | The document as Markdown                                                                    |
+| `conversion-report.md` | What to check by hand, such as images that were not saved and links to other documents      |
+| `provenance.json`      | The URL, the revision, the time and the SHA-256 of `source.md`                            |
+
+`fetch` reads Azure DevOps Git files. Confluence pages and downloaded Word, PowerPoint and PDF files are not supported yet. Set `AZURE_DEVOPS_ORG_URL` first: `fetch` sends your token only to that organization.
+
+| Option              | Description                                                                        |
+| ------------------- | ---------------------------------------------------------------------------------- |
+| `--out DIR`       | Folder for the result (required)                                                   |
+| `--force`         | Replace an earlier result of the same document                                     |
+| `--source-url URL` | Address of the original of a downloaded file; refused for a URL                   |
+| `--use-system-ca` | Trust the OS certificate store for `httpx`                                       |
+| `--format FORMAT` | Summary output format: `table`, `json`, or `markdown`                          |
+| `--verbose`       | Enable debug logging                                                               |
+
+Put these options after `fetch`. Options before it belong to the sync and are refused.
+
+When you run it again for the same folder:
+
+| Situation                                      | Without `--force`                       | With `--force`     |
+| ---------------------------------------------- | ----------------------------------------- | -------------------- |
+| The document did not change at the source      | `SKIPPED`; your edits stay              | Replaces the result  |
+| The document changed at the source             | Stops with exit code `2`                | Replaces the result  |
+| A file of the result is missing                | Stops with exit code `2`                | Replaces the result  |
+| The folder holds another document              | Stops with exit code `2`                | Stops too            |
+
+Other files in the folder always stay. A failed fetch keeps the earlier result.
+
+From Python, call `run_fetch(FetchOptions(target, out))` from `docvendor.bootstrap`.
+
 ### Exit Codes
 
 | Code    | Meaning                                                                                                             |
 | ------- | ------------------------------------------------------------------------------------------------------------------- |
 | `0`   | No document failed: all were created, updated, skipped, or drifted (`DRIFTED` changes the exit code only under `--check`), or `--doctor` passed |
 | `1`   | At least one document `FAILED` (also under `--dry-run` / `--check`); takes precedence over an index write failure (`2`) and over `3` |
-| `2`   | Configuration or pre-flight error (manifest, environment, metadata, missing `cme`/`az`, failed `--doctor`, or no entry matched `--source` / `--only`), or documents synced but `llms.txt`/`llms-full.txt` could not be written (the summary is still printed) |
+| `2`   | Configuration or pre-flight error (manifest, environment, metadata, missing `cme`/`az`, failed `--doctor`, or no entry matched `--source` / `--only`), `fetch` stopped instead of replacing a result, or documents synced but `llms.txt`/`llms-full.txt` could not be written (the summary is still printed) |
 | `3`   | `--check` detected upstream changes or local file drift                                                           |
 | `130` | Interrupted with `Ctrl+C` / `SIGTERM` (already-completed documents are saved)                                   |
 

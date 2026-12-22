@@ -23,6 +23,7 @@ uv run docvendor --doctor                  # pre-flight check (manifest, collect
 uv run docvendor --dry-run                 # preview planned exports/skips/drift
 uv run docvendor                           # run sync
 uv run docvendor --check --format markdown # CI gate (exits 3 on upstream changes or local drift)
+uv run docvendor fetch <url> --out <dir>   # save one document with its origin and a conversion report
 
 # Full quality gate (run after code edits)
 uv run ruff format --check .
@@ -43,8 +44,8 @@ Inward-only dependencies are enforced by `tests/test_architecture.py` via AST in
 - `src/docvendor/domain/`: frozen dataclasses (`slots=True`; `SyncState` is the one mutable aggregate), `decide()` change detection, `SyncError` hierarchy (`ConfigurationError`, `RemoteDocumentError`, `ExportError`). Stdlib only (no `subprocess`); never imports `application/`.
 - `src/docvendor/application/`: `typing.Protocol` ports (`DocumentSource`, `DocumentProcessor`, `DocumentWriter`, `StateRepository`), `SyncService`, `manifest_ops`. Imports `domain/` and stdlib only (no `subprocess`).
 - `src/docvendor/adapters/`: YAML loaders, filesystem storage, HTTP helpers, Markdown processors/utilities, `llms.txt` / `llms-full.txt` writer, and source adapters (`sources/confluence/`, `sources/azure_devops/`, `sources/local/`).
-- `src/docvendor/bootstrap.py`: thin composition root (`SOURCE_FACTORIES`, `ExitStack`, `run_doctor`, `run_sync`).
-- `src/docvendor/cli.py`: Typer CLI, logging, Table/JSON/Markdown output, SIGTERM unwind, exit codes (`0` ok, `1` any `FAILED` document — takes precedence over `3`, `2` `ConfigurationError`, failed `--doctor`, or `llms.txt` / `llms-full.txt` write failure after a sync (summary still printed), `3` `--check` found changes or drift, `130` SIGINT/SIGTERM).
+- `src/docvendor/bootstrap.py`: thin composition root (`SOURCE_FACTORIES`, `ExitStack`, `run_doctor`, `run_sync`, `run_fetch`).
+- `src/docvendor/cli.py`: Typer CLI (the root command syncs, `fetch` is a subcommand), logging, Table/JSON/Markdown output, SIGTERM unwind, exit codes (`0` ok, `1` any `FAILED` document — takes precedence over `3`, `2` `ConfigurationError`, failed `--doctor`, or `llms.txt` / `llms-full.txt` write failure after a sync (summary still printed), `3` `--check` found changes or drift, `130` SIGINT/SIGTERM).
 
 ### Sync pipeline (`bootstrap.run_sync` -> `SyncService`)
 
@@ -57,11 +58,18 @@ Inward-only dependencies are enforced by `tests/test_architecture.py` via AST in
 - `CrossLinkProcessor` resolves links against the full (unfiltered) manifest and the state loaded *before* the run, so `--only` runs still rewrite links to other synced docs.
 - `content_sha256` hashes post-processor output and records carry no processor version: changing processor output does not re-export unchanged docs; regenerate with `--force`.
 
+### One document (`bootstrap.run_fetch`)
+
+`docvendor fetch` runs the same `SyncService` with a manifest of one entry, `ProvenanceRepository` (`provenance.json`) as its state, and `AgentMarkdownProcessor` -> `ConversionReportProcessor` as processors. It builds the result in a temporary folder inside `--out`, then `swap_outputs` moves it in. `provenance.json` marks a complete result, so it is removed first and moved in last. After an error, `swap_outputs` puts the old files back.
+
+- Without `--force`, `fetch` never replaces a result: unchanged is `SKIPPED`, everything else is a `ConfigurationError`. Another document in the folder stops it even with `--force`.
+- `Manifest.conversion_details` is true only for `fetch`. A source may then add `StagedDocument.findings` for the report.
+
 Reuse existing shared helpers instead of duplicating logic:
 - `adapters/http.py`: `get_with_retries`, `ensure_ok_response`, `build_ssl_context`, `ssl_cert_file`, `effective_port`, `url_origin`, `REQUEST_TIMEOUT_SECONDS`
 - `adapters/validation.py`: `validate_http_url`, `secret_value`, `format_validation_error`, `scrubbed_child_env`
-- `adapters/filesystem.py`: `atomic_write_bytes`, `ensure_within_root`, `is_file` (treats OS-rejected names as missing)
-- `adapters/markdown_utils.py`: `LineKind`, `parse_frontmatter`, `frontmatter_end_index`, `iter_markdown_lines`, `extract_first_h1`, `strip_html_comment_line`, `split_inline_code`, `LINK_TARGET_TITLE_RE`, `REF_DEF_RE`, `MARKDOWN_LINK_OR_IMAGE_RE`, `LINK_LABEL_PART` / `LINK_DESTINATION_PART` (building blocks for new link regexes), `THEMATIC_BREAK_RE`, `GENERATED_BANNER_PREFIX` (start of the provenance banner comment)
+- `adapters/filesystem.py`: `atomic_write_bytes`, `ensure_within_root`, `swap_outputs`, `is_file` (treats OS-rejected names as missing)
+- `adapters/markdown_utils.py`: `LineKind`, `parse_frontmatter`, `frontmatter_end_index`, `iter_markdown_lines`, `is_table_delimiter`, `extract_first_h1`, `strip_html_comment_line`, `split_inline_code`, `LINK_TARGET_TITLE_RE`, `REF_DEF_RE`, `MARKDOWN_LINK_OR_IMAGE_RE`, `LINK_LABEL_PART` / `LINK_DESTINATION_PART` (building blocks for new link regexes), `THEMATIC_BREAK_RE`, `GENERATED_BANNER_PREFIX` (start of the provenance banner comment)
 - `tests/fakes.py`: `FakeSource`, `InMemoryStateRepository`, `FakeDocumentWriter`, `make_remote`, `make_record`
 
 ## Code Style & Toolchain Rules

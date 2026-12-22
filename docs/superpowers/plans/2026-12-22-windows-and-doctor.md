@@ -139,4 +139,4 @@ def test_nul_byte_is_rejected_even_when_the_os_resolves_it(
 - [x] **Step 2:** Update the README: Windows support, the `.gitattributes` rule and the new `cme` error. Add the encoding and
   line ending rules to `CLAUDE.md` and both Copilot files.
 - [x] **Step 3:** Run the full quality gate from `CLAUDE.md`. Expected: every command passes.
-- [ ] **Step 4:** After the user approves a push, check that the pipeline passes on Linux and Windows.
+- [x] **Step 4:** After the user approves a push, check that the pipeline passes on Linux and Windows.

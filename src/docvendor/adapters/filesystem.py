@@ -4,8 +4,8 @@ import os
 import shutil
 import tempfile
 import uuid
-from collections.abc import Generator
-from contextlib import contextmanager
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager, suppress
 from pathlib import Path, PurePosixPath
 
 from docvendor.domain.errors import ExportError, SyncError
@@ -56,6 +56,35 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
         tmp_path.replace(path)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def swap_outputs(new_dir: Path, out: Path, names: Sequence[str]) -> None:
+    """Replace `names` in `out` with those in `new_dir`, a folder on the same file system.
+
+    The last name marks a complete result. It is removed first and moved in last, so an
+    interrupted swap never looks complete. After an error, the old files are moved back.
+    """
+    old_dir = new_dir / ".old"
+    done: list[tuple[Path, Path]] = []
+
+    def _move(source: Path, target: Path) -> None:
+        if source.exists(follow_symlinks=False):
+            source.replace(target)
+            done.append((source, target))
+
+    try:
+        old_dir.mkdir()
+        for name in reversed(names):
+            _move(out / name, old_dir / name)
+        for name in names:
+            _move(new_dir / name, out / name)
+    except BaseException as exc:
+        with suppress(OSError):
+            for source, target in reversed(done):
+                target.replace(source)
+        if isinstance(exc, OSError):
+            raise ExportError(f"cannot replace the files in {out}: {exc}") from exc
         raise
 
 

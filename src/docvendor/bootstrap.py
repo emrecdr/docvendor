@@ -2,13 +2,21 @@
 
 import logging
 import os
+import tempfile
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
-from pathlib import Path
+from importlib.metadata import version
+from pathlib import Path, PurePosixPath
 from typing import Protocol
+from urllib.parse import parse_qsl, urlsplit
 
-from docvendor.adapters.filesystem import LocalDocumentWriter
+from docvendor.adapters.conversion_report import ConversionReportProcessor
+from docvendor.adapters.filesystem import (
+    LocalDocumentWriter,
+    atomic_write_bytes,
+    swap_outputs,
+)
 from docvendor.adapters.http import ssl_cert_file
 from docvendor.adapters.index_writer import write_llms_full_txt, write_llms_txt
 from docvendor.adapters.manifest_yaml import load_manifest
@@ -17,6 +25,7 @@ from docvendor.adapters.processors import (
     CrossLinkProcessor,
     ProvenanceProcessor,
 )
+from docvendor.adapters.provenance_json import ProvenanceRepository
 from docvendor.adapters.sources.azure_devops.settings import azure_devops_org_url
 from docvendor.adapters.sources.azure_devops.source import (
     AzureDevOpsSource,
@@ -25,6 +34,7 @@ from docvendor.adapters.sources.azure_devops.source import (
 from docvendor.adapters.sources.confluence.source import create_confluence_source
 from docvendor.adapters.sources.local.source import LocalSource, create_local_source
 from docvendor.adapters.state_yaml import YamlStateRepository
+from docvendor.adapters.validation import validate_http_url
 from docvendor.application.manifest_ops import (
     filter_manifest,
     merge_manifest_entries,
@@ -32,14 +42,20 @@ from docvendor.application.manifest_ops import (
 )
 from docvendor.application.ports import DocumentProcessor, DocumentSource
 from docvendor.application.sync_service import SyncService
-from docvendor.domain.errors import ConfigurationError
+from docvendor.domain.change_detection import Action, decide
+from docvendor.domain.errors import ConfigurationError, ExportError, RemoteDocumentError
 from docvendor.domain.models import (
     DoctorCheck,
     DoctorReport,
+    DocumentEntry,
     DocumentResult,
+    Finding,
+    FindingKind,
     Manifest,
     SourceKind,
+    SyncRecord,
     SyncReport,
+    SyncStatus,
 )
 
 logger = logging.getLogger(__name__)
@@ -366,3 +382,225 @@ def run_sync(options: RunOptions) -> SyncReport:
                 logger.error("Sync finished but the llms index was not updated: %s", exc)
                 report = replace(report, index_error=str(exc))
     return report
+
+
+_FETCHED_FILE = PurePosixPath("source.md")
+_FETCHED_ATTACHMENTS = PurePosixPath("attachments")
+_REPORT_FILE = "conversion-report.md"
+_PROVENANCE_FILE = "provenance.json"
+# The last one marks a complete result (see swap_outputs).
+_FETCH_OUTPUTS = (
+    _FETCHED_FILE.name,
+    _FETCHED_ATTACHMENTS.name,
+    _REPORT_FILE,
+    _PROVENANCE_FILE,
+)
+_FILE_SUFFIXES = frozenset({".docx", ".pdf", ".pptx"})
+_SECRET_QUERY_KEYS = frozenset({"access_token", "sig", "tempauth", "token"})
+
+
+@dataclass(frozen=True, slots=True)
+class FetchOptions:
+    target: str  # a URL or the path of a downloaded file
+    out: Path
+    source_url: str | None = None
+    force: bool = False
+    use_system_ca: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class FetchReport:
+    result: DocumentResult
+    output_dir: Path
+    findings: tuple[Finding, ...] = ()
+
+
+def _check_source_url(source_url: str | None) -> None:
+    """Refuse an address that is unusable as proof of origin, without repeating secrets in it."""
+    if source_url is None:
+        raise ConfigurationError("A file needs the address of its original: add --source-url")
+    try:
+        parts = urlsplit(validate_http_url(source_url))
+    except ValueError:
+        raise ConfigurationError("--source-url must be an absolute http(s) URL") from None
+    if parts.username or parts.password:
+        raise ConfigurationError("--source-url must not contain a user name or password")
+    keys = {key.lower() for key, _ in parse_qsl(parts.query, keep_blank_values=True)}
+    if secrets := sorted(keys & _SECRET_QUERY_KEYS):
+        raise ConfigurationError(
+            f"--source-url contains an access key ({', '.join(secrets)}), and provenance.json "
+            "would record it; copy the address of the page from the browser instead"
+        )
+
+
+def _file_entry(options: FetchOptions) -> DocumentEntry:
+    path = Path(options.target)
+    if not path.is_file():
+        raise ConfigurationError(f"File not found: {path}")
+    if path.suffix.lower() not in _FILE_SUFFIXES:
+        raise ConfigurationError(
+            f"Cannot convert '{path.suffix}' files; use {', '.join(sorted(_FILE_SUFFIXES))}"
+        )
+    _check_source_url(options.source_url)
+    raise ConfigurationError("fetch cannot convert files yet; use an Azure DevOps URL")
+
+
+def _url_entry(options: FetchOptions) -> DocumentEntry:
+    url = options.target
+    if options.source_url is not None:
+        raise ConfigurationError("--source-url is only for a downloaded file, not for a URL")
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError as exc:
+        raise ConfigurationError(f"Invalid URL: {exc}") from exc
+    if parts.username or parts.password:
+        raise ConfigurationError("The URL must not contain a user name or password")
+    if host.endswith(".sharepoint.com"):
+        raise ConfigurationError(
+            "fetch cannot read SharePoint; download the file, then run: "
+            "docvendor fetch <file> --source-url <SharePoint URL> --out <folder>"
+        )
+    if "/_wiki/" in parts.path:
+        raise ConfigurationError(
+            "fetch cannot read an Azure DevOps wiki address; use the address of the page's file "
+            "in the wiki repository, which contains '/_git/'"
+        )
+    if "/_git/" not in parts.path:
+        raise ConfigurationError("fetch cannot read Confluence yet; use an Azure DevOps URL")
+    if azure_devops_org_url() is None:
+        raise ConfigurationError(
+            "fetch needs a valid AZURE_DEVOPS_ORG_URL, so that the access token goes only to "
+            "your own organization"
+        )
+    return DocumentEntry(SourceKind.AZURE_DEVOPS, url, _FETCHED_FILE)
+
+
+def _fetch_entry(options: FetchOptions) -> DocumentEntry:
+    if options.target.lower().startswith(("http://", "https://")):
+        return _url_entry(options)
+    return _file_entry(options)
+
+
+def _previous_fetch(out: Path, *, force: bool) -> tuple[str, SyncRecord] | None:
+    """Return the recorded URL and record in `out`. Stop when the result there is incomplete."""
+    if out.exists() and not out.is_dir():
+        raise ConfigurationError(f"--out is not a folder: {out}")
+    records = ProvenanceRepository(out / _PROVENANCE_FILE).load().records
+    if not records:
+        present = [name for name in _FETCH_OUTPUTS if (out / name).exists(follow_symlinks=False)]
+        if present and not force:
+            raise ConfigurationError(
+                f"{out} has {', '.join(present)} but no {_PROVENANCE_FILE}; "
+                "use a new folder, or --force to replace them"
+            )
+        return None
+    missing = [name for name in (_FETCHED_FILE.name, _REPORT_FILE) if not (out / name).is_file()]
+    if missing and not force:
+        raise ConfigurationError(
+            f"The result in {out} is incomplete, {', '.join(missing)} is missing; "
+            "use a new folder, or --force to fetch it again"
+        )
+    ((url, record),) = records.items()
+    return url, record
+
+
+def _check_again(
+    source: DocumentSource, entry: DocumentEntry, record: SyncRecord, out: Path
+) -> DocumentResult:
+    """Compare a saved result with its source. Stop when the source changed."""
+    try:
+        remote = source.fetch_remote(entry)
+    except RemoteDocumentError as exc:
+        logger.error("Cannot check %s: %s", entry.url, exc)
+        return DocumentResult(entry.url, entry.destination, SyncStatus.FAILED, str(exc))
+    decision = decide(
+        remote=remote,
+        record=record,
+        destination=record.destination,
+        destination_exists=True,
+        force=False,
+    )
+    if decision.action is not Action.SKIP:
+        raise ConfigurationError(
+            f"{entry.url}: {decision.reason}; fetch it into a new folder to compare both "
+            f"versions, or use --force to replace the result in {out}"
+        )
+    return DocumentResult(
+        entry.url, entry.destination, SyncStatus.SKIPPED, "unchanged at the source"
+    )
+
+
+def _fetch_into(
+    out: Path, source: DocumentSource, entry: DocumentEntry, manifest: Manifest
+) -> FetchReport:
+    """Build the result in a temporary folder inside `out`, then swap it in."""
+    replaces = any((out / name).exists() for name in _FETCH_OUTPUTS)
+    report = ConversionReportProcessor()
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        # A virus scanner can block the removal on Windows. The result is complete by then.
+        with tempfile.TemporaryDirectory(
+            dir=out, prefix=".docvendor-", ignore_cleanup_errors=True
+        ) as tmp:
+            new_dir = Path(tmp)
+            service = SyncService(
+                sources={entry.source: source},
+                writer=LocalDocumentWriter(new_dir),
+                state_repository=ProvenanceRepository(
+                    new_dir / _PROVENANCE_FILE, tools={"docvendor": version("docvendor")}
+                ),
+                processors=[AgentMarkdownProcessor(), report],
+            )
+            (result,) = service.run(manifest).results
+            if result.status is SyncStatus.FAILED:
+                return FetchReport(result, out)
+            atomic_write_bytes(new_dir / _REPORT_FILE, report.text.encode())
+            swap_outputs(new_dir, out, _FETCH_OUTPUTS)
+    except ExportError as exc:
+        logger.error("%s", exc)
+        failed = DocumentResult(entry.url, entry.destination, SyncStatus.FAILED, str(exc))
+        return FetchReport(failed, out)
+    except OSError as exc:
+        raise ConfigurationError(f"Cannot write to {out}: {exc}") from exc
+    checks = sum(finding.kind is FindingKind.CHECK for finding in report.findings)
+    result = replace(
+        result,
+        status=SyncStatus.UPDATED if replaces else SyncStatus.CREATED,
+        message=f"{checks} point(s) to check, see {out / _REPORT_FILE}",
+    )
+    return FetchReport(result, out, report.findings)
+
+
+def run_fetch(options: FetchOptions) -> FetchReport:
+    """Fetch one document into `options.out`.
+
+    Raises ConfigurationError for user errors, and instead of replacing files without `force`.
+    """
+    entry = _fetch_entry(options)
+    previous = _previous_fetch(options.out, force=options.force)
+    manifest = Manifest(
+        entries=(entry,),
+        attachments_dir=_FETCHED_ATTACHMENTS,
+        max_doc_size_bytes=0,
+        conversion_details=True,
+    )
+    with ExitStack() as stack:
+        source = SOURCE_FACTORIES[entry.source](
+            stack, manifest, use_system_ca=options.use_system_ca
+        )
+        source.validate(entry)
+        if previous is not None:
+            recorded_url, record = previous
+            recorded = replace(entry, url=recorded_url)
+            if record.source is not entry.source or (
+                source.canonical_key(recorded) != source.canonical_key(entry)
+            ):
+                raise ConfigurationError(
+                    f"{options.out} holds another document: {recorded_url}; use a new folder"
+                )
+            if not options.force:
+                return FetchReport(_check_again(source, recorded, record, options.out), options.out)
+            entry = recorded
+            manifest = replace(manifest, entries=(entry,))
+        return _fetch_into(options.out, source, entry, manifest)

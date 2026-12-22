@@ -6,7 +6,8 @@ import os
 import signal
 import sys
 import threading
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
 from types import FrameType
@@ -14,11 +15,19 @@ from typing import Annotated, Literal
 
 import typer
 
-from docvendor.bootstrap import RunOptions, run_doctor, run_sync
+from docvendor.bootstrap import (
+    FetchOptions,
+    FetchReport,
+    RunOptions,
+    run_doctor,
+    run_fetch,
+    run_sync,
+)
 from docvendor.domain.errors import ConfigurationError
 from docvendor.domain.models import (
     DoctorReport,
     DocumentResult,
+    FindingKind,
     SourceKind,
     SyncReport,
     SyncStatus,
@@ -176,8 +185,89 @@ def format_doctor_report(
             )
 
 
-@app.command()
+def format_fetch_report(
+    report: FetchReport,
+    output_format: OutputFormat = OutputFormat.TABLE,
+    *,
+    color: bool = False,
+) -> str:
+    result = report.result
+    match output_format:
+        case OutputFormat.JSON:
+            texts = {
+                kind: [finding.text for finding in report.findings if finding.kind is kind]
+                for kind in FindingKind
+            }
+            return json.dumps(
+                {
+                    "status": result.status.value,
+                    "url": result.url,
+                    "output_dir": report.output_dir.as_posix(),
+                    "message": result.message,
+                    "check_by_hand": texts[FindingKind.CHECK],
+                    "changed": texts[FindingKind.CHANGED],
+                },
+                indent=2,
+            )
+        case OutputFormat.TABLE | OutputFormat.MARKDOWN as grid_format:
+            rows = [(result.status.value, report.output_dir.as_posix(), result.message)]
+            return "\n".join(
+                _format_grid("Fetch summary", "Folder", rows, grid_format, color=color)
+            )
+
+
+def _use_color(output_format: OutputFormat) -> bool:
+    return (
+        sys.stdout.isatty()
+        and not os.environ.get("NO_COLOR")
+        and output_format is OutputFormat.TABLE
+    )
+
+
+@contextmanager
+def _exit_codes(output_format: OutputFormat, *, interrupted: str) -> Generator[None]:
+    """Turn user errors, Ctrl+C and SIGTERM into a message and an exit code."""
+
+    def _handle_sigterm(_signum: int, _frame: FrameType | None) -> None:
+        raise KeyboardInterrupt
+
+    def _emit_json_error(message: str, exit_code: int) -> None:
+        if output_format is OutputFormat.JSON:
+            typer.echo(
+                json.dumps({"ok": False, "error": message, "exit_code": exit_code}, indent=2)
+            )
+
+    previous_sigterm = (
+        signal.signal(signal.SIGTERM, _handle_sigterm)
+        if threading.current_thread() is threading.main_thread()
+        else None
+    )
+    try:
+        yield
+    except ConfigurationError as exc:
+        logger.error("%s", exc)
+        _emit_json_error(str(exc), EXIT_CONFIG_ERROR)
+        raise typer.Exit(EXIT_CONFIG_ERROR) from exc
+    except KeyboardInterrupt:
+        logger.error(interrupted)
+        _emit_json_error(interrupted, EXIT_INTERRUPTED)
+        raise typer.Exit(EXIT_INTERRUPTED) from None
+    finally:
+        if previous_sigterm is not None:
+            signal.signal(signal.SIGTERM, previous_sigterm)
+
+
+def _refuse_options_before(ctx: typer.Context, subcommand: str) -> None:
+    """Sync options do nothing for a subcommand, so ignoring them would hide a mistake."""
+    for param in ctx.command.params:
+        source = ctx.get_parameter_source(param.name) if param.name else None
+        if source is not None and source.name != "DEFAULT":
+            ctx.fail(f"{param.opts[0]} must come after '{subcommand}'")
+
+
+@app.callback(invoke_without_command=True)
 def main(
+    ctx: typer.Context,
     *,
     sources: Annotated[
         Path, typer.Option("--sources", help="Path to the input YAML manifest.")
@@ -246,6 +336,9 @@ def main(
     ] = False,
 ) -> None:
     """Sync documentation sources listed in the manifest into local Markdown files."""
+    if ctx.invoked_subcommand is not None:
+        _refuse_options_before(ctx, ctx.invoked_subcommand)
+        return
     configure_logging(verbose=verbose)
 
     def _progress(result: DocumentResult, idx: int, total: int) -> None:
@@ -271,43 +364,14 @@ def main(
         on_document_done=progress_cb,
     )
 
-    def _handle_sigterm(_signum: int, _frame: FrameType | None) -> None:
-        raise KeyboardInterrupt
-
-    def _emit_json_error(message: str, exit_code: int) -> None:
-        if output_format is OutputFormat.JSON:
-            typer.echo(
-                json.dumps({"ok": False, "error": message, "exit_code": exit_code}, indent=2)
-            )
-
-    use_color = (
-        sys.stdout.isatty()
-        and not os.environ.get("NO_COLOR")
-        and output_format is OutputFormat.TABLE
-    )
-    previous_sigterm = (
-        signal.signal(signal.SIGTERM, _handle_sigterm)
-        if threading.current_thread() is threading.main_thread()
-        else None
-    )
-    try:
+    use_color = _use_color(output_format)
+    interrupted = "Interrupted; documents completed so far were saved"
+    with _exit_codes(output_format, interrupted=interrupted):
         if doctor:
             doctor_report = run_doctor(options)
             typer.echo(format_doctor_report(doctor_report, output_format, color=use_color))
             raise typer.Exit(EXIT_OK if doctor_report.ok else EXIT_CONFIG_ERROR)
         report = run_sync(options)
-    except ConfigurationError as exc:
-        logger.error("%s", exc)
-        _emit_json_error(str(exc), EXIT_CONFIG_ERROR)
-        raise typer.Exit(EXIT_CONFIG_ERROR) from exc
-    except KeyboardInterrupt:
-        msg = "Interrupted; documents completed so far were saved"
-        logger.error(msg)
-        _emit_json_error(msg, EXIT_INTERRUPTED)
-        raise typer.Exit(EXIT_INTERRUPTED) from None
-    finally:
-        if previous_sigterm is not None:
-            signal.signal(signal.SIGTERM, previous_sigterm)
     typer.echo(format_report(report, output_format, color=use_color))
     if report.has_failures:
         raise typer.Exit(EXIT_FAILURES)
@@ -316,3 +380,37 @@ def main(
     if check and report.has_drift_or_changes:
         raise typer.Exit(EXIT_DRIFT_OR_CHANGES)
     raise typer.Exit(EXIT_OK)
+
+
+@app.command()
+def fetch(
+    target: Annotated[
+        str, typer.Argument(help="URL of one document, or the path of a downloaded file.")
+    ],
+    *,
+    out: Annotated[Path, typer.Option("--out", help="Folder for the result.")],
+    source_url: Annotated[
+        str | None,
+        typer.Option("--source-url", help="Address of the original of a downloaded file."),
+    ] = None,
+    force: Annotated[
+        bool, typer.Option("--force", help="Replace an earlier result in the folder.")
+    ] = False,
+    use_system_ca: Annotated[
+        bool, typer.Option("--use-system-ca", help="Trust the OS certificate store for httpx.")
+    ] = False,
+    output_format: Annotated[
+        OutputFormat,
+        typer.Option("--format", help="Summary output format: table, json, or markdown."),
+    ] = OutputFormat.TABLE,
+    verbose: Annotated[bool, typer.Option("--verbose", help="Enable debug logging.")] = False,
+) -> None:
+    """Fetch one document into a folder, with its origin and a list of what to check."""
+    configure_logging(verbose=verbose)
+    options = FetchOptions(
+        target, out, source_url=source_url, force=force, use_system_ca=use_system_ca
+    )
+    with _exit_codes(output_format, interrupted="Interrupted; run the same command again"):
+        report = run_fetch(options)
+    typer.echo(format_fetch_report(report, output_format, color=_use_color(output_format)))
+    raise typer.Exit(EXIT_FAILURES if report.result.status is SyncStatus.FAILED else EXIT_OK)

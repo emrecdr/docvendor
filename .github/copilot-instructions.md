@@ -21,6 +21,7 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
   - `uv run docvendor --dry-run` (preview planned sync actions)
   - `uv run docvendor` (sync changed documents cleanly)
   - `uv run docvendor --check --format markdown` (CI drift/freshness gate; exits `3` on drift or updates)
+  - `uv run docvendor fetch <url> --out <dir>` (save one document with its origin and a conversion report)
 
 ## Architecture (Inward Dependencies Only)
 
@@ -29,7 +30,7 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 1. `src/docvendor/domain/` — frozen dataclasses (`slots=True`; `SyncState` is the one mutable aggregate), pure rules (`decide()`), and `SyncError` hierarchy (`ConfigurationError`, `RemoteDocumentError`, `ExportError`). **Stdlib only (no `subprocess`); never imports `application/`.**
 2. `src/docvendor/application/` — `typing.Protocol` ports (`DocumentSource`, `DocumentProcessor`, `DocumentWriter`, `StateRepository`), `SyncService`, `manifest_ops`. **Imports `domain/` and stdlib only (no `subprocess`).**
 3. `src/docvendor/adapters/` — YAML manifest/state loaders, atomic filesystem & root-containment helpers, shared HTTP retries/TLS/origin helpers, Markdown hygiene/provenance/cross-link processors, `llms.txt` / `llms-full.txt` writer, and source adapters (`sources/confluence/`, `sources/azure_devops/`, `sources/local/`).
-4. `src/docvendor/bootstrap.py` — thin composition root (`SOURCE_FACTORIES`, `ExitStack`, `run_doctor`, `run_sync`).
+4. `src/docvendor/bootstrap.py` — thin composition root (`SOURCE_FACTORIES`, `ExitStack`, `run_doctor`, `run_sync`, `run_fetch`).
 5. `src/docvendor/cli.py` — Typer CLI, logging, Table/JSON/Markdown output, SIGTERM handling, exit codes (`0` ok, `1` any `FAILED` document — takes precedence over `3`, `2` `ConfigurationError`, failed `--doctor`, or `llms.txt` / `llms-full.txt` write failure after a sync (summary still printed), `3` `--check` found changes or drift, `130` SIGINT/SIGTERM).
 
 ## Sync Pipeline
@@ -42,6 +43,8 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 - With `--concurrency > 1`, step 2 runs on a `ThreadPoolExecutor` sharing one source instance per kind; only the main thread commits state. Keep `fetch_remote`, `export`, and `process` free of shared mutable state.
 - `CrossLinkProcessor` resolves links against the full (unfiltered) manifest and the state loaded *before* the run, so `--only` runs still rewrite links to other synced docs.
 - `content_sha256` hashes post-processor output and records carry no processor version: changing processor output does not re-export unchanged docs; regenerate with `--force`.
+
+- `docvendor fetch` (`run_fetch`) runs the same `SyncService` for one entry, with `ProvenanceRepository` as its state and `AgentMarkdownProcessor` -> `ConversionReportProcessor`. It never replaces a result without `--force`. `swap_outputs` removes `provenance.json` first and moves it in last, because it marks a complete result.
 
 ## Engineering & Security Guardrails
 

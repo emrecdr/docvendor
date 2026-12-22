@@ -12,6 +12,7 @@ from docvendor.adapters.filesystem import (
     atomic_write_bytes,
     ensure_within_root,
     is_file,
+    swap_outputs,
 )
 from docvendor.domain.errors import ExportError, RemoteDocumentError
 from docvendor.domain.models import StagedDocument
@@ -245,3 +246,34 @@ def test_unusable_paths_raise_error_cls_or_count_as_missing(tmp_path: Path) -> N
             error_cls=RemoteDocumentError,
         )
     assert is_file(tmp_path / ("x" * 5000)) is False  # Path.is_file() raises OSError here
+
+
+@pytest.mark.parametrize("undo_works", [True, False])
+def test_swap_outputs_puts_the_old_result_back_after_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, undo_works: bool
+) -> None:
+    names = ("source.md", "attachments", "provenance.json")
+    out, new_dir = tmp_path / "out", tmp_path / "new"
+    for folder in (out, new_dir):
+        (folder / "attachments").mkdir(parents=True)
+        (folder / "attachments/a.png").write_text(folder.name, encoding="utf-8")
+        (folder / "source.md").write_text(folder.name, encoding="utf-8")
+        (folder / "provenance.json").write_text(folder.name, encoding="utf-8")
+
+    real_replace = Path.replace
+
+    def _refuse(self: Path, target: Path) -> Path:
+        is_undo = self.parent.name == ".old"
+        if self == new_dir / "attachments" or (is_undo and not undo_works):
+            raise PermissionError("file is open")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _refuse)
+    with pytest.raises(ExportError, match="file is open"):
+        swap_outputs(new_dir, out, names)
+
+    if undo_works:
+        files = [out / "source.md", out / "attachments/a.png", out / "provenance.json"]
+        assert [file.read_text(encoding="utf-8") for file in files] == ["out"] * len(files)
+    else:
+        assert not (out / "provenance.json").exists()
