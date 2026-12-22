@@ -1,5 +1,6 @@
 """Unit tests for LocalSource validation, hashing, and asset export."""
 
+from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path, PurePosixPath
 
@@ -39,7 +40,10 @@ def test_parse_local_uri_valid_and_invalid() -> None:
             parse_local_uri(bad)
 
 
-def test_local_source_validate_canonical_key_and_self_overwrite_guard(tmp_path: Path) -> None:
+def test_local_source_validate_canonical_key_and_self_overwrite_guard(
+    tmp_path: Path,
+    make_symlink: Callable[[Path, Path], None],
+) -> None:
     src_root = tmp_path / "src"
     dest_root = tmp_path / "dest"
     src_root.mkdir()
@@ -54,7 +58,7 @@ def test_local_source_validate_canonical_key_and_self_overwrite_guard(tmp_path: 
     # Symlink escape out of source_root is blocked
     outside = tmp_path / "secret.md"
     outside.write_text("# Secret\n", encoding="utf-8")
-    (src_root / "leak.md").symlink_to(outside)
+    make_symlink(src_root / "leak.md", outside)
     with pytest.raises(ConfigurationError, match="escapes target root"):
         src.validate(_entry("leak.md", "docs/leak.md"))
 
@@ -312,7 +316,9 @@ def test_create_local_source_uses_sources_root_or_env(
 
 
 def test_local_source_expand_collections_and_check_files_exist(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    make_symlink: Callable[[Path, Path], None],
 ) -> None:
     ws = tmp_path / "ws"
     (ws / "raw/sub").mkdir(parents=True)
@@ -357,7 +363,7 @@ def test_local_source_expand_collections_and_check_files_exist(
 
     outside = tmp_path / "outside.md"
     outside.write_text("# Secret\n", encoding="utf-8")
-    (ws / "raw/escape.md").symlink_to(outside)
+    make_symlink(ws / "raw/escape.md", outside)
     with pytest.raises(ConfigurationError, match="escapes target root"):
         src.expand_collections(
             (LocalCollection(PurePosixPath("raw"), PurePosixPath("docs/imported")),)

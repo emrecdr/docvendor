@@ -1,0 +1,31 @@
+name: CI
+
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  quality-gate:
+    strategy:
+      fail-fast: false # show the result of both systems
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2 # exact version: there is no moving major tag
+
+      - run: uv lock --check
+      - run: uv sync --locked
+      - run: uv run ruff format --check .
+      - run: uv run ruff check .
+      - run: uv run pyrefly check
+
+      # Windows may skip symlink tests, so the coverage limit applies on Linux only.
+      - if: runner.os == 'Linux'
+        run: uv run pytest --cov=docvendor --cov-report=term-missing --cov-fail-under=90
+      - if: runner.os == 'Windows'
+        run: uv run pytest

@@ -3,9 +3,7 @@ name = "docvendor"
 version = "0.1.0"
 description = "Sync documentation from Confluence, Azure DevOps Git repositories, and local Markdown files into AI-ready local Markdown files."
 readme = "README.md"
-authors = [
-    { name = "Emre Camdere", email = "cemre79@gmail.com" }
-]
+authors = [{ name = "Emre Camdere" }]
 requires-python = ">=3.13"
 dependencies = [
     "confluence-markdown-exporter>=5.9.0",
@@ -26,7 +24,7 @@ build-backend = "uv_build"
 
 [tool.uv]
 exclude-newer = "P3D"
-required-version = ">=0.13"
+required-version = ">=0.12"
 
 [dependency-groups]
 dev = [
@@ -44,8 +42,26 @@ src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = [
-    "E", "W", "F", "I", "N", "UP", "B", "A", "C4", "DTZ", "T20", "PT",
-    "RET", "SIM", "ARG", "PTH", "S", "ANN", "RUF", "PL",
+    "E",
+    "W",
+    "F",
+    "I",
+    "N",
+    "UP",
+    "B",
+    "A",
+    "C4",
+    "DTZ",
+    "T20",
+    "PT",
+    "RET",
+    "SIM",
+    "ARG",
+    "PTH",
+    "S",
+    "ANN",
+    "RUF",
+    "PL",
 ]
 ignore = ["PLR0913", "PLR2004"]
 

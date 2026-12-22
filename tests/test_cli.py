@@ -4,6 +4,7 @@ import json
 import os
 import signal
 import sys
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 import httpx
@@ -496,6 +497,28 @@ def test_duplicate_logical_documents_rejected(
     assert "duplicates logical document" in res_ado.output
 
 
+def test_doctor_and_sync_report_a_cme_that_cannot_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_manifest(tmp_path, (URL_123, "docs/a.md"))
+    monkeypatch.setattr(
+        "docvendor.adapters.sources.confluence.source.resolve_cme_command",
+        lambda: [str(tmp_path / "deleted-python")],
+    )
+
+    doctor = runner.invoke(app, ["--doctor", "--format", "json"])
+    assert doctor.exit_code == 2
+    checks = {c["name"]: c for c in json.loads(doctor.stdout)["checks"]}
+    assert checks["source:confluence"]["ok"] is False
+    assert "uv sync" in checks["source:confluence"]["detail"]
+
+    with respx.mock(base_url=BASE, assert_all_called=False) as mock:
+        page = mock.get("/wiki/api/v2/pages/123")
+        res = runner.invoke(app)
+    assert res.exit_code == 2
+    assert not page.called
+
+
 def test_doctor_command_checks_and_exit_codes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -852,7 +875,9 @@ def test_source_filter_skips_collections_and_preserves_llms_outputs(
 
 
 def test_doctor_error_reporting_for_collections_metadata_symlinks_and_filters(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_symlink: Callable[[Path, Path], None],
 ) -> None:
     _clear_source_env(monkeypatch)
 
@@ -889,7 +914,7 @@ def test_doctor_error_reporting_for_collections_metadata_symlinks_and_filters(
     outside = tmp_path.parent / f"{tmp_path.name}-outside.md"
     outside.write_text("# Secret\n", encoding="utf-8")
     (tmp_path / "raw").mkdir()
-    (tmp_path / "raw/escape.md").symlink_to(outside)
+    make_symlink(tmp_path / "raw/escape.md", outside)
     (tmp_path / "sources.yaml").write_text(
         "version: 1\ndocuments:\n"
         '  - source: local\n    path: "raw/escape.md"\n    destination: "docs/a.md"\n',

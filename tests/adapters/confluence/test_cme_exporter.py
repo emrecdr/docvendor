@@ -1,6 +1,7 @@
 """Unit tests for cme exporter wrapper and config file generator."""
 
 import json
+import os
 import stat
 import sys
 from pathlib import Path, PurePosixPath
@@ -18,6 +19,7 @@ from pydantic import SecretStr
 from docvendor.adapters.sources.confluence.cme_exporter import (
     CmeExporter,
     _check_attachments_downloaded,
+    check_cme_starts,
     cme_config_file,
     resolve_cme_command,
 )
@@ -245,7 +247,8 @@ def test_cme_config_file_cloud_and_datacenter(tmp_path: Path) -> None:
     )
     with cme_config_file(cloud) as path:
         captured = path
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        if os.name == "posix":  # on Windows the user's private temp folder protects the file
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
         assert json.loads(path.read_text(encoding="utf-8")) == {
             "auth": {"confluence": {BASE: {"username": "bot@example.com", "api_token": "tok"}}}
         }
@@ -286,6 +289,22 @@ def test_cme_config_file_cloud_and_datacenter(tmp_path: Path) -> None:
         ),
     ):
         pass
+
+
+def test_check_cme_starts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = [sys.executable, str(FAKE_CME)]
+    check_cme_starts(fake)
+
+    with pytest.raises(ConfigurationError, match=r"cme cannot start .*uv sync"):
+        check_cme_starts([str(tmp_path / "deleted-python")])
+
+    monkeypatch.setenv("FAKE_CME_MODE", "fail")
+    with pytest.raises(ConfigurationError, match=r"exit code 3: boom.*uv sync"):
+        check_cme_starts(fake)
+
+    monkeypatch.setenv("FAKE_CME_MODE", "sleep")
+    with pytest.raises(ConfigurationError, match=r"timed out.*uv sync"):
+        check_cme_starts(fake, timeout_seconds=0.2)
 
 
 def test_resolve_cme_command_finds_installed_cme() -> None:

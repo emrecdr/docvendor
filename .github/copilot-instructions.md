@@ -47,7 +47,8 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 
 - Prioritize clarity over cleverness. Avoid single-use wrappers, speculative abstractions, or extra frameworks.
 - Never log, print, or commit secrets (`.env`, API tokens, PATs, temporary `cme` `app_data.json`). Format Pydantic errors with `include_input=False`.
-- Keep all tests offline and deterministic (fakes, `respx`, `fake_cme`, `fake_az`).
+- Keep all tests offline and deterministic (fakes, `respx`, `fake_cme`, `fake_az`; `test_real_cme.py` runs the installed `cme` against `127.0.0.1`). Create symlinks with the `make_symlink` fixture.
+- Support Windows, macOS and Linux: run `cme` only through `_run_cme` (forces UTF-8 output), and pass `newline="\n"` to every `write_text` call.
 - Do **not** modify `docs/gemini-code-1796981350689.md` (original immutable spec).
 - When CLI options, exit codes, or env vars change, update `README.md`, `.env.example`, and `sources.example.yaml` to match `src/docvendor/cli.py`, the source `settings.py` modules, and `adapters/http.py` (`SSL_CERT_FILE`).
 - Before asking the user a question or requesting a decision, research, analyze, and validate the codebase first; present meaningful options with trade-offs and a clear, reasoned recommendation.

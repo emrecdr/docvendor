@@ -8,7 +8,8 @@ applyTo: "tests/**/*.py"
 
 - **Keep tests offline and deterministic:** Never make live HTTP or CLI network calls in pytest.
   - Reuse `FakeSource`, `InMemoryStateRepository`, `FakeDocumentWriter`, `make_remote`, and `make_record` from `tests/fakes.py` for domain/application tests.
-  - Use `respx.mock()` for `httpx` tests and local fakes (`tests/adapters/confluence/fake_cme.py`, `tests/adapters/azure_devops/fake_az.py`) for subprocess adapters.
+  - Use `respx.mock()` for `httpx` tests and local fakes (`tests/adapters/confluence/fake_cme.py`, `tests/adapters/azure_devops/fake_az.py`) for subprocess adapters. `test_real_cme.py` is the exception: it runs the installed `cme` against a server on `127.0.0.1`.
+  - Create symlinks with the `make_symlink` fixture, which skips the test where Windows refuses them.
 - **Test failure & security boundaries:** Cover non-UTF-8 files, YAML/Pydantic schema errors, path traversal/symlink escapes, `3xx` redirects, retries/`Retry-After`, local SHA-256 drift, and interruption handling.
 - **Maintain quality thresholds:** Keep total branch coverage `>= 90%` (`uv run pytest --cov=docvendor --cov-report=term-missing --cov-fail-under=90`).
 - **Update architecture guards:** When adding a new third-party dependency used by adapters, add its module name to `INFRASTRUCTURE` in `tests/test_architecture.py`. When adding a `SourceKind`, `test_every_source_kind_has_a_factory` requires registering its factory in `SOURCE_FACTORIES` in `src/docvendor/bootstrap.py`.

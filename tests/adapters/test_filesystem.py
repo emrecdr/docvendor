@@ -1,6 +1,8 @@
 """Unit tests for filesystem adapter."""
 
+import os
 import stat
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -19,7 +21,8 @@ def test_atomic_write_bytes_creates_overwrites_and_sets_mode(tmp_path: Path) -> 
     target = tmp_path / "nested/dir/doc.md"
     atomic_write_bytes(target, b"first")
     assert target.read_bytes() == b"first"
-    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+    if os.name == "posix":  # Windows has no POSIX file modes
+        assert stat.S_IMODE(target.stat().st_mode) == 0o644
 
     atomic_write_bytes(target, b"second")
     assert target.read_bytes() == b"second"
@@ -102,7 +105,10 @@ def test_local_writer_staging_is_removed_on_exit(tmp_path: Path) -> None:
     assert not captured.exists()
 
 
-def test_local_writer_install_blocks_symlink_escape(tmp_path: Path) -> None:
+def test_local_writer_install_blocks_symlink_escape(
+    tmp_path: Path,
+    make_symlink: Callable[[Path, Path], None],
+) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     outside = tmp_path / "outside"
@@ -111,7 +117,7 @@ def test_local_writer_install_blocks_symlink_escape(tmp_path: Path) -> None:
     sentinel.write_text("important", encoding="utf-8")
 
     (workspace / "docs").mkdir()
-    (workspace / "docs/assets").symlink_to(outside, target_is_directory=True)
+    make_symlink(workspace / "docs/assets", outside)
 
     writer = LocalDocumentWriter(workspace)
     with writer.staging() as staging:
@@ -196,7 +202,10 @@ def test_local_writer_restores_old_assets_when_directory_replace_fails(
     assert old_asset.read_bytes() == b"old-asset"
 
 
-def test_local_writer_exists_rejects_escaping_symlink(tmp_path: Path) -> None:
+def test_local_writer_exists_rejects_escaping_symlink(
+    tmp_path: Path,
+    make_symlink: Callable[[Path, Path], None],
+) -> None:
     workspace = tmp_path / "workspace"
     outside = tmp_path / "outside"
     workspace.mkdir()
@@ -204,11 +213,26 @@ def test_local_writer_exists_rejects_escaping_symlink(tmp_path: Path) -> None:
     secret = outside / "secret.md"
     secret.write_text("outside", encoding="utf-8")
     (workspace / "docs").mkdir()
-    (workspace / "docs/link.md").symlink_to(secret)
+    make_symlink(workspace / "docs/link.md", secret)
 
     writer = LocalDocumentWriter(workspace)
     assert writer.exists(PurePosixPath("docs/link.md")) is False
     assert writer.read_bytes(PurePosixPath("docs/link.md")) is None
+
+
+def test_nul_byte_is_rejected_even_when_the_os_resolves_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Windows resolves such a path without an error; POSIX raises ValueError.
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: self)
+    with pytest.raises(RemoteDocumentError, match="cannot be resolved"):
+        ensure_within_root(
+            tmp_path,
+            tmp_path / "a\x00b.md",
+            "Link",
+            allow_root=False,
+            error_cls=RemoteDocumentError,
+        )
 
 
 def test_unusable_paths_raise_error_cls_or_count_as_missing(tmp_path: Path) -> None:

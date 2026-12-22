@@ -70,16 +70,16 @@ _TABLE_DELIM_MULTI_RE = re.compile(r"^\s{0,3}\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}
 _TABLE_DELIM_SINGLE_RE = re.compile(r"^\s{0,3}\|\s*:?-{3,}:?\s*\|\s*$")
 
 
-def _read_utf8(path: Path) -> str:
+def _read_utf8(path: Path, *, newline: str | None = None) -> str:
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8", newline=newline)
     except (UnicodeDecodeError, OSError) as exc:
         raise ExportError(f"cannot process {path.name}: {exc}") from exc
 
 
 def _write_utf8(path: Path, text: str) -> None:
     try:
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8", newline="\n")
     except OSError as exc:
         raise ExportError(f"cannot write {path.name}: {exc}") from exc
 
@@ -496,7 +496,8 @@ class AgentMarkdownProcessor:
         entry: DocumentEntry,
         remote: RemoteDocument,  # noqa: ARG002
     ) -> None:
-        raw = _read_utf8(staged.markdown_file)
+        # Keep CRLF visible here, so that a file with CRLF counts as changed and is rewritten.
+        raw = _read_utf8(staged.markdown_file, newline="")
         normalized, data_uri_count = normalize_agent_markdown(raw)
         if data_uri_count:
             logger.warning(

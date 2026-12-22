@@ -49,7 +49,8 @@ Go from zero to synced local documentation in 5 steps.
 ### Prerequisites
 
 - **Python 3.13**
-- **uv** (`>= 0.13`) — [install uv](https://docs.astral.sh/uv/getting-started/installation/) (`confluence-markdown-exporter` / `cme` is installed automatically with `uv sync`; no manual Confluence CLI setup required)
+- **uv** (`>= 0.12`) — [install uv](https://docs.astral.sh/uv/getting-started/installation/) (`confluence-markdown-exporter` / `cme` is installed automatically with `uv sync`; no manual Confluence CLI setup required)
+- **Windows, macOS or Linux** — on Windows, also see [Windows checkouts](#windows-checkouts)
 - **Azure CLI (`az`)** — *only if syncing Azure DevOps URLs without a PAT* (`az login`)
 
 ### 1. Install
@@ -395,6 +396,14 @@ uv run --no-sync docvendor --format markdown           # in scheduled sync jobs
 
 `--no-sync` stops `uv run` from syncing the environment again, which would reinstall the `dev` dependency group that `--no-dev` left out.
 
+### Windows checkouts
+
+docvendor writes `\n` line endings on every system. Git for Windows can change them to `\r\n` at checkout, and `--check` then reports `DRIFTED`. Add a rule for your destination folders to `.gitattributes`:
+
+```text
+docs/**/*.md text eol=lf
+```
+
 ### Corporate Proxies & Custom CAs
 
 - Set `SSL_CERT_FILE=/path/to/corp-ca.pem` (in your shell or `.env`): both `httpx` (Confluence heartbeat + Azure DevOps) and `cme` (forwarded as `CME_CONNECTION_CONFIG__CA_BUNDLE` when unset) honor it.
@@ -440,6 +449,8 @@ Explicit `CME_EXPORT__*` and `CME_CONNECTION_CONFIG__*` variables in your proces
 | `Untrusted Azure DevOps host`                              | Self-hosted Azure DevOps Server URL without `AZURE_DEVOPS_ORG_URL` | Set `AZURE_DEVOPS_ORG_URL` to your server collection URL                                    |
 | `Local source path cannot equal destination` / overlapping `collections` | `source: local` `path` or `collections` `source_dir` collides with destination | Write migrated docs to a non-overlapping path or move raw files under a separate folder / `LOCAL_DOCS_ROOT` |
 | Exit code `3` / `DRIFTED` status on `--check`          | Upstream changed, an entry was never synced or its destination file is missing or moved, or the local `.md` was edited (`DRIFTED`) | Run `docvendor` and commit the result; for `DRIFTED`, inspect with `git diff`, then revert the file or run `docvendor --force --only <destination>` |
+| `cme cannot start (...)`                                  | `cme` is installed but does not run, for example after the project folder was renamed or moved | Delete `.venv` and run `uv sync`, or reinstall docvendor |
+| `DRIFTED` for every document on Windows only              | Git changed the line endings at checkout                             | Add the rule from [Windows checkouts](#windows-checkouts), then check out the files again |
 | `Invalid SSL_CERT_FILE` or TLS certificate errors          | Corporate proxy CA not trusted                                       | Point `SSL_CERT_FILE` to a valid PEM bundle and/or pass `--use-system-ca`                 |
 
 ### Known Limitations
@@ -466,6 +477,8 @@ uv run pyrefly check
 uv run pytest --cov=docvendor --cov-report=term-missing --cov-fail-under=90
 uv lock --check
 ```
+
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same checks on Linux and Windows for every push.
 
 ### Adding a New Source
 

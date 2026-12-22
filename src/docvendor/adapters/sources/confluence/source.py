@@ -11,6 +11,7 @@ from docvendor.adapters.sources.confluence.api_client import (
 )
 from docvendor.adapters.sources.confluence.cme_exporter import (
     CmeExporter,
+    check_cme_starts,
     cme_config_file,
     resolve_cme_command,
 )
@@ -91,6 +92,7 @@ def create_confluence_source(
     del sources_root
     settings = load_confluence_settings()
     command = resolve_cme_command()
+    check_cme_starts(command)
     client = stack.enter_context(create_http_client(settings, use_system_ca=use_system_ca))
     config_path = stack.enter_context(cme_config_file(settings))
     return ConfluenceSource(

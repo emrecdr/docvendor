@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
@@ -33,6 +33,7 @@ from docvendor.domain.models import AttachmentsExportMode, StagedDocument
 logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT_SECONDS = 600
+START_CHECK_TIMEOUT_SECONDS = 60.0
 _OUTPUT_TAIL_CHARS = 2000
 _AGENT_EXPORT_DEFAULTS: dict[str, str] = {
     "CME_EXPORT__PAGE_BREADCRUMBS": "false",
@@ -65,6 +66,29 @@ def resolve_cme_command() -> list[str]:
     return [executable]
 
 
+def check_cme_starts(
+    command: Sequence[str], *, timeout_seconds: float = START_CHECK_TIMEOUT_SECONDS
+) -> None:
+    """Run `cme version`; raise ConfigurationError when cme is installed but cannot start.
+
+    Renaming or moving the project folder leaves scripts in `.venv` that point to a deleted Python.
+    """
+    try:
+        completed = _run_cme(
+            [*command, "version"], scrubbed_child_env(), timeout_seconds=timeout_seconds
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        cause = str(exc)
+    else:
+        if completed.returncode == 0:
+            return
+        output = _tail(completed.stderr or completed.stdout)
+        cause = f"exit code {completed.returncode}: {output}"
+    raise ConfigurationError(
+        f"cme cannot start ({cause}); delete .venv and run 'uv sync', or reinstall docvendor"
+    )
+
+
 @contextmanager
 def cme_config_file(settings: ConfluenceSettings) -> Generator[Path]:
     """Yield the cme config path.
@@ -93,6 +117,29 @@ def cme_config_file(settings: ConfluenceSettings) -> Generator[Path]:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(config, handle)
         yield path
+
+
+def _run_cme(
+    command: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    timeout_seconds: float,
+    cwd: Path | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run cme with UTF-8 output. OSError and TimeoutExpired are left to the caller."""
+    return subprocess.run(  # noqa: S603 - fixed executable, no shell
+        command,
+        # cme prints characters that a Windows console encoding cannot represent, and then exits 1.
+        # PYTHONIOENCODING is set too, because a user value would override UTF-8 mode.
+        env={**env, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",  # undecodable output must not abort the whole run
+        timeout=timeout_seconds,
+        check=False,
+    )
 
 
 def _tail(text: str) -> str:
@@ -238,16 +285,8 @@ class CmeExporter:
         command = [*self._command, "pages", url]
         logger.debug("Running: %s", " ".join(command))
         try:
-            completed = subprocess.run(  # noqa: S603 - fixed executable, no shell
-                command,
-                env=env,
-                cwd=staging_dir,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                errors="replace",  # undecodable output must not abort the whole run
-                timeout=self._timeout_seconds,
-                check=False,
+            completed = _run_cme(
+                command, env, cwd=staging_dir, timeout_seconds=self._timeout_seconds
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ExportError(f"cannot run cme: {exc}") from exc
@@ -271,7 +310,7 @@ class CmeExporter:
                 raw_md = markdown_file.read_text(encoding="utf-8")
                 cleaned_md = _strip_disabled_attachment_links(raw_md, assets_prefix)
                 if cleaned_md != raw_md:
-                    markdown_file.write_text(cleaned_md, encoding="utf-8")
+                    markdown_file.write_text(cleaned_md, encoding="utf-8", newline="\n")
             except (OSError, UnicodeDecodeError) as exc:
                 raise ExportError(f"cannot clean staged file {page_template}: {exc}") from exc
         return StagedDocument(

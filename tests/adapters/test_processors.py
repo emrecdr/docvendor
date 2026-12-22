@@ -48,6 +48,16 @@ def test_normalize_agent_markdown_preserves_code_fences_and_cleans_prose() -> No
     )
 
 
+def test_agent_markdown_processor_writes_lf_only(tmp_path: Path) -> None:
+    md = tmp_path / "doc.md"
+    md.write_bytes(b"# T\r\n\r\ntext\r\n")
+    entry = DocumentEntry(SourceKind.AZURE_DEVOPS, "https://x/doc", PurePosixPath("docs/doc.md"))
+    AgentMarkdownProcessor().process(
+        StagedDocument(md), entry, RemoteDocument("doc", "T", "1", None)
+    )
+    assert md.read_bytes() == b"# T\n\ntext\n"
+
+
 def test_agent_markdown_processor_warns_on_data_image_uri(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

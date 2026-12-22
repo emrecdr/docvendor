@@ -23,10 +23,12 @@ def ensure_within_root(
     error_cls: type[SyncError] = ExportError,
 ) -> None:
     """Verify `candidate` resolves inside `root`, raising `error_cls` on escape."""
+    if "\x00" in str(candidate):  # e.g. from a Markdown link; Windows resolves it without an error
+        raise error_cls(f"{label} cannot be resolved: NUL byte in path")
     try:
         root_resolved = root.resolve()
         resolved = candidate.resolve()
-    except (OSError, ValueError) as exc:  # e.g. a NUL byte in a path taken from a Markdown link
+    except (OSError, ValueError) as exc:
         raise error_cls(f"{label} cannot be resolved: {exc}") from exc
     if not resolved.is_relative_to(root_resolved) or (not allow_root and resolved == root_resolved):
         raise error_cls(f"{label} escapes target root {root}: {candidate}")

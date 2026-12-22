@@ -486,7 +486,7 @@ class LocalSource:
 
         markdown_file = staging_dir / "document.md"
         try:
-            markdown_file.write_text("".join(out), encoding="utf-8")
+            markdown_file.write_text("".join(out), encoding="utf-8", newline="\n")
         except OSError as exc:
             raise ExportError(f"Cannot stage {entry.url}: {exc}") from exc
         return StagedDocument(

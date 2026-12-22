@@ -1,5 +1,6 @@
 """Unit tests for deterministic llms.txt index generator."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
@@ -119,14 +120,17 @@ def test_render_and_write_llms_txt_idempotent_and_relative(tmp_path: Path) -> No
     assert write_llms_txt(disabled, state, tmp_path) is False
 
 
-def test_write_llms_txt_blocks_symlink_escape(tmp_path: Path) -> None:
+def test_write_llms_txt_blocks_symlink_escape(
+    tmp_path: Path,
+    make_symlink: Callable[[Path, Path], None],
+) -> None:
     ws = tmp_path / "ws"
     outside = tmp_path / "outside"
     ws.mkdir()
     outside.mkdir()
     secret = outside / "secret.txt"
     secret.write_text("keep", encoding="utf-8")
-    (ws / "llms.txt").symlink_to(secret)
+    make_symlink(ws / "llms.txt", secret)
     manifest = Manifest(
         entries=(),
         attachments_dir=PurePosixPath("assets"),
@@ -193,14 +197,17 @@ def test_llms_txt_handles_non_utf8_files(tmp_path: Path) -> None:
         write_llms_txt(manifest, SyncState(), tmp_path)
 
 
-def test_llms_txt_blocks_source_doc_symlink_escape(tmp_path: Path) -> None:
+def test_llms_txt_blocks_source_doc_symlink_escape(
+    tmp_path: Path,
+    make_symlink: Callable[[Path, Path], None],
+) -> None:
     ws = tmp_path / "ws"
     outside = tmp_path / "outside"
     (ws / "docs").mkdir(parents=True)
     outside.mkdir()
     secret = outside / "secret.txt"
     secret.write_text("# TOP SECRET\n\nSECRET_TOKEN=12345\n", encoding="utf-8")
-    (ws / "docs/leaked.md").symlink_to(secret)
+    make_symlink(ws / "docs/leaked.md", secret)
     manifest = Manifest(
         entries=(
             DocumentEntry(
@@ -351,7 +358,10 @@ def test_llms_outputs_use_configured_title_and_description(tmp_path: Path) -> No
     assert render_llms_full_txt(manifest, SyncState(), tmp_path).startswith(header)
 
 
-def test_render_and_write_llms_full_txt_idempotent_and_safe(tmp_path: Path) -> None:
+def test_render_and_write_llms_full_txt_idempotent_and_safe(
+    tmp_path: Path,
+    make_symlink: Callable[[Path, Path], None],
+) -> None:
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs/a.md").write_text(
         "---\ntitle: Alpha\n---\n\n"
@@ -411,7 +421,7 @@ def test_render_and_write_llms_full_txt_idempotent_and_safe(tmp_path: Path) -> N
     (ws / "docs").mkdir(parents=True)
     outside = tmp_path / "outside.txt"
     outside.write_text("keep", encoding="utf-8")
-    (ws / "llms-full.txt").symlink_to(outside)
+    make_symlink(ws / "llms-full.txt", outside)
     with pytest.raises(ConfigurationError, match="escapes target root"):
         write_llms_full_txt(manifest, state, ws)
     assert outside.read_text(encoding="utf-8") == "keep"

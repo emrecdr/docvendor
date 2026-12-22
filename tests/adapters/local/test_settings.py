@@ -29,6 +29,7 @@ def test_local_settings_resolves_dir_and_home_expansion(
     home_sub = tmp_path / "home" / "notes"
     home_sub.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))  # "~" on Windows
     monkeypatch.setenv("LOCAL_DOCS_ROOT", "~/notes")
     assert load_local_settings().root == home_sub.resolve()
 

@@ -50,3 +50,22 @@ def test_layer_does_not_import_outer_layers(layer: str) -> None:
 
 def test_every_source_kind_has_a_factory() -> None:
     assert set(SOURCE_FACTORIES) == set(SourceKind)
+
+
+def test_text_files_are_written_with_lf_line_endings() -> None:
+    """Without `newline`, Windows writes CRLF, so the same document gets another SHA-256 there."""
+    violations = [
+        f"{file.relative_to(PACKAGE_ROOT)}:{node.lineno}"
+        for file in PACKAGE_ROOT.rglob("*.py")
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "write_text"
+        and not any(
+            keyword.arg == "newline"
+            and isinstance(keyword.value, ast.Constant)
+            and keyword.value.value == "\n"
+            for keyword in node.keywords
+        )
+    ]
+    assert violations == []

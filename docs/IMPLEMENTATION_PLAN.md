@@ -273,7 +273,7 @@ Every `__init__.py` holds only a one-line module docstring. Test directories nee
 ### Step 0.1 — Check tools
 ```bash
 cd /path/to/docvendor
-uv --version          # must be 0.13.x or newer (supports exclude-newer = "P3D")
+uv --version          # must be 0.12.x or newer (supports exclude-newer = "P3D")
 uv python install 3.13
 ```
 
@@ -288,7 +288,7 @@ Append to `pyproject.toml`:
 ```toml
 [tool.uv]
 exclude-newer = "P3D"
-required-version = ">=0.13"
+required-version = ">=0.12"
 ```
 
 ### Step 0.4 — Add dependencies (let uv choose versions)
@@ -324,7 +324,7 @@ dev = [
 
 [tool.uv]
 exclude-newer = "P3D"
-required-version = ">=0.13"
+required-version = ">=0.12"
 
 [tool.ruff]
 line-length = 100

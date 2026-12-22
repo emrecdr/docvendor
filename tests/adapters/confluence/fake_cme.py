@@ -13,10 +13,10 @@ def main() -> int:
     if mode == "fail":
         sys.stderr.write("boom: page not found\n")
         return 3
-    if mode == "nofile":
-        return 0
     if mode == "sleep":
         time.sleep(5)
+        return 0
+    if mode == "nofile" or sys.argv[1:] == ["version"]:
         return 0
 
     output = Path(os.environ["CME_EXPORT__OUTPUT_PATH"])
