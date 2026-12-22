@@ -25,9 +25,9 @@ Write the ID line as a level-two heading.
 - Why: A manifest or an agent can name any URL. A token for our organization must not reach another server.
 - Enforced by: `tests/test_cli.py`
 
-## RULE-003: A local change is never overwritten without a decision
-- Rule: A sync MUST report a file that was edited by hand as drift. Only `--force` or a change at the source may replace it.
-- Why: Generated files live next to hand-written work, and lost edits cannot be found again.
+## RULE-003: A local edit is never replaced silently
+- Rule: When the source did not change, a sync MUST keep a file that was edited by hand and report drift, unless `--force` is set. When the source changed, it MUST warn before it overwrites the edit.
+- Why: Synced files are generated. A person who edited one must learn that the edit is at risk.
 - Enforced by: `tests/domain/test_change_detection.py`
 
 ## RULE-004: Every change works on Windows and Linux
