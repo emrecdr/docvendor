@@ -31,7 +31,7 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 1. `src/docvendor/domain/` — frozen dataclasses (`slots=True`; `SyncState` is the one mutable aggregate), pure rules (`decide()`), and `SyncError` hierarchy (`ConfigurationError`, `RemoteDocumentError`, `ExportError`). **Stdlib only (no `subprocess`); never imports `application/`.**
 2. `src/docvendor/application/` — `typing.Protocol` ports (`DocumentSource`, `DocumentProcessor`, `DocumentWriter`, `StateRepository`), `SyncService`, `manifest_ops`. **Imports `domain/` and stdlib only (no `subprocess`).**
 3. `src/docvendor/adapters/` — YAML manifest/state loaders, atomic filesystem & root-containment helpers, shared HTTP retries/TLS/origin helpers, Markdown hygiene/provenance/cross-link processors, `llms.txt` / `llms-full.txt` writer, and source adapters (`sources/confluence/`, `sources/azure_devops/`, `sources/local/`).
-4. `src/docvendor/bootstrap.py` — thin composition root (`SOURCE_FACTORIES`, `ExitStack`, `run_doctor`, `run_sync`, `run_fetch`).
+4. `src/docvendor/bootstrap.py` — composition root (`SOURCE_FACTORIES`, `ExitStack`, `run_doctor`, `run_sync`, `run_fetch`), and the input and overwrite rules of `fetch`.
 5. `src/docvendor/cli.py` — Typer CLI, logging, Table/JSON/Markdown output, SIGTERM handling, exit codes (`0` ok, `1` any `FAILED` document — takes precedence over `3`, `2` `ConfigurationError`, failed `--doctor`, or `llms.txt` / `llms-full.txt` write failure after a sync (summary still printed), `3` `--check` found changes or drift, `130` SIGINT/SIGTERM).
 
 ## Sync Pipeline
@@ -53,7 +53,7 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 - Prioritize clarity over cleverness. Avoid single-use wrappers, speculative abstractions, or extra frameworks.
 - Never log, print, or commit secrets (`.env`, API tokens, PATs, temporary `cme` `app_data.json`). Format Pydantic errors with `include_input=False`.
 - Keep all tests offline and deterministic (fakes, `respx`, `fake_cme`, `fake_az`; `test_real_cme.py` runs the installed `cme` against `127.0.0.1`). Create symlinks with the `make_symlink` fixture.
-- Support Windows, macOS and Linux: run `cme` only through `_run_cme` (forces UTF-8 output), and pass `newline="\n"` to every `write_text` call.
+- Support Windows, macOS and Linux: run `cme` only through `_run_cme` (forces UTF-8 output), write staged files with `write_utf8`, and pass `newline="\n"` to every other `write_text` call.
 - Do **not** modify `docs/gemini-code-1796981350689.md` (original immutable spec).
 - When CLI options, exit codes, or env vars change, update `README.md`, `.env.example`, and `sources.example.yaml` to match `src/docvendor/cli.py`, the source `settings.py` modules, and `adapters/http.py` (`SSL_CERT_FILE`).
 - Before asking the user a question or requesting a decision, research, analyze, and validate the codebase first; present meaningful options with trade-offs and a clear, reasoned recommendation.

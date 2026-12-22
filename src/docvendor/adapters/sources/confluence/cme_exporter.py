@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 
 from pydantic import BaseModel, Field, ValidationError
 
-from docvendor.adapters.filesystem import is_file
+from docvendor.adapters.filesystem import is_file, read_utf8, write_utf8
 from docvendor.adapters.http import ssl_cert_file
 from docvendor.adapters.markdown_utils import (
     LINK_TARGET_TITLE_RE,
@@ -311,13 +311,8 @@ class CmeExporter:
         ):
             _check_attachments_downloaded(staging_dir, assets_prefix)
         if self._attachments_export is AttachmentsExportMode.DISABLED and not assets_dir.is_dir():
-            try:
-                raw_md = markdown_file.read_text(encoding="utf-8")
-                cleaned_md = _strip_disabled_attachment_links(raw_md, assets_prefix)
-                if cleaned_md != raw_md:
-                    markdown_file.write_text(cleaned_md, encoding="utf-8", newline="\n")
-            except (OSError, UnicodeDecodeError) as exc:
-                raise ExportError(f"cannot clean staged file {page_template}: {exc}") from exc
+            markdown = read_utf8(markdown_file)
+            write_utf8(markdown_file, _strip_disabled_attachment_links(markdown, assets_prefix))
         return StagedDocument(
             markdown_file=markdown_file,
             assets_dir=assets_dir if assets_dir.is_dir() else None,

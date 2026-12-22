@@ -27,10 +27,15 @@ FAKE_CME = Path(__file__).with_name("fake_cme.py")
 
 
 def _make_source(
-    tmp_path: Path, auth_type: AuthType = "cloud"
+    tmp_path: Path,
+    auth_type: AuthType = "cloud",
+    *,
+    base_url: str = BASE,
+    exporter: CmeExporter | None = None,
+    conversion_details: bool = False,
 ) -> tuple[ConfluenceSource, httpx.Client]:
     settings = ConfluenceSettings(
-        base_url=BASE,
+        base_url=base_url,
         auth_type=auth_type,
         username="bot@example.com" if auth_type == "cloud" else None,
         api_token=SecretStr("tok") if auth_type == "cloud" else None,
@@ -38,11 +43,12 @@ def _make_source(
     )
     cfg = tmp_path / "app_data.json"
     cfg.write_text("{}", encoding="utf-8")
-    client = httpx.Client(base_url=BASE)
+    client = httpx.Client(base_url=settings.base_url)
     source = ConfluenceSource(
         settings,
         ConfluenceApiClient(client, settings.auth_type),
-        CmeExporter([sys.executable, str(FAKE_CME)], cfg),
+        exporter or CmeExporter([sys.executable, str(FAKE_CME)], cfg),
+        conversion_details=conversion_details,
     )
     return source, client
 
@@ -146,19 +152,7 @@ def test_fetch_remote_and_export(tmp_path: Path) -> None:
 
 def test_validate_datacenter_context_path(tmp_path: Path) -> None:
     dc_base = "https://intranet.corp/confluence"
-    settings = ConfluenceSettings(
-        base_url=dc_base,
-        auth_type="datacenter",
-        pat=SecretStr("pat"),
-    )
-    cfg = tmp_path / "app_data.json"
-    cfg.write_text("{}", encoding="utf-8")
-    client = httpx.Client(base_url=dc_base)
-    src = ConfluenceSource(
-        settings,
-        ConfluenceApiClient(client, "datacenter"),
-        CmeExporter([sys.executable, str(FAKE_CME)], cfg),
-    )
+    src, client = _make_source(tmp_path, "datacenter", base_url=dc_base)
     try:
         src.validate(
             DocumentEntry(
@@ -199,11 +193,11 @@ class _StubExporter(CmeExporter):
 def test_cloud_export_adds_findings_only_for_fetch(
     tmp_path: Path, conversion_details: bool
 ) -> None:
-    settings = ConfluenceSettings(
-        base_url="https://company.atlassian.net/wiki",
-        auth_type="cloud",
-        username="u",
-        api_token=SecretStr("t"),
+    source, client = _make_source(
+        tmp_path,
+        base_url=f"{BASE}/wiki",
+        exporter=_StubExporter([], tmp_path),
+        conversion_details=conversion_details,
     )
     entry = DocumentEntry(
         SourceKind.CONFLUENCE,
@@ -211,19 +205,10 @@ def test_cloud_export_adds_findings_only_for_fetch(
         PurePosixPath("source.md"),
     )
     page = "/wiki/api/v2/pages/123"
-    with (
-        respx.mock(base_url=settings.base_url, assert_all_called=conversion_details) as mock,
-        httpx.Client(base_url=settings.base_url) as client,
-    ):
+    with client, respx.mock(base_url=BASE, assert_all_called=conversion_details) as mock:
         mock.get(page).respond(json={"body": {"storage": {"value": "<p>T</p>"}}})
         mock.get(url__regex=rf"{page}/(attachments|footer-comments|inline-comments)").respond(
             json={"results": []}
-        )
-        source = ConfluenceSource(
-            settings,
-            ConfluenceApiClient(client, settings.auth_type),
-            _StubExporter([], tmp_path),
-            conversion_details=conversion_details,
         )
         staged = source.export(
             entry, make_remote("123"), tmp_path, PurePosixPath("attachments/123")

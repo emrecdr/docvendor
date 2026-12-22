@@ -3,11 +3,12 @@
 import logging
 import posixpath
 import re
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
 
 import yaml
 
+from docvendor.adapters.filesystem import read_utf8, write_utf8
 from docvendor.adapters.http import url_origin
 from docvendor.adapters.markdown_utils import (
     GENERATED_BANNER_PREFIX,
@@ -34,7 +35,7 @@ from docvendor.adapters.sources.confluence.url_parser import (
     SpaceTitleRef,
     parse_page_url,
 )
-from docvendor.domain.errors import ConfigurationError, ExportError
+from docvendor.domain.errors import ConfigurationError
 from docvendor.domain.models import (
     DocumentEntry,
     Manifest,
@@ -67,21 +68,6 @@ _TOP_LEVEL_ATX_RE = re.compile(r"^#{1,6}\s+\S")
 _SETEXT_UNDERLINE_RE = re.compile(r"^\s{0,3}(={3,}|-{3,})\s*$")
 _ORDERED_LIST_RE = re.compile(r"^\s*\d+[.)]\s")
 _UNORDERED_LIST_RE = re.compile(r"^(\s*)[*+](\s+\S.*)$")
-
-
-def read_utf8(path: Path, *, newline: str | None = None) -> str:
-    """Read a staged file. Raise ExportError when it is unreadable or not UTF-8."""
-    try:
-        return path.read_text(encoding="utf-8", newline=newline)
-    except (UnicodeDecodeError, OSError) as exc:
-        raise ExportError(f"cannot process {path.name}: {exc}") from exc
-
-
-def _write_utf8(path: Path, text: str) -> None:
-    try:
-        path.write_text(text, encoding="utf-8", newline="\n")
-    except OSError as exc:
-        raise ExportError(f"cannot write {path.name}: {exc}") from exc
 
 
 def _is_empty_anchor(attrs: str) -> bool:
@@ -489,9 +475,7 @@ class AgentMarkdownProcessor:
         entry: DocumentEntry,
         remote: RemoteDocument,  # noqa: ARG002
     ) -> None:
-        # Keep CRLF visible here, so that a file with CRLF counts as changed and is rewritten.
-        raw = read_utf8(staged.markdown_file, newline="")
-        normalized, data_uri_count = normalize_agent_markdown(raw)
+        normalized, data_uri_count = normalize_agent_markdown(read_utf8(staged.markdown_file))
         if data_uri_count:
             logger.warning(
                 "Found %d inline base64 image URI(s) in %s (%s); consider removing embedded images",
@@ -501,8 +485,8 @@ class AgentMarkdownProcessor:
             )
         for note in lint_markdown_headings(normalized):
             logger.warning("Markdown structure note in %s: %s", entry.destination, note)
-        if normalized != raw:
-            _write_utf8(staged.markdown_file, normalized)
+        # Always write: reading hides CRLF line endings, so an equal text can differ on disk.
+        write_utf8(staged.markdown_file, normalized)
 
 
 def _split_frontmatter(text: str) -> tuple[dict[str, object], str]:
@@ -557,7 +541,7 @@ class ProvenanceProcessor:
         if stripped_body:
             parts.append(stripped_body.rstrip("\n"))
         result = "\n\n".join(parts) + "\n"
-        _write_utf8(staged.markdown_file, result)
+        write_utf8(staged.markdown_file, result)
 
 
 def _normalize_url(url: str) -> str:
@@ -863,4 +847,4 @@ class CrossLinkProcessor:
 
         rewritten = "".join(out)
         if rewritten != text:
-            _write_utf8(staged.markdown_file, rewritten)
+            write_utf8(staged.markdown_file, rewritten)

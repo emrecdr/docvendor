@@ -263,17 +263,22 @@ def test_swap_outputs_puts_the_old_result_back_after_an_error(
     real_replace = Path.replace
 
     def _refuse(self: Path, target: Path) -> Path:
-        is_undo = self.parent.name == ".old"
+        is_undo = self.parent.name == "new-old"
         if self == new_dir / "attachments" or (is_undo and not undo_works):
             raise PermissionError("file is open")
         return real_replace(self, target)
 
     monkeypatch.setattr(Path, "replace", _refuse)
-    with pytest.raises(ExportError, match="file is open"):
+    with pytest.raises(ExportError, match="file is open") as error:
         swap_outputs(new_dir, out, names)
 
     if undo_works:
         files = [out / "source.md", out / "attachments/a.png", out / "provenance.json"]
         assert [file.read_text(encoding="utf-8") for file in files] == ["out"] * len(files)
+        assert not (out / "new-old").exists()
     else:
         assert not (out / "provenance.json").exists()
+        kept = out / "new-old"
+        assert str(kept) in str(error.value)
+        files = [kept / "source.md", kept / "attachments/a.png", kept / "provenance.json"]
+        assert [file.read_text(encoding="utf-8") for file in files] == ["out"] * len(files)

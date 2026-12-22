@@ -20,11 +20,6 @@ from docvendor.adapters.sources.local.word_repair import repair_word
 from docvendor.domain.errors import ExportError
 from docvendor.domain.models import Finding, FindingKind
 
-_CONVERTERS: dict[str, type[DocumentConverter]] = {
-    ".docx": DocxConverter,
-    ".pdf": PdfConverter,
-    ".pptx": PptxConverter,
-}
 _IMAGE_SUFFIXES = {
     "image/bmp": ".bmp",
     "image/emf": ".emf",
@@ -80,7 +75,7 @@ def _check(text: str) -> Finding:
     return Finding(FindingKind.CHECK, text)
 
 
-def _to_markdown(data: bytes, suffix: str) -> str:
+def _to_markdown(data: bytes, suffix: str, converter: DocumentConverter) -> str:
     """Use only the converter of this file type. The others return garbage for a broken file."""
     limit = office_archive.MAX_UNPACKED_BYTES
     markitdown = MarkItDown(
@@ -88,7 +83,7 @@ def _to_markdown(data: bytes, suffix: str) -> str:
         enable_plugins=False,
         archive_limits=ArchiveLimits(max_member_bytes=limit, max_total_bytes=2 * limit),
     )
-    markitdown.register_converter(_CONVERTERS[suffix]())
+    markitdown.register_converter(converter)
     result = markitdown.convert_stream(
         io.BytesIO(data), stream_info=StreamInfo(extension=suffix), keep_data_uris=True
     )
@@ -102,13 +97,13 @@ def _save_images(
     names: dict[tuple[str, ...], str] = {}
 
     def save(uri: re.Match[str]) -> str:
-        kind, content = uri.groups()
-        if uri.groups() not in names:
-            suffix = _IMAGE_SUFFIXES.get(kind.lower(), ".bin")
-            names[uri.groups()] = f"image-{len(names) + 1}{suffix}"
+        image = uri.groups()
+        kind, content = image
+        if image not in names:
+            names[image] = f"image-{len(names) + 1}{_IMAGE_SUFFIXES.get(kind.lower(), '.bin')}"
             assets_dir.mkdir(parents=True, exist_ok=True)
-            (assets_dir / names[uri.groups()]).write_bytes(base64.b64decode(content))
-        return f"]({assets_prefix / names[uri.groups()]}"
+            (assets_dir / names[image]).write_bytes(base64.b64decode(content))
+        return f"]({assets_prefix / names[image]}"
 
     return _DATA_URI_RE.sub(save, markdown), list(names.values())
 
@@ -130,7 +125,7 @@ def _missing_words(text: str, markdown: str) -> list[Finding]:
 
 def _convert_word(data: bytes) -> tuple[str, list[Finding]]:
     word = repair_word(data)
-    markdown = _to_markdown(word.data, ".docx")
+    markdown = _to_markdown(word.data, ".docx", DocxConverter())
     findings = [*word.findings]
     if word.formulas:
         converted = len(_FORMULA_RE.findall(markdown))
@@ -143,15 +138,19 @@ def _convert_word(data: bytes) -> tuple[str, list[Finding]]:
 
 def _convert_powerpoint(data: bytes) -> tuple[str, list[Finding]]:
     findings, text = powerpoint_findings(data)
-    markdown = _to_markdown(data, ".pptx")
+    markdown = _to_markdown(data, ".pptx", PptxConverter())
     return markdown, findings + _missing_words(text, markdown)
 
 
 def _convert_pdf(data: bytes) -> tuple[str, list[Finding]]:
-    markdown = _to_markdown(data, ".pdf")
+    markdown = _to_markdown(data, ".pdf", PdfConverter())
     findings = [_check("Headings, lists and images of a PDF are not kept. Compare all pages.")]
     with pdfplumber.open(io.BytesIO(data)) as pdf:
-        empty = [str(page.page_number) for page in pdf.pages if not page.chars]
+        empty = []
+        for page in pdf.pages:
+            if not page.chars:
+                empty.append(str(page.page_number))
+            page.close()  # it would keep all its characters in memory
     if empty:
         findings.append(_check(f"Pages without text, probably scans: {', '.join(empty)}"))
     if unreadable := markdown.count("(cid:"):

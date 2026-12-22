@@ -60,6 +60,15 @@ MERGED += "columns are followed by empty cells."
             "| Admin | read | yes |\n| Admin | write | no |\n"
             f"== report ==\n{MERGED.format(2)}",
         ),
+        (  # a wide cell ends the merge above it, also in its second column
+            _table(
+                _row("A", _tall("old")),
+                _row(_wide("wide")),
+                _row("3", _cell(paragraph("new"), "<w:vMerge/>")),
+            ),
+            "| A | old |\n| --- | --- |\n| wide |  |\n| 3 | new |\n"
+            f"== report ==\n{MERGED.format(1)}",
+        ),
         (  # a row that starts in the second column
             _table(_row("A", "B"), _row("b", properties='<w:gridBefore w:val="1"/>')),
             "| A | B |\n| --- | --- |\n|  | b |\n== report ==",

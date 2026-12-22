@@ -41,6 +41,11 @@ class ConfluenceSettings(BaseSettings):
             raise ValueError("datacenter auth needs CONFLUENCE_PAT")
         return self
 
+    @property
+    def wiki_url(self) -> str:
+        """The address of the wiki. On Cloud, `base_url` is also the address of Jira."""
+        return f"{self.base_url}/wiki" if self.auth_type == "cloud" else self.base_url
+
 
 def load_confluence_settings() -> ConfluenceSettings:
     """Read settings from the environment. Raise ConfigurationError without leaking secrets."""

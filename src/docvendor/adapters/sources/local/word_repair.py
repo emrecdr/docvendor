@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from lxml import etree
+from lxml.builder import ElementMaker
 
 from docvendor.adapters.sources.local.office_archive import (
     count_objects,
@@ -46,12 +47,13 @@ class _Part:
 
     def __init__(self, root: etree._Element) -> None:
         self.root = root
-        self._w = f"{{{etree.QName(root).namespace}}}"
+        namespace = etree.QName(root).namespace
+        self._w = f"{{{namespace}}}"
+        self._new = ElementMaker(namespace=namespace)
         # Word saves some objects twice. The converter reads the fallback only.
         for choice in list(root.iter("{*}Choice")):
-            parent = choice.getparent()
-            if parent is not None and parent.find("{*}Fallback") is not None:
-                parent.remove(choice)
+            if choice.find("../{*}Fallback") is not None:
+                _replace(choice, [])
 
     def _all(self, *names: str) -> list[etree._Element]:
         return list(self.root.iter(*(self._w + name for name in names)))
@@ -70,15 +72,8 @@ class _Part:
         found = element.find("/".join(self._w + name for name in path.split("/")))
         return None if found is None else str(found.get(f"{self._w}val", ""))
 
-    def _new(self, name: str, *children: etree._Element) -> etree._Element:
-        element = etree.Element(self._w + name)
-        element.extend(children)
-        return element
-
     def _text_run(self, text: str) -> etree._Element:
-        element = self._new("t")
-        element.text = text
-        return self._new("r", element)
+        return self._new("r", self._new("t", text))
 
     def text(self) -> str:
         parts: list[str] = []
@@ -114,19 +109,17 @@ class _Part:
         paragraphs = set()
         for run in self._all("r"):
             hidden = self._property(run, "rPr/vanish")
-            parent = run.getparent()
-            if hidden is None or hidden in {"0", "false", "off"} or parent is None:
+            if hidden is None or hidden in {"0", "false", "off"}:
                 continue
             if run.find(f"{self._w}t") is not None:
                 paragraphs.add(next(run.iterancestors(f"{self._w}p"), run))
-            parent.remove(run)
+            _replace(run, [])
         return len(paragraphs)
 
     def keep_all_text(self) -> None:
         """Keep what the converter drops: the text in some elements, and a space in bold."""
         fields = (f"{self._w}{name}" for name in ("fldSimple", "bdo", "dir"))
-        for element in list(self.root.iter(*fields, "{*}oval")):
-            _replace(element, list(element))
+        etree.strip_tags(self.root, *fields, "{*}oval")
         texts = {f"{self._w}t", f"{self._w}tab"}
         for run in self._all("r"):
             content = [child for child in run if child.tag != f"{self._w}rPr"]
@@ -168,17 +161,25 @@ class _Part:
         merged: set[etree._Element] = set()
         for table in self._all("tbl"):
             rows = self._own(table, "tr")
-            if rows:
-                rows[0].insert(0, self._new("trPr", self._new("tblHeader")))
+            if not rows:
+                continue
+            rows[0].insert(0, self._new("trPr", self._new("tblHeader")))
             starts: dict[int, etree._Element] = {}
             for row in rows:
                 merged |= self._split_merged_cells(row, starts)
-            if rows:  # Markdown ignores a cell beyond the last column of the first row
-                columns = [len(self._own(row, "tc")) for row in rows]
-                rows[0].extend(self._new("tc") for _ in range(max(columns) - columns[0]))
+            # Markdown ignores a cell beyond the last column of the first row.
+            columns = [len(self._own(row, "tc")) for row in rows]
+            rows[0].extend(self._new("tc") for _ in range(max(columns) - columns[0]))
             for text in table.iter(f"{self._w}t"):
                 text.text = (text.text or "").replace("|", "\\|")
+        # The rows are complete now. With these, the converter would merge the cells again.
+        etree.strip_elements(self.root, f"{self._w}tcPr", with_tail=False)
         return len(merged)
+
+    def remove_layout(self) -> None:
+        """The converter ignores these elements, but reads a large file much faster without them."""
+        names = (f"{self._w}{name}" for name in ("rFonts", "sz", "szCs"))
+        etree.strip_elements(self.root, *names, with_tail=False)
 
     def _split_merged_cells(
         self, row: etree._Element, starts: dict[int, etree._Element]
@@ -193,31 +194,20 @@ class _Part:
             down = self._property(cell, "tcPr/vMerge")
             across = _span(self._property(cell, "tcPr/gridSpan"), default=1)
             start = starts.get(column)
-            if down is None:
-                starts.pop(column, None)
-            elif down == "restart" or start is None:
-                starts[column] = cell
+            if down in {None, "restart"} or start is None:
+                for covered in range(column, column + across):
+                    starts.pop(covered, None)
+                if down is not None:
+                    starts[column] = cell
             else:
                 merged.add(start)
-                self._repeat_text(start, cell)
+                cell[:] = [deepcopy(paragraph) for paragraph in self._own(start, "p")]
+                etree.strip_elements(cell, *_NOT_REPEATED, with_tail=False)
             if across > 1 and down in {None, "restart"}:
                 merged.add(cell)
             _replace(cell, [cell, *(self._new("tc") for _ in range(across - 1))])
-            for name in ("vMerge", "gridSpan"):
-                for element in cell.findall(f"{self._w}tcPr/{self._w}{name}"):
-                    _replace(element, [])
             column += across
         return merged
-
-    def _repeat_text(self, start: etree._Element, cell: etree._Element) -> None:
-        for child in list(cell):
-            if child.tag != f"{self._w}tcPr":
-                cell.remove(child)
-        for paragraph in self._own(start, "p"):
-            copy = deepcopy(paragraph)
-            for extra in list(copy.iter(*_NOT_REPEATED)):
-                _replace(extra, [])
-            cell.append(copy)
 
 
 def _replace(element: etree._Element, replacement: list[etree._Element]) -> None:
@@ -258,6 +248,7 @@ def _repair_document(document: _Part) -> list[Finding]:
     document.clean_alternative_texts()
     nested = document.flatten_nested_tables()
     merged = document.repair_tables()
+    document.remove_layout()
 
     findings = []
     if inserted or deleted:

@@ -7,6 +7,7 @@ from functools import cached_property
 from importlib.util import find_spec
 from pathlib import Path, PurePosixPath
 
+from docvendor.adapters.filesystem import write_utf8
 from docvendor.domain.errors import ConfigurationError, ExportError, RemoteDocumentError
 from docvendor.domain.models import DocumentEntry, RemoteDocument, StagedDocument
 
@@ -66,7 +67,7 @@ class OfficeFileSource:
             markdown, findings = convert_office_file(
                 self._data, self._path.suffix.lower(), assets_dir, assets_prefix
             )
-            markdown_file.write_text(f"{markdown}\n", encoding="utf-8", newline="\n")
+            write_utf8(markdown_file, f"{markdown}\n")
         except OSError as exc:
             raise ExportError(f"Cannot save the converted file: {exc}") from exc
         return StagedDocument(

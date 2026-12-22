@@ -235,6 +235,14 @@ def test_fetch_refuses_bad_input(
     assert not out.exists()
 
 
+def test_a_name_that_is_too_long_is_a_user_error(repo: FakeRepo, out: Path) -> None:
+    name = "x" * 5000
+    with pytest.raises(ConfigurationError, match="File not found"):
+        run_fetch(FetchOptions(f"{name}.docx", out, source_url=SHAREPOINT_URL))
+    with pytest.raises(ConfigurationError, match="Cannot"):
+        run_fetch(FetchOptions(URL, out / name))
+
+
 def test_fetch_needs_the_organization_and_a_folder(
     repo: FakeRepo, out: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

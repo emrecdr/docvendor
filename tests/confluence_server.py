@@ -110,7 +110,9 @@ class _Handler(BaseHTTPRequestHandler):
 @contextmanager
 def running_server() -> Generator[ConfluenceServer]:
     with ConfluenceServer() as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(  # checks often for the end, so that a test need not wait
+            target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        )
         thread.start()
         try:
             yield server

@@ -5,7 +5,7 @@ import shutil
 import tempfile
 import uuid
 from collections.abc import Generator, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
 from docvendor.domain.errors import ExportError, SyncError
@@ -42,6 +42,22 @@ def is_file(path: Path) -> bool:
         return False
 
 
+def read_utf8(path: Path) -> str:
+    """Read a staged file. Raise ExportError when it is unreadable or not UTF-8."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, OSError) as exc:
+        raise ExportError(f"cannot process {path.name}: {exc}") from exc
+
+
+def write_utf8(path: Path, text: str) -> None:
+    """Write a staged file, with LF line endings on every system."""
+    try:
+        path.write_text(text, encoding="utf-8", newline="\n")
+    except OSError as exc:
+        raise ExportError(f"cannot write {path.name}: {exc}") from exc
+
+
 def atomic_write_bytes(path: Path, data: bytes) -> None:
     """Write `data` to `path` so that readers never see a partially written file."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -63,29 +79,32 @@ def swap_outputs(new_dir: Path, out: Path, names: Sequence[str]) -> None:
     """Replace `names` in `out` with those in `new_dir`, a folder on the same file system.
 
     The last name marks a complete result. It is removed first and moved in last, so an
-    interrupted swap never looks complete. After an error, the old files are moved back.
+    interrupted swap never looks complete. After an error, the old files are moved back. When
+    that fails too, they stay in `old_dir`, which is in `out` because the caller deletes `new_dir`.
     """
-    old_dir = new_dir / ".old"
+    old_dir = out / f"{new_dir.name}-old"
+    moves = [(out / name, old_dir / name) for name in reversed(names)]
+    moves += [(new_dir / name, out / name) for name in names]
     done: list[tuple[Path, Path]] = []
-
-    def _move(source: Path, target: Path) -> None:
-        if source.exists(follow_symlinks=False):
-            source.replace(target)
-            done.append((source, target))
-
+    old_dir.mkdir()
     try:
-        old_dir.mkdir()
-        for name in reversed(names):
-            _move(out / name, old_dir / name)
-        for name in names:
-            _move(new_dir / name, out / name)
+        for source, target in moves:
+            if source.exists(follow_symlinks=False):
+                source.replace(target)
+                done.append((source, target))
     except BaseException as exc:
-        with suppress(OSError):
+        hint = ""
+        try:
             for source, target in reversed(done):
                 target.replace(source)
+        except OSError:
+            hint = f"; the earlier files are in {old_dir}"
+        else:
+            shutil.rmtree(old_dir, ignore_errors=True)
         if isinstance(exc, OSError):
-            raise ExportError(f"cannot replace the files in {out}: {exc}") from exc
+            raise ExportError(f"cannot replace the files in {out}: {exc}{hint}") from exc
         raise
+    shutil.rmtree(old_dir, ignore_errors=True)
 
 
 class LocalDocumentWriter:

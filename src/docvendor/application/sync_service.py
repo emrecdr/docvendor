@@ -125,17 +125,27 @@ class SyncService:
         written_files = frozenset(
             (record.destination, record.content_sha256) for record in state.records.values()
         )
+
+        def sync_entry(
+            entry: DocumentEntry, record: SyncRecord | None
+        ) -> tuple[DocumentResult, SyncRecord | None]:
+            started = time.monotonic()
+            result, new_record = self._sync_entry(
+                entry,
+                record,
+                manifest.attachments_dir,
+                max_doc_size_bytes=manifest.max_doc_size_bytes,
+                written_files=written_files,
+                force=force,
+                dry_run=dry_run,
+            )
+            elapsed = round(time.monotonic() - started, 3)
+            return replace(result, elapsed_seconds=elapsed), new_record
+
         if concurrency == 1 or total <= 1:
             results: list[DocumentResult] = []
             for idx, entry in enumerate(manifest.entries, start=1):
-                timed_result, new_record = self._sync_entry_timed(
-                    entry,
-                    state.get(entry.url),
-                    manifest,
-                    written_files=written_files,
-                    force=force,
-                    dry_run=dry_run,
-                )
+                timed_result, new_record = sync_entry(entry, state.get(entry.url))
                 self._commit_record(state, entry.url, new_record)
                 results.append(timed_result)
                 if on_document_done is not None:
@@ -147,15 +157,7 @@ class SyncService:
         pool = ThreadPoolExecutor(max_workers=min(concurrency, total))
         try:
             future_to_idx = {
-                pool.submit(
-                    self._sync_entry_timed,
-                    entry,
-                    state.get(entry.url),
-                    manifest,
-                    written_files=written_files,
-                    force=force,
-                    dry_run=dry_run,
-                ): idx
+                pool.submit(sync_entry, entry, state.get(entry.url)): idx
                 for idx, entry in enumerate(manifest.entries)
             }
             for future in as_completed(future_to_idx):
@@ -175,29 +177,6 @@ class SyncService:
         else:
             pool.shutdown(wait=True)
         return [result for result in results_by_index if result is not None]
-
-    def _sync_entry_timed(
-        self,
-        entry: DocumentEntry,
-        record: SyncRecord | None,
-        manifest: Manifest,
-        *,
-        written_files: frozenset[tuple[PurePosixPath, str | None]],
-        force: bool,
-        dry_run: bool,
-    ) -> tuple[DocumentResult, SyncRecord | None]:
-        doc_started = time.monotonic()
-        raw_result, new_record = self._sync_entry(
-            entry,
-            record,
-            manifest.attachments_dir,
-            max_doc_size_bytes=manifest.max_doc_size_bytes,
-            written_files=written_files,
-            force=force,
-            dry_run=dry_run,
-        )
-        timed_result = replace(raw_result, elapsed_seconds=round(time.monotonic() - doc_started, 3))
-        return timed_result, new_record
 
     def _sync_entry(
         self,

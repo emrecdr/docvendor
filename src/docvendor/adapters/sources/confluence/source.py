@@ -6,8 +6,8 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
+from docvendor.adapters.filesystem import read_utf8
 from docvendor.adapters.http import url_origin
-from docvendor.adapters.processors import read_utf8
 from docvendor.adapters.sources.confluence.api_client import (
     ConfluenceApiClient,
     create_http_client,
@@ -132,10 +132,7 @@ class ConfluenceSource:
                 findings.extend(check())
             except RemoteDocumentError as exc:
                 findings.append(Finding(FindingKind.CHECK, f"Not checked: {name} ({exc})"))
-        # On Cloud, Jira has the same host, and its links keep working.
-        wiki_path = "/wiki" if self._settings.auth_type == "cloud" else ""
-        wiki_url = f"{self._settings.base_url.rstrip('/')}{wiki_path}"
-        return (*findings, *confluence_link_findings(markdown, wiki_url))
+        return (*findings, *confluence_link_findings(markdown, self._settings.wiki_url))
 
 
 def create_confluence_source(

@@ -5,9 +5,6 @@ from collections.abc import Iterable, Iterator
 
 from pptx import Presentation
 from pptx.shapes.autoshape import Shape
-from pptx.shapes.base import BaseShape
-from pptx.shapes.graphfrm import GraphicFrame
-from pptx.shapes.group import GroupShape
 from pptx.slide import Slide
 
 from docvendor.adapters.sources.local.office_archive import (
@@ -55,26 +52,13 @@ def powerpoint_findings(data: bytes) -> tuple[list[Finding], str]:
 
 
 def _table_checks(slides: Iterable[Slide]) -> list[str]:
-    cells = [
-        cell
-        for slide in slides
-        for shape in _with_grouped_shapes(slide.shapes)
-        if isinstance(shape, GraphicFrame) and shape.has_table
-        for cell in shape.table.iter_cells()
-    ]
+    cells = [cell for slide in slides for cell in slide._element.iter("{*}tc")]
     checks = []
     if merged := sum(cell.is_merge_origin for cell in cells):
         checks.append(f"Merged table cells: {merged}. Only the first cell has the value.")
     if split := sum("|" in cell.text for cell in cells):
         checks.append(f"Table cells with `|`: {split}. The next values are in a wrong column.")
     return checks
-
-
-def _with_grouped_shapes(shapes: Iterable[BaseShape]) -> Iterator[BaseShape]:
-    for shape in shapes:
-        yield shape
-        if isinstance(shape, GroupShape):
-            yield from _with_grouped_shapes(shape.shapes)
 
 
 def _has_notes(slide: Slide) -> bool:
@@ -98,7 +82,4 @@ def _paragraphs(slides: Iterable[Slide]) -> Iterator[str]:
     for slide in slides:
         for paragraph in slide._element.iter("{*}p"):
             if next(paragraph.iterancestors("{*}Fallback"), None) is None:
-                yield "".join(
-                    " " if element.text is None else element.text
-                    for element in paragraph.iter("{*}t", "{*}br")
-                )
+                yield "".join(part.text or " " for part in paragraph.iter("{*}t", "{*}br"))

@@ -67,26 +67,14 @@ class _DataCenterSearch(BaseModel):
     results: list[_ConfluencePage]
 
 
-class _BodyValue(BaseModel):
-    value: str
-
-
-class _StoredBody(BaseModel):
-    storage: _BodyValue
-
-
 class _StoredPage(BaseModel):
-    body: _StoredBody
-
-
-class _ListLinks(BaseModel):
-    next: str | None = None
+    storage: str = Field(validation_alias=AliasPath("body", "storage", "value"))
 
 
 class _ListPage(BaseModel):
     results: list[object]
     limit: int = _LIST_PAGE_SIZE
-    links: _ListLinks = Field(alias="_links", default_factory=_ListLinks)
+    next_link: str | None = Field(default=None, validation_alias=AliasPath("_links", "next"))
 
 
 class _ListedAttachment(BaseModel):
@@ -162,7 +150,7 @@ class ConfluenceApiClient:
             data = self._get_json(f"/wiki/api/v2/pages/{page_id}", {"body-format": "storage"})
         else:
             data = self._get_json(f"/rest/api/content/{page_id}", {"expand": "body.storage"})
-        return _parse(_StoredPage, data).body.storage.value
+        return _parse(_StoredPage, data).storage
 
     def list_attachments(self, page_id: str) -> tuple[PageAttachment, ...]:
         if self._auth_type == "cloud":
@@ -192,7 +180,7 @@ class ConfluenceApiClient:
             page = _parse(_ListPage, self._get_json(path, params))
             results.extend(page.results)
             # Use only the cursor, so that `next` cannot send the credentials to another address.
-            cursor = parse_qs(urlsplit(page.links.next or "").query).get("cursor")
+            cursor = parse_qs(urlsplit(page.next_link or "").query).get("cursor")
             if cursor is None:
                 return results
             params["cursor"] = cursor[0]

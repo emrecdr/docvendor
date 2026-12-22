@@ -12,9 +12,9 @@ from docvendor.domain.errors import ExportError
 
 MAX_UNPACKED_BYTES = 200 * 1024 * 1024
 
-_CHART_RE = re.compile(r"/charts/chart[^/]*\.xml$")
 _CHART_LINKS_RE = re.compile(r"/charts/_rels/[^/]+\.rels$")
-_OTHER_OBJECTS = (
+_OBJECTS = (
+    ("charts", re.compile(r"/charts/chart[^/]*\.xml$")),
     ("diagrams", re.compile(r"/diagrams/data[^/]*\.xml$")),
     ("embedded files", re.compile(r"/embeddings/[^/]+$")),
     ("audio or video files", re.compile(r"/media/[^/]+\.(?:avi|m4[av]|mov|mp[34]|wav|wm[av])$")),
@@ -47,13 +47,12 @@ def count_objects(archive: zipfile.ZipFile) -> Counter[str]:
         if _CHART_LINKS_RE.search(name)
         for link in parse_xml(archive.read(name))
     }
-    counts = Counter(charts=sum(_CHART_RE.search(name) is not None for name in names))
-    for label, pattern in _OTHER_OBJECTS:
-        counts[label] = sum(
-            pattern.search(name) is not None and PurePosixPath(name).name not in chart_data
-            for name in names
-        )
-    return +counts  # without the zeros
+    return Counter(
+        label
+        for label, pattern in _OBJECTS
+        for name in names
+        if pattern.search(name) and PurePosixPath(name).name not in chart_data
+    )
 
 
 def objects_text(counts: Counter[str]) -> str:

@@ -15,6 +15,7 @@ from docvendor.adapters.conversion_report import ConversionReportProcessor
 from docvendor.adapters.filesystem import (
     LocalDocumentWriter,
     atomic_write_bytes,
+    is_file,
     swap_outputs,
 )
 from docvendor.adapters.http import ssl_cert_file
@@ -441,7 +442,7 @@ def _checked_source_url(source_url: str | None) -> str:
 
 def _file_entry(options: FetchOptions) -> DocumentEntry:
     path = Path(options.target)
-    if not path.is_file():
+    if not is_file(path):
         raise ConfigurationError(f"File not found: {path}")
     if path.suffix.lower() not in OFFICE_SUFFIXES:
         raise ConfigurationError(
@@ -489,7 +490,11 @@ def _fetch_entry(options: FetchOptions) -> DocumentEntry:
 
 def _previous_fetch(out: Path, *, force: bool) -> tuple[str, SyncRecord] | None:
     """Return the recorded URL and record in `out`. Stop when the result there is incomplete."""
-    if out.exists() and not out.is_dir():
+    try:
+        is_other = out.exists() and not out.is_dir()
+    except OSError as exc:  # for example a name that is too long
+        raise ConfigurationError(f"Cannot use --out {out}: {exc}") from exc
+    if is_other:
         raise ConfigurationError(f"--out is not a folder: {out}")
     records = ProvenanceRepository(out / _PROVENANCE_FILE).load().records
     if not records:
@@ -539,11 +544,11 @@ def _check_again(
 def _fetch_into(
     out: Path,
     source: DocumentSource,
-    entry: DocumentEntry,
     manifest: Manifest,
     input_file: str | None,
 ) -> FetchReport:
     """Build the result in a temporary folder inside `out`, then swap it in."""
+    (entry,) = manifest.entries
     converters = _CONVERTER_PACKAGES.get(entry.source, ())
     replaces = any((out / name).exists() for name in _FETCH_OUTPUTS)
     report = ConversionReportProcessor()
@@ -616,8 +621,5 @@ def run_fetch(options: FetchOptions) -> FetchReport:
                 )
             if not options.force:
                 return FetchReport(_check_again(source, recorded, record, options.out), options.out)
-            entry = recorded
-            manifest = replace(manifest, entries=(entry,))
-        return _fetch_into(
-            options.out, source, entry, manifest, input_file.name if input_file else None
-        )
+            manifest = replace(manifest, entries=(recorded,))
+        return _fetch_into(options.out, source, manifest, input_file.name if input_file else None)

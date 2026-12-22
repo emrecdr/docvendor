@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from docvendor.adapters.filesystem import is_file
+from docvendor.adapters.filesystem import is_file, read_utf8
 from docvendor.adapters.markdown_utils import (
     LineKind,
     frontmatter_end_index,
@@ -12,7 +12,6 @@ from docvendor.adapters.markdown_utils import (
     iter_link_targets,
     iter_markdown_lines,
 )
-from docvendor.adapters.processors import read_utf8
 from docvendor.domain.models import (
     DocumentEntry,
     Finding,
@@ -64,9 +63,10 @@ class ConversionReportProcessor:
         entry: DocumentEntry,
         remote: RemoteDocument,  # noqa: ARG002
     ) -> None:
-        lines = read_utf8(staged.markdown_file).splitlines()
+        markdown = read_utf8(staged.markdown_file)
+        lines = markdown.splitlines()
         body = lines[frontmatter_end_index(lines) :]
-        targets = list(iter_link_targets(body))
+        targets = list(iter_link_targets(markdown))
         tables = sum(
             kind is LineKind.TEXT and is_table_delimiter(line)
             for kind, line in iter_markdown_lines(body)

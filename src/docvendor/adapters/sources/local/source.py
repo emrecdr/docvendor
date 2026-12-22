@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 
-from docvendor.adapters.filesystem import ensure_within_root, is_file
+from docvendor.adapters.filesystem import ensure_within_root, is_file, write_utf8
 from docvendor.adapters.markdown_utils import (
     LINK_TARGET_TITLE_RE,
     MARKDOWN_LINK_OR_IMAGE_RE,
@@ -485,10 +485,7 @@ class LocalSource:
             )
 
         markdown_file = staging_dir / "document.md"
-        try:
-            markdown_file.write_text("".join(out), encoding="utf-8", newline="\n")
-        except OSError as exc:
-            raise ExportError(f"Cannot stage {entry.url}: {exc}") from exc
+        write_utf8(markdown_file, "".join(out))
         return StagedDocument(
             markdown_file=markdown_file,
             assets_dir=assets_dir if copied_names else None,

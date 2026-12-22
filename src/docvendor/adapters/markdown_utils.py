@@ -203,9 +203,10 @@ def _inline_targets(line: str) -> Iterator[tuple[bool, str]]:
                 yield match[1] == "!", destination.split()[0]
 
 
-def iter_link_targets(lines: Sequence[str]) -> Iterator[tuple[bool, str]]:
-    """Yield ``(is_image, target)`` for each link and image outside code. Skip frontmatter first."""
-    prose = _prose(lines)
+def iter_link_targets(markdown: str) -> Iterator[tuple[bool, str]]:
+    """Yield ``(is_image, target)`` for each link and image outside frontmatter and code."""
+    lines = markdown.splitlines()
+    prose = _prose(lines[frontmatter_end_index(lines) :])
     text = "\n".join(prose)
     for match in _HTML_TARGET_RE.finditer(text):  # a tag can span lines
         yield match["tag"].lower() == "img", match["target"]

@@ -1,6 +1,8 @@
 """Guards the dependency rule: inner layers never import outer layers or infrastructure."""
 
 import ast
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -24,6 +26,7 @@ INFRASTRUCTURE = (
     "pdfplumber",
     "pptx",
 )
+OFFICE_PACKAGES = ("lxml", "markitdown", "pdfplumber", "pptx")
 FORBIDDEN: dict[str, tuple[str, ...]] = {
     "domain": ("docvendor.application", *OUTER, *INFRASTRUCTURE),
     "application": (*OUTER, *INFRASTRUCTURE),
@@ -51,6 +54,15 @@ def test_layer_does_not_import_outer_layers(layer: str) -> None:
         if any(module == bad or module.startswith(f"{bad}.") for bad in FORBIDDEN[layer])
     ]
     assert violations == []
+
+
+def test_docvendor_starts_without_the_optional_packages() -> None:
+    """The development environment always has them, so no other test shows a wrong import."""
+    code = f"import sys; sys.modules.update(dict.fromkeys({OFFICE_PACKAGES})); import docvendor.cli"
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_every_source_kind_has_a_factory() -> None:

@@ -59,6 +59,9 @@ class OutputFormat(StrEnum):
     MARKDOWN = "markdown"
 
 
+_FormatOption = Annotated[
+    OutputFormat, typer.Option("--format", help="Summary output format: table, json, or markdown.")
+]
 _APP_HELP = (
     "Sync documentation from Confluence, Azure DevOps Repos, and local Markdown files "
     "to AI-ready local Markdown files."
@@ -326,10 +329,7 @@ def main(
     prune_metadata: Annotated[
         bool, typer.Option("--prune-metadata", help="Remove metadata entries not in the manifest.")
     ] = False,
-    output_format: Annotated[
-        OutputFormat,
-        typer.Option("--format", help="Summary output format: table, json, or markdown."),
-    ] = OutputFormat.TABLE,
+    output_format: _FormatOption = OutputFormat.TABLE,
     verbose: Annotated[
         bool,
         typer.Option("--verbose", help="Enable debug logging (including source adapter details)."),
@@ -399,10 +399,7 @@ def fetch(
     use_system_ca: Annotated[
         bool, typer.Option("--use-system-ca", help="Trust the OS certificate store for httpx.")
     ] = False,
-    output_format: Annotated[
-        OutputFormat,
-        typer.Option("--format", help="Summary output format: table, json, or markdown."),
-    ] = OutputFormat.TABLE,
+    output_format: _FormatOption = OutputFormat.TABLE,
     verbose: Annotated[bool, typer.Option("--verbose", help="Enable debug logging.")] = False,
 ) -> None:
     """Fetch one document into a folder, with its origin and a list of what to check."""

@@ -2,12 +2,12 @@
 
 import re
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 
 from docvendor.adapters.http import url_origin
-from docvendor.adapters.markdown_utils import frontmatter_end_index, iter_link_targets
+from docvendor.adapters.markdown_utils import iter_link_targets
 from docvendor.adapters.sources.confluence.api_client import PageAttachment
 from docvendor.domain.models import Finding, FindingKind
 
@@ -62,24 +62,20 @@ def attachment_findings(
     CmeExporter names each file after its file id, or after its attachment id without one.
     """
     folder = staging_dir / assets_prefix
-    saved = {path.name.partition(".")[0]: path.name for path in _files(folder)}
+    saved = {path.name.partition(".")[0]: path.name for path in sorted(folder.glob("*"))}
     linked = {
         path.name.partition(".")[0]
-        for path in (PurePosixPath(unquote(target)) for _, target in _targets(markdown))
+        for path in (PurePosixPath(unquote(target)) for _, target in iter_link_targets(markdown))
         if path.parent == assets_prefix
     }
     texts: list[str] = []
     for attachment in attachments:
         ids = {attachment.attachment_id, attachment.file_id}
         file_name = next((name for key, name in saved.items() if key in ids), None)
-        if ids & linked:
-            if file_name is None:
-                texts.append(f"Attachment is not saved: `{attachment.title}`")
-        elif file_name is None:
-            texts.append(
-                f"Attachment is not linked in source.md and not saved: `{attachment.title}`"
-            )
-        else:
+        if file_name is None:
+            unlinked = "" if ids & linked else "not linked in source.md and "
+            texts.append(f"Attachment is {unlinked}not saved: `{attachment.title}`")
+        elif not ids & linked:
             texts.append(
                 f"Attachment is not linked in source.md: `{attachment.title}`, "
                 f"saved as `{assets_prefix / file_name}`"
@@ -91,21 +87,12 @@ def confluence_link_findings(markdown: str, wiki_url: str) -> tuple[Finding, ...
     """Report links to `wiki_url`. They stop working when Confluence is retired."""
     links = dict.fromkeys(
         target
-        for is_image, target in _targets(markdown)
+        for is_image, target in iter_link_targets(markdown)
         if not is_image and _is_below(target, wiki_url)
     )
     return tuple(
         Finding(FindingKind.CHECK, f"Link still points to Confluence: `{link}`") for link in links
     )
-
-
-def _files(folder: Path) -> list[Path]:
-    return sorted(folder.iterdir()) if folder.is_dir() else []
-
-
-def _targets(markdown: str) -> Iterator[tuple[bool, str]]:
-    lines = markdown.splitlines()
-    return iter_link_targets(lines[frontmatter_end_index(lines) :])
 
 
 def _is_below(target: str, wiki_url: str) -> bool:

@@ -76,7 +76,7 @@ class DocumentWriter(Protocol):
 
 
 class StateRepository(Protocol):
-    """Loads and saves the sync state (metadata.yaml)."""
+    """Loads and saves the sync state (metadata.yaml, or provenance.json for `fetch`)."""
 
     def load(self) -> SyncState:
         """Raise ConfigurationError if the stored state is unreadable."""
