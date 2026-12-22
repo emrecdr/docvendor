@@ -72,6 +72,7 @@ class OutputFormat(StrEnum):
 _SystemCaOption = Annotated[
     bool, typer.Option("--use-system-ca", help="Trust the OS certificate store for httpx.")
 ]
+_VerboseOption = Annotated[bool, typer.Option("--verbose", help="Enable debug logging.")]
 _FormatOption = Annotated[
     OutputFormat, typer.Option("--format", help="Summary output format: table, json, or markdown.")
 ]
@@ -444,7 +445,7 @@ def fetch(
     ] = False,
     use_system_ca: _SystemCaOption = False,
     output_format: _FormatOption = OutputFormat.TABLE,
-    verbose: Annotated[bool, typer.Option("--verbose", help="Enable debug logging.")] = False,
+    verbose: _VerboseOption = False,
 ) -> None:
     """Fetch one document into a folder, with its origin and a list of what to check."""
     configure_logging(verbose=verbose)
@@ -466,7 +467,7 @@ def status(
     *,
     use_system_ca: _SystemCaOption = False,
     output_format: _FormatOption = OutputFormat.TABLE,
-    verbose: Annotated[bool, typer.Option("--verbose", help="Enable debug logging.")] = False,
+    verbose: _VerboseOption = False,
 ) -> None:
     """Check if the originals of fetched documents changed or are gone. Writes nothing."""
     configure_logging(verbose=verbose)

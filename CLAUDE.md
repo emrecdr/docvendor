@@ -72,11 +72,11 @@ Inward-only dependencies are enforced by `tests/test_architecture.py` via AST in
 
 ### Later checks (`bootstrap.run_status`)
 
-`docvendor status` reads `provenance.json` files and compares each record with its source through `fetch_remote` and `decide()`. It writes nothing.
+`docvendor status` reads `provenance.json` files and compares each record with its source through `fetch_remote` and `source_change()`, which `decide()` uses too. It writes nothing.
 
 - A `provenance.json` can come from a pull request, so its URL is not trusted: it passes `_url_entry` and the `validate` of the source before a request. A problem with one document is a `FAILED` result, never an error for the whole run.
 - `ensure_ok_response` raises `DocumentNotFoundError` for HTTP 404. It is a `RemoteDocumentError`, so the sync still reports `FAILED`.
-- `RemoteDocument.state` is the page state of Confluence. Only `status` reads it.
+- `RemoteDocument.inactive_state` is set for a Confluence page that is archived or in the trash, for example. Only `status` reads it.
 
 ### Shared helpers
 

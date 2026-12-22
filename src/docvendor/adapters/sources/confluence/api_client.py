@@ -33,7 +33,7 @@ from docvendor.adapters.sources.confluence.url_parser import (
     SpaceTitleRef,
 )
 from docvendor.domain.errors import DocumentNotFoundError, RemoteDocumentError
-from docvendor.domain.models import CURRENT_STATE, RemoteDocument
+from docvendor.domain.models import RemoteDocument
 
 _LIST_PAGE_SIZE = 100
 _MAX_LIST_PAGES = 100  # stops a server that repeats the same results
@@ -61,7 +61,7 @@ class _ConfluencePage(BaseModel):
             title=self.title,
             revision=str(self.version.number),
             last_modified=self.version.timestamp.astimezone(UTC),
-            state=self.status or CURRENT_STATE,
+            inactive_state=self.status if self.status != "current" else None,
         )
 
 

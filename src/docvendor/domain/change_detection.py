@@ -20,6 +20,15 @@ class Decision:
     local_drifted: bool = False
 
 
+def source_change(remote: RemoteDocument, record: SyncRecord) -> str | None:
+    """Return how the source differs from `record`, or None. It ignores the local file."""
+    if record.revision == remote.revision and (
+        remote.content_addressed or record.last_modified == remote.last_modified
+    ):
+        return None
+    return f"changed at source (revision {record.revision} -> {remote.revision})"
+
+
 def decide(
     *,
     remote: RemoteDocument,
@@ -44,10 +53,7 @@ def decide(
         and local_sha256 is not None
         and local_sha256 != record.content_sha256
     )
-    if record.revision != remote.revision or (
-        not remote.content_addressed and record.last_modified != remote.last_modified
-    ):
-        reason = f"changed at source (revision {record.revision} -> {remote.revision})"
+    if reason := source_change(remote, record):
         if local_drifted:
             reason += "; local edits will be overwritten"
         return Decision(Action.EXPORT, reason, local_drifted=local_drifted)

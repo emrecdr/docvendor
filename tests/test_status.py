@@ -1,7 +1,7 @@
 """End-to-end tests for `docvendor status`, from provenance.json files to the exit code."""
 
 import json
-import sys
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -9,34 +9,32 @@ import pytest
 import respx
 from typer.testing import CliRunner
 
+from docvendor.adapters.provenance_json import ProvenanceRepository
 from docvendor.bootstrap import OriginResult, StatusOptions, StatusReport, run_status
 from docvendor.cli import app
 from docvendor.domain.errors import ConfigurationError
-from docvendor.domain.models import OriginStatus
+from docvendor.domain.models import OriginStatus, SourceKind, SyncState
+from tests.fakes import DEFAULT_MODIFIED, make_record, make_remote
 
 BASE = "https://company.atlassian.net"
 PAGE_API = f"{BASE}/wiki/api/v2/pages"
 WIKI = "https://wiki.example.com"
 ORG = "https://dev.azure.com/myorg"
-WHEN = "2026-12-10T14:22:11Z"
-FAKE_CME = Path(__file__).parent / "adapters" / "confluence" / "fake_cme.py"
+WHEN = DEFAULT_MODIFIED.isoformat()
 
 runner = CliRunner()
 
 
 @pytest.fixture(autouse=True)
-def _settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CONFLUENCE_BASE_URL", BASE)
-    monkeypatch.setenv("CONFLUENCE_AUTH_TYPE", "cloud")
-    monkeypatch.setenv("CONFLUENCE_USERNAME", "bot@example.com")
-    monkeypatch.setenv("CONFLUENCE_API_TOKEN", "token-value")
+def _settings(confluence_cloud: None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AZURE_DEVOPS_ORG_URL", ORG)
     monkeypatch.setenv("AZURE_DEVOPS_PAT", "pat")
-    monkeypatch.setattr(
-        "docvendor.adapters.sources.confluence.source.resolve_cme_command",
-        lambda: [sys.executable, str(FAKE_CME)],
-    )
+
+
+def _use_data_center(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CONFLUENCE_BASE_URL", WIKI)
+    monkeypatch.setenv("CONFLUENCE_AUTH_TYPE", "datacenter")
+    monkeypatch.setenv("CONFLUENCE_PAT", "pat")
 
 
 def _page_url(page_id: str) -> str:
@@ -45,23 +43,9 @@ def _page_url(page_id: str) -> str:
 
 def _save(file: Path, url: str, *, source: str = "confluence") -> Path:
     """Write a record of revision 7, as `docvendor fetch` does."""
-    record = {
-        "version": 1,
-        "url": url,
-        "source": source,
-        "document_id": "123",
-        "title": "Release steps",
-        "revision": "7",
-        "last_modified": WHEN,
-        "fetched_at": WHEN,
-        "file": "source.md",
-        "sha256": None,
-        "size_bytes": None,
-        "input_file": "guide.docx" if source == "local" else None,
-        "tools": {},
-    }
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(json.dumps(record), encoding="utf-8")
+    record = make_record(make_remote("123", "7", title="Release steps"), "source.md")
+    record = replace(record, source=SourceKind(source))
+    ProvenanceRepository(file).save(SyncState({url: record}))
     return file
 
 
@@ -97,9 +81,7 @@ def test_status_of_a_confluence_page(
 ) -> None:
     page_url, api_url = _page_url("123"), f"{PAGE_API}/123"
     if auth_type == "datacenter":
-        monkeypatch.setenv("CONFLUENCE_BASE_URL", WIKI)
-        monkeypatch.setenv("CONFLUENCE_AUTH_TYPE", auth_type)
-        monkeypatch.setenv("CONFLUENCE_PAT", "pat")
+        _use_data_center(monkeypatch)
         page_url = f"{WIKI}/pages/viewpage.action?pageId=123"
         api_url = f"{WIKI}/rest/api/content/123"
     file = _save(Path("provenance.json"), page_url)
@@ -111,9 +93,7 @@ def test_status_of_a_confluence_page(
 
 
 def test_a_renamed_page_is_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("CONFLUENCE_BASE_URL", WIKI)
-    monkeypatch.setenv("CONFLUENCE_AUTH_TYPE", "datacenter")
-    monkeypatch.setenv("CONFLUENCE_PAT", "pat")
+    _use_data_center(monkeypatch)
     file = _save(Path("provenance.json"), f"{WIKI}/display/ENG/Old+name")
     with respx.mock as router:
         router.get(f"{WIKI}/rest/api/content").mock(

@@ -86,11 +86,12 @@ key. A URL that fails a check gives `FAILED`, and no request is sent.
 ## How it fits the code
 
 - `bootstrap.py`: `run_status`, with the results in a `StatusReport`. It uses the existing `SOURCE_FACTORIES`,
-  `ProvenanceRepository` and `decide()`. It shares the comparison with `_check_again`, and the URL checks with
-  `_url_entry`.
+  `ProvenanceRepository` and `_url_entry`.
+- `domain/change_detection.py`: `source_change()`, the part of `decide()` that compares a record with its source.
+  `status` and a second `fetch` use it alone.
 - `domain/errors.py`: `DocumentNotFoundError`, a kind of `RemoteDocumentError`. The sync handles it as before.
-- `domain/models.py`: `RemoteDocument` gains the page state, `current` by default. Confluence fills it from the field
-  `status`. An answer without the field counts as current.
+- `domain/models.py`: `RemoteDocument` gains `inactive_state`, empty for a normal page. Confluence fills it from the field
+  `status`. An answer without the field counts as a normal page.
 - `cli.py`: the subcommand, its output and its exit codes.
 - No new package, and no change to `sources.yaml`, `metadata.yaml` or `provenance.json`.
 

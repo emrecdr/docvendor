@@ -4,7 +4,7 @@ import logging
 import os
 import re
 import tempfile
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from importlib.metadata import version
@@ -45,7 +45,7 @@ from docvendor.application.manifest_ops import (
 )
 from docvendor.application.ports import DocumentProcessor, DocumentSource
 from docvendor.application.sync_service import SyncService
-from docvendor.domain.change_detection import Action, Decision, decide
+from docvendor.domain.change_detection import source_change
 from docvendor.domain.errors import (
     ConfigurationError,
     DocumentNotFoundError,
@@ -53,7 +53,6 @@ from docvendor.domain.errors import (
     RemoteDocumentError,
 )
 from docvendor.domain.models import (
-    CURRENT_STATE,
     DoctorCheck,
     DoctorReport,
     DocumentEntry,
@@ -62,7 +61,6 @@ from docvendor.domain.models import (
     FindingKind,
     Manifest,
     OriginStatus,
-    RemoteDocument,
     SourceKind,
     SyncRecord,
     SyncReport,
@@ -548,17 +546,6 @@ def _is_same_document(
     return source.canonical_key(recorded) == source.canonical_key(entry)
 
 
-def _compare(remote: RemoteDocument, record: SyncRecord) -> Decision:
-    """Compare only the source with the record, not the files on disk."""
-    return decide(
-        remote=remote,
-        record=record,
-        destination=record.destination,
-        destination_exists=True,
-        force=False,
-    )
-
-
 def _check_again(
     source: DocumentSource, entry: DocumentEntry, record: SyncRecord, out: Path
 ) -> DocumentResult:
@@ -568,10 +555,9 @@ def _check_again(
     except RemoteDocumentError as exc:
         logger.error("Cannot check %s: %s", entry.url, exc)
         return DocumentResult(entry.url, entry.destination, SyncStatus.FAILED, str(exc))
-    decision = _compare(remote, record)
-    if decision.action is not Action.SKIP:
+    if change := source_change(remote, record):
         raise ConfigurationError(
-            f"{entry.url}: {decision.reason}; fetch it into a new folder to compare both "
+            f"{entry.url}: {change}; fetch it into a new folder to compare both "
             f"versions, or use --force to replace the result in {out}"
         )
     return DocumentResult(
@@ -689,39 +675,32 @@ class StatusReport:
         return any(result.status in changes for result in self.results)
 
 
-def _provenance_files(path: Path) -> Iterator[Path]:
-    """Yield `path` itself, or the records in that folder."""
+def _provenance_files(path: Path) -> list[Path]:
+    """Return `path` itself, or the records in that folder."""
     if is_file(path):
-        yield path
-        return
+        return [path]
 
     def _stop(error: OSError) -> None:
         raise ConfigurationError(f"Cannot search for {_PROVENANCE_FILE}: {error}") from error
 
+    files = []
     for folder, folders, names in path.walk(on_error=_stop):
         # `fetch` keeps the old files in such a folder after an error.
         folders[:] = sorted(name for name in folders if not name.startswith(_TEMP_PREFIX))
         if _PROVENANCE_FILE in names:
-            yield folder / _PROVENANCE_FILE
+            files.append(folder / _PROVENANCE_FILE)
+    if not files:
+        raise ConfigurationError(f"No {_PROVENANCE_FILE} found: {path}")
+    return files
 
 
-def _load_record(file: Path) -> tuple[str, SyncRecord] | ConfigurationError:
+def _load_record(file: Path) -> tuple[str, SyncRecord] | str:
+    """Return the recorded URL and record, or what is wrong with the file."""
     try:
         records = ProvenanceRepository(file).load().records
     except ConfigurationError as exc:
-        return exc
-    return next(iter(records.items()), ConfigurationError(f"{file} does not exist any more"))
-
-
-def _origin_sources(
-    kinds: Iterable[SourceKind], stack: ExitStack, *, use_system_ca: bool
-) -> dict[SourceKind, DocumentSource]:
-    if SourceKind.AZURE_DEVOPS in kinds:
-        _require_own_organization()
-    manifest = Manifest(entries=(), attachments_dir=_FETCHED_ATTACHMENTS)
-    return {
-        kind: SOURCE_FACTORIES[kind](stack, manifest, use_system_ca=use_system_ca) for kind in kinds
-    }
+        return str(exc)
+    return next(iter(records.items()), f"{file} does not exist any more")
 
 
 def _check_origin(
@@ -740,12 +719,11 @@ def _check_origin(
         return OriginStatus.NOT_FOUND, str(exc)
     except (ConfigurationError, RemoteDocumentError) as exc:
         return OriginStatus.FAILED, str(exc)
-    if remote.state != CURRENT_STATE:
-        return OriginStatus.INACTIVE, f"the page is {remote.state}"
-    decision = _compare(remote, record)
-    if decision.action is Action.SKIP:
-        return OriginStatus.UNCHANGED, ""
-    return OriginStatus.CHANGED, decision.reason
+    if remote.inactive_state:
+        return OriginStatus.INACTIVE, f"the page is {remote.inactive_state}"
+    if change := source_change(remote, record):
+        return OriginStatus.CHANGED, change
+    return OriginStatus.UNCHANGED, ""
 
 
 def run_status(options: StatusOptions) -> StatusReport:
@@ -753,21 +731,22 @@ def run_status(options: StatusOptions) -> StatusReport:
 
     Raises ConfigurationError for user errors. A problem with one document is in its result.
     """
-    loaded: dict[Path, tuple[str, SyncRecord] | ConfigurationError] = {}
-    for path in options.paths:
-        files = list(_provenance_files(path))
-        if not files:
-            raise ConfigurationError(f"No {_PROVENANCE_FILE} found: {path}")
-        loaded |= {file: _load_record(file) for file in files if file not in loaded}
-    kinds = {found[1].source for found in loaded.values() if isinstance(found, tuple)}
+    files = dict.fromkeys(file for path in options.paths for file in _provenance_files(path))
+    loaded = {file: _load_record(file) for file in files}
+    kinds = {found[1].source for found in loaded.values() if not isinstance(found, str)}
+    kinds.discard(SourceKind.LOCAL)
+    if SourceKind.AZURE_DEVOPS in kinds:
+        _require_own_organization()
+    manifest = Manifest(entries=(), attachments_dir=_FETCHED_ATTACHMENTS)
     results = []
     with ExitStack() as stack:
-        sources = _origin_sources(
-            kinds - {SourceKind.LOCAL}, stack, use_system_ca=options.use_system_ca
-        )
+        sources = {
+            kind: SOURCE_FACTORIES[kind](stack, manifest, use_system_ca=options.use_system_ca)
+            for kind in sorted(kinds)
+        }
         for file, found in loaded.items():
-            if isinstance(found, ConfigurationError):
-                results.append(OriginResult(file, OriginStatus.FAILED, message=str(found)))
+            if isinstance(found, str):
+                results.append(OriginResult(file, OriginStatus.FAILED, message=found))
                 continue
             url, record = found
             status, message = _check_origin(url, record, sources)

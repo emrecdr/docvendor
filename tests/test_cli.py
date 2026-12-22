@@ -28,26 +28,11 @@ from docvendor.domain.models import (
 )
 
 BASE = "https://company.atlassian.net"
-FAKE_CME = Path(__file__).parent / "adapters" / "confluence" / "fake_cme.py"
 URL_123 = f"{BASE}/wiki/spaces/ENG/pages/123/Hello"
 URL_404 = f"{BASE}/wiki/spaces/ENG/pages/999/Missing"
 
+pytestmark = pytest.mark.usefixtures("confluence_cloud")
 runner = CliRunner()
-
-
-@pytest.fixture(autouse=True)
-def _cli_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CONFLUENCE_BASE_URL", BASE)
-    monkeypatch.setenv("CONFLUENCE_AUTH_TYPE", "cloud")
-    monkeypatch.setenv("CONFLUENCE_USERNAME", "bot@example.com")
-    monkeypatch.setenv("CONFLUENCE_API_TOKEN", "token-value")
-    monkeypatch.delenv("CONFLUENCE_PAT", raising=False)
-    monkeypatch.delenv("CME_CONFIG_PATH", raising=False)
-    monkeypatch.setattr(
-        "docvendor.adapters.sources.confluence.source.resolve_cme_command",
-        lambda: [sys.executable, str(FAKE_CME)],
-    )
 
 
 def _write_manifest(tmp_path: Path, *urls: tuple[str, str]) -> None:
