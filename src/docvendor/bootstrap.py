@@ -477,7 +477,7 @@ def _require_own_organization() -> None:
 def _url_entry(url: str) -> DocumentEntry:
     """Choose the source of `url`. The URL can come from an AI agent or a pull request."""
     try:
-        parts = urlsplit(url)
+        parts = urlsplit(validate_http_url(url))
         host = parts.hostname or ""
     except ValueError:  # its text can repeat a password in the URL
         raise ConfigurationError("Invalid URL") from None
@@ -685,9 +685,13 @@ def _provenance_files(path: Path) -> list[Path]:
 
     files = []
     for folder, folders, names in path.walk(on_error=_stop):
-        # `fetch` keeps the old files in such a folder after an error.
-        folders[:] = sorted(name for name in folders if not name.startswith(_TEMP_PREFIX))
-        if _PROVENANCE_FILE in names:
+        unfinished = [name for name in folders if name.startswith(_TEMP_PREFIX)]
+        folders[:] = sorted(set(folders).difference(unfinished))
+        # A `fetch` that stopped half way has the record only in its own folder. Loading the
+        # missing file then gives an error, so that the document is not left out.
+        if _PROVENANCE_FILE in names or any(
+            is_file(folder / name / _PROVENANCE_FILE) for name in unfinished
+        ):
             files.append(folder / _PROVENANCE_FILE)
     if not files:
         raise ConfigurationError(f"No {_PROVENANCE_FILE} found: {path}")
@@ -700,7 +704,8 @@ def _load_record(file: Path) -> tuple[str, SyncRecord] | str:
         records = ProvenanceRepository(file).load().records
     except ConfigurationError as exc:
         return str(exc)
-    return next(iter(records.items()), f"{file} does not exist any more")
+    missing = "the file is missing, because a fetch did not finish; run it again with --force"
+    return next(iter(records.items()), missing)
 
 
 def _check_origin(

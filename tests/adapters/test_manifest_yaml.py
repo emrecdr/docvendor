@@ -455,12 +455,12 @@ def test_sources_example_yaml_is_valid() -> None:
     assert len(manifest.entries) >= 1
 
 
-def test_an_invalid_url_is_not_repeated_in_the_error(tmp_path: Path) -> None:
+@pytest.mark.parametrize("host", ["hunter2\uff20x@example.com", "hunter2@example.com:99999"])
+def test_an_invalid_url_is_not_repeated_in_the_error(tmp_path: Path, host: str) -> None:
     """The text of the Python error has the password."""
     manifest_file = tmp_path / "sources.yaml"
     manifest_file.write_text(
-        "version: 1\ndocuments:\n"
-        '  - url: "https://me:hunter2\uff20x@example.com/x"\n    destination: "docs/a.md"\n',
+        f'version: 1\ndocuments:\n  - url: "https://me:{host}/x"\n    destination: "docs/a.md"\n',
         encoding="utf-8",
     )
     with pytest.raises(ConfigurationError, match="absolute http") as error:

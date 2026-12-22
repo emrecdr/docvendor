@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 
 from docvendor.adapters.provenance_json import ProvenanceRepository
 from docvendor.bootstrap import OriginResult, StatusOptions, StatusReport, run_status
-from docvendor.cli import app
+from docvendor.cli import OutputFormat, app, format_status_report
 from docvendor.domain.errors import ConfigurationError
 from docvendor.domain.models import OriginStatus, SourceKind, SyncState
 from tests.fakes import DEFAULT_MODIFIED, make_record, make_remote
@@ -111,7 +111,8 @@ def test_one_problem_does_not_hide_the_other_documents() -> None:
     _save(home / "MIG-002/provenance.json", _page_url("404"))
     _save(home / "MIG-003/provenance.json", "https://x.sharepoint.com/a.docx", source="local")
     _save(home / "MIG-004/deeper/provenance.json", _page_url("123"))
-    _save(home / "MIG-004/.docvendor-abc-old/provenance.json", _page_url("5"))  # left by `fetch`
+    _save(home / "MIG-004/deeper/.docvendor-a-old/provenance.json", _page_url("5"))
+    _save(home / "MIG-006/.docvendor-b-old/provenance.json", _page_url("5"))  # a killed `fetch`
     named = _save(Path("records/MIG-005.json"), _page_url("123"))
     before = {path: path.read_bytes() for path in Path().rglob("*") if path.is_file()}
 
@@ -126,9 +127,11 @@ def test_one_problem_does_not_hide_the_other_documents() -> None:
         ("migration/MIG-002/provenance.json", "NOT_FOUND"),
         ("migration/MIG-003/provenance.json", "NOT_CHECKED"),
         ("migration/MIG-004/deeper/provenance.json", "UNCHANGED"),
+        ("migration/MIG-006/provenance.json", "FAILED"),
         ("records/MIG-005.json", "UNCHANGED"),
     ]
     assert "hunter2" not in results[0].message
+    assert "did not finish" in results[4].message
     assert before == {path: path.read_bytes() for path in Path().rglob("*") if path.is_file()}
 
     assert as_json.exit_code == 1
@@ -151,6 +154,9 @@ def test_one_problem_does_not_hide_the_other_documents() -> None:
         (_page_url("123").replace("//", "//me:hunter2@", 1), "confluence", "password"),
         (f"{_page_url('123')}?os_password=hunter2", "confluence", "os_password"),
         ("https://me:hunter2@[broken", "confluence", "Invalid URL"),
+        ("https://company.atlassian.net:99999/wiki/spaces/E/pages/1/P", "confluence", "Invalid"),
+        ("https://dev.azure.com:abc/myorg/p/_git/r?path=/a.md", "azure_devops", "Invalid URL"),
+        pytest.param(_page_url("1" * 70_000), "confluence", "URL too long", id="long"),
     ],
 )
 def test_an_untrusted_url_gets_no_request(url: str, source: str, message: str) -> None:
@@ -228,6 +234,28 @@ def test_status_command(
         StatusOptions((Path("a"), Path("b"))),
         StatusOptions((Path("a"),), use_system_ca=True),
     ]
+
+
+@pytest.mark.parametrize("output_format", [OutputFormat.TABLE, OutputFormat.MARKDOWN])
+def test_a_record_cannot_hide_or_fake_a_row(output_format: OutputFormat) -> None:
+    title = "x\x1b[1A\x1b[2K\u202eUNCHANGED\u2028b"
+    result = OriginResult(Path("a\nUNCHANGED  fake"), OriginStatus.CHANGED, title, "b\r\nc")
+    safe = format_status_report(StatusReport((result,)), output_format).splitlines()
+    plain = replace(result, file=Path("a"), title="x", message="")
+    assert len(safe) == len(format_status_report(StatusReport((plain,)), output_format).split("\n"))
+    assert all(character.isprintable() for line in safe for character in line)
+    assert "a UNCHANGED  fake" in safe[-1]
+    assert "b c" in safe[-1]
+
+
+def test_a_title_that_the_console_cannot_show_does_not_stop_the_command() -> None:
+    """Windows uses such an encoding when the output goes to a file."""
+    record = make_record(make_remote(title="Überblick → 概要"), "source.md")
+    record = replace(record, source=SourceKind.LOCAL)
+    ProvenanceRepository(Path("a.json")).save(SyncState({"https://example.com/a": record}))
+    result = CliRunner(charset="cp1252").invoke(app, ["status", "a.json"])
+    assert result.exit_code == 0, result.exception
+    assert "Überblick \\u2192 \\u6982\\u8981" in result.stdout
 
 
 def test_status_command_stops() -> None:

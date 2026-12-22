@@ -1,6 +1,7 @@
 """Unit tests for the provenance.json repository."""
 
 import json
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -56,8 +57,9 @@ def test_save_and_load_round_trip(tmp_path: Path) -> None:
         lambda data: data.replace(b'"version"', b'"unknown": 1, "version"'),
         lambda data: data.replace(b'"revision": "sha-1",', b""),
         lambda data: data.replace(b"sha-1", b"\xff\xfe"),
+        lambda data: re.sub(rb'(?<="fetched_at": ")[^"]*', b"0001-01-01T00:00:00+05:00", data),
     ],
-    ids=["broken", "unknown-key", "missing-key", "not-utf-8"],
+    ids=["broken", "unknown-key", "missing-key", "not-utf-8", "date-out-of-range"],
 )
 def test_invalid_provenance_is_a_configuration_error(
     tmp_path: Path, change: Callable[[bytes], bytes]

@@ -1,8 +1,10 @@
 """Command-line interface (presentation layer)."""
 
+import io
 import json
 import logging
 import os
+import re
 import signal
 import sys
 import threading
@@ -44,6 +46,8 @@ EXIT_DRIFT_OR_CHANGES = 3
 EXIT_INTERRUPTED = 130
 DEFAULT_SOURCES = Path("sources.yaml")
 _MIN_STATUS_WIDTH = 8
+# Line breaks, terminal escape codes, and characters that change the direction of the text.
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]+")
 
 _STATUS_COLORS: dict[str, str] = {
     SyncStatus.CREATED.value: typer.colors.GREEN,
@@ -120,6 +124,11 @@ def _format_json(report: SyncReport) -> str:
     return json.dumps(payload, indent=2)
 
 
+def _one_line(text: str) -> str:
+    """Remove what could hide or fake a row in a terminal. Titles come from outside."""
+    return _CONTROL_RE.sub(" ", text)
+
+
 def _format_grid(
     title: str,
     column_header: str,
@@ -128,11 +137,12 @@ def _format_grid(
     *,
     color: bool = False,
 ) -> list[str]:
+    rows = [(status, _one_line(col), _one_line(details)) for status, col, details in rows]
     if output_format is OutputFormat.MARKDOWN:
         lines = [f"### {title}", "", f"| Status | {column_header} | Details |", "|---|---|---|"]
         for status, col, details in rows:
             col_safe = col.replace("|", "\\|")
-            det_safe = " ".join(details.splitlines()).replace("|", "\\|")
+            det_safe = details.replace("|", "\\|")
             lines.append(f"| {status} | `{col_safe}` | {det_safe} |")
         return lines
 
@@ -140,11 +150,10 @@ def _format_grid(
     status_width = max([_MIN_STATUS_WIDTH, *(len(status) for status, _, _ in rows)])
     lines = [title, f"{'STATUS':<{status_width}}  {column_header.upper():<{width}}  DETAILS"]
     for status, col, details in rows:
-        det = " ".join(details.splitlines())
         padded = f"{status:<{status_width}}"
         if color and (fg := _STATUS_COLORS.get(status)) is not None:
             padded = typer.style(padded, fg=fg)
-        lines.append(f"{padded}  {col:<{width}}  {det}")
+        lines.append(f"{padded}  {col:<{width}}  {details}")
     return lines
 
 
@@ -383,6 +392,9 @@ def main(
     ] = False,
 ) -> None:
     """Sync documentation sources listed in the manifest into local Markdown files."""
+    # A title can have characters that the encoding of a Windows console or file does not have.
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="backslashreplace")
     if ctx.invoked_subcommand is not None:
         _refuse_options_before(ctx, ctx.invoked_subcommand)
         return

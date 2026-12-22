@@ -164,3 +164,17 @@ def test_only_a_missing_document_is_not_found() -> None:
     assert _error(404, RemoteDocumentError) is DocumentNotFoundError
     assert _error(403, RemoteDocumentError) is RemoteDocumentError
     assert _error(404, ExportError) is ExportError
+
+
+@pytest.mark.parametrize("error", [httpx.InvalidURL("URL too long"), httpx.DecodingError("gzip")])
+def test_a_request_that_cannot_work_is_not_repeated(error: Exception) -> None:
+    calls = []
+
+    def _fail(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        raise error
+
+    client = httpx.Client(transport=httpx.MockTransport(_fail))
+    with pytest.raises(RemoteDocumentError, match=str(error)):
+        get_with_retries(client, "https://example.com/", error_cls=RemoteDocumentError)
+    assert len(calls) == 1

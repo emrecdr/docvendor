@@ -56,15 +56,19 @@ class ProvenanceRepository:
             raise ConfigurationError(
                 f"Invalid file {self._path}:\n{format_validation_error(exc)}"
             ) from exc
-        modified = saved.last_modified
+        try:
+            fetched_at = saved.fetched_at.astimezone(UTC)
+            modified = saved.last_modified and saved.last_modified.astimezone(UTC)
+        except OverflowError as exc:
+            raise ConfigurationError(f"Invalid file {self._path}: a date is out of range") from exc
         record = SyncRecord(
             source=saved.source,
             document_id=saved.document_id,
             title=saved.title,
             destination=PurePosixPath(saved.file),
             revision=saved.revision,
-            last_modified=modified.astimezone(UTC) if modified is not None else None,
-            last_synced_at=saved.fetched_at.astimezone(UTC),
+            last_modified=modified,
+            last_synced_at=fetched_at,
             content_sha256=saved.sha256,
             size_bytes=saved.size_bytes,
         )

@@ -120,6 +120,8 @@ def get_with_retries(
                 if timeout is not None
                 else client.get(url, params=params, headers=headers)
             )
+        except (httpx.InvalidURL, httpx.DecodingError) as exc:
+            raise error_cls(f"request failed: {exc}") from exc
         except httpx.TransportError as exc:
             if attempt >= max_retries:
                 raise error_cls(f"network error: {exc}") from exc

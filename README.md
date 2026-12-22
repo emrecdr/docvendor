@@ -443,7 +443,7 @@ NOT_CHECKED  migration/MIG-003/provenance.json  Release guideline: a downloaded 
 | `CHANGED`     | The original has another revision; see [what changed](#see-what-changed-at-the-source)     | `3`     |
 | `INACTIVE`    | Confluence says that the page is not current, for example archived or in the trash       | `3`     |
 | `NOT_FOUND`   | The page or file was deleted or moved, or you have no access: the servers do not say which | `3`     |
-| `FAILED`      | The check did not work: network, login, a broken file, or a URL on another server        | `1`     |
+| `FAILED`      | The check did not work: network, login, a broken file, an unfinished `fetch`, or a URL on another server | `1`     |
 
 - A failed check (`1`) comes before a change (`3`). One problem does not hide the results of the other documents.
 - The command writes nothing. It accepts `--format`, `--use-system-ca` and `--verbose`, and needs the same settings as `fetch`.

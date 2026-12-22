@@ -69,8 +69,9 @@ NOT_CHECKED  migration/MIG-005/provenance.json    Release guideline: a downloade
 
 ## Behaviour
 
-- A folder is searched for files with the name `provenance.json`, also in its subfolders. Folders that start with
-  `.docvendor-` are skipped, because `fetch` keeps old files there after an error. A file can have any name.
+- A folder is searched for files with the name `provenance.json`, also in its subfolders. A file can have any name.
+- Folders that start with `.docvendor-` belong to a `fetch` that stopped half way. They are skipped. When only such a
+  folder has the record, the document is `FAILED`, so that it is not left out.
 - Each document needs one request. `status` reads no content.
 - `INACTIVE` comes before `CHANGED`, because it matters more.
 - When the settings of a needed source are missing, `status` stops with `2` before the first request. For Azure DevOps,
@@ -82,6 +83,9 @@ NOT_CHECKED  migration/MIG-005/provenance.json    Release guideline: a downloade
 A `provenance.json` file can come from a pull request, so its URL is not trusted. It passes the same checks as the URL
 of `fetch`: only the configured Confluence server or Azure DevOps organization, and no user name, password or access
 key. A URL that fails a check gives `FAILED`, and no request is sent.
+
+The title in the file is not trusted either. The output has no line breaks or terminal codes from it, so a record cannot
+hide or fake another row.
 
 ## How it fits the code
 

@@ -23,7 +23,8 @@ def validate_http_url(url: str) -> str:
     """Ensure `url` is an absolute http(s) URL with a non-empty host."""
     try:
         parts = urlsplit(url)
-        is_valid = parts.scheme in {"http", "https"} and bool(parts.netloc)
+        # Reading the port checks it too.
+        is_valid = parts.scheme in {"http", "https"} and bool(parts.netloc) and parts.port != 0
     except ValueError:  # its text can repeat a password in the URL
         is_valid = False
     if not is_valid:
