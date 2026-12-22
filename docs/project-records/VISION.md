@@ -6,11 +6,18 @@
 
 `docvendor` copies documents from Confluence, Azure DevOps and local folders into a repository as clean Markdown. AI coding agents are the main readers. It exports a document only when the source changed.
 
-Not recorded yet: the problem behind it, who has it, and what they did before.
+The problem: the documents of a team are spread over Confluence pages, Azure DevOps repositories and local folders. A copy in the repository goes out of date quickly.
+
+Who has it: teams whose engineers and coding assistants work in one repository.
+
+What they did before: they kept the copies up to date by hand, which causes errors.
+
+Sources: the original specification, section 1.1, and `README.md`, section "Why Use docvendor".
 
 ## What success looks like
 
-Not recorded yet.
+- Every copy in a repository equals its source. `docvendor --check` proves it in a pipeline.
+- No conversion loses content silently. It reports everything that it lost or changed.
 
 ## What we will not build
 
