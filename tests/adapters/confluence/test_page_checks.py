@@ -55,8 +55,12 @@ def test_words_of_the_page_that_are_lost_are_reported() -> None:
         "</ac:structured-macro><ac:task-list><ac:task><ac:task-id>77</ac:task-id>"
         "<ac:task-status>incomplete</ac:task-status><ac:task-body>do it</ac:task-body></ac:task>"
         "</ac:task-list><p><ac:placeholder>type here</ac:placeholder></p>"
+        '<p><code>Widget</code>s <a href="https://example.com">ticket</a>s</p><ac:adf-extension>'
+        "<ac:adf-content>careful</ac:adf-content><ac:adf-fallback>careful</ac:adf-fallback>"
+        "</ac:adf-extension>"
     )
     kept = "# First title\n\na **bo**ld word \\<tool\\> snake\\_case\nx1\n- [ ] do it\n"
+    kept += "`Widget`s [ticket](https://example.com)s\ncareful\n"
     assert lost_text_findings(storage, f"{kept}[the > link](https://example.com)\n") == ()
     assert _texts(lost_text_findings(storage, f"{kept}[Page not accessible (ID: 4)]\n")) == [
         "Words that are not in source.md: 2, for example `link`, `the`"

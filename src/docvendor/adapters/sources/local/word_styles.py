@@ -9,15 +9,16 @@ from lxml import etree
 _OFF = frozenset({"0", "false", "off"})
 _HEADING_NAME_RE = re.compile(r"heading (\d)")
 _OUTLINE_LEVEL_RE = re.compile(r"[0-8]")  # the next level means normal text
-_NO_NUMBER = frozenset({"bullet", "none"})
 
 
 @dataclass(frozen=True, slots=True)
 class ListItem:
     source: etree._Element  # items with the same source count on
     level: int
-    is_number: bool
-    has_parts: bool  # a number such as 1.2
+    start: int
+    is_ordered: bool  # the converter gives it a number, also when Word shows none
+    has_label: bool  # Word shows a number or a letter
+    is_plain: bool  # such as `3.`, not `1.2` or `c)`
 
 
 def property_value(element: etree._Element, path: str) -> str | None:
@@ -28,6 +29,10 @@ def property_value(element: etree._Element, path: str) -> str | None:
 
 def _attribute(element: etree._Element, name: str) -> str:
     return str(element.get(f"{{{etree.QName(element).namespace}}}{name}", ""))
+
+
+def _number(value: str | None, default: int) -> int:
+    return int(value) if value is not None and value.isdecimal() else default
 
 
 def _by_id(root: etree._Element | None, name: str, key: str) -> dict[str | None, etree._Element]:
@@ -78,24 +83,43 @@ class WordStyles:
     def list_item(self, paragraph: etree._Element) -> ListItem | None:
         """None when the paragraph has no automatic number and no bullet."""
         style = property_value(paragraph, "pPr/pStyle")
-        number, level = (
-            property_value(paragraph, path) or self._find(style, path)
-            for path in ("pPr/numPr/numId", "pPr/numPr/ilvl")
-        )
-        found = self._lists.get(number)
+        own = property_value(paragraph, "pPr/numPr/numId")
+        found = self._lists.get(own or self._find(style, "pPr/numPr/numId"))
+        list_format = self._list_format(found)
+        if found is None or list_format is None:
+            return None
+        path = "pPr/numPr/ilvl"
+        level = property_value(paragraph, path) or self._find(style, path) or "0"
+        for item in list_format.iter("{*}lvl"):
+            if _attribute(item, "ilvl") != level:
+                continue
+            kind = property_value(item, "numFmt") or "decimal"
+            label = property_value(item, "lvlText") or ""
+            restarts = {
+                _attribute(override, "ilvl"): property_value(override, "startOverride")
+                for override in found.iter("{*}lvlOverride")
+                if override.find("{*}startOverride") is not None
+            }
+            # The converter needs a number of the paragraph itself, or a link from the list.
+            is_converted = own is not None or property_value(item, "pStyle") == style
+            return ListItem(
+                source=found if restarts else list_format,
+                level=_number(level, 0),
+                start=_number(restarts.get(level) or property_value(item, "start"), 1),
+                is_ordered=kind != "bullet",
+                has_label=kind not in {"bullet", "none"} and bool(label),
+                is_plain=kind == "decimal" and label.count("%") == 1 and is_converted,
+            )
+        return None
+
+    def _list_format(self, found: etree._Element | None) -> etree._Element | None:
+        """The levels of a list. A list style has them in another list."""
         if found is None:
             return None
         list_format = self._list_formats.get(property_value(found, "abstractNumId"))
-        if list_format is None:
+        if list_format is None or (style := property_value(list_format, "numStyleLink")) is None:
+            return list_format
+        linked = self._lists.get(self._find(style, "pPr/numPr/numId"))
+        if linked is None:
             return None
-        level = level or "0"
-        for item in list_format.iter("{*}lvl"):
-            if _attribute(item, "ilvl") == level:
-                restarts = found.find("{*}lvlOverride/{*}startOverride") is not None
-                return ListItem(
-                    source=found if restarts else list_format,
-                    level=int(level),
-                    is_number=property_value(item, "numFmt") not in _NO_NUMBER,
-                    has_parts=(property_value(item, "lvlText") or "").count("%") > 1,
-                )
-        return None
+        return self._list_formats.get(property_value(linked, "abstractNumId"))

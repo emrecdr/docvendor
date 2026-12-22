@@ -34,7 +34,9 @@ def powerpoint_findings(data: bytes) -> tuple[list[Finding], str]:
     if objects:
         checks.append(f"Not converted: {objects_text(objects)}")
     checks += _table_checks(slides)
-    if raised := sum(_is_raised(run) for slide in slides for run in slide._element.iter("{*}r")):
+    texts = [slide._element for slide in slides]
+    texts += [slide.notes_slide._element for slide in slides if slide.has_notes_slide]
+    if raised := sum(_is_raised(run) for text in texts for run in text.iter("{*}r")):
         checks.append(
             f"Superscript or subscript: {raised}. It is normal text in source.md, so a power looks "
             "like another number."

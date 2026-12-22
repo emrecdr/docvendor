@@ -254,7 +254,12 @@ def test_footnotes_are_repaired_too(tmp_path: Path) -> None:
     note = paragraph("draft", HIDDEN) + paragraph("Run &lt;tool&gt;")
     note += "<w:p><w:del><w:r><w:t>old</w:t></w:r></w:del></w:p>"
     ruby = "<w:p><w:ruby><w:rubyBase><w:r><w:t>Tokyo</w:t></w:r></w:rubyBase></w:ruby></w:p>"
-    body = paragraph("Text").replace("</w:p>", '<w:r><w:footnoteReference w:id="2"/></w:r></w:p>')
+    raised = '<w:rPr><w:vertAlign w:val="superscript"/></w:rPr>'
+    body = paragraph("Text 10 m").replace(
+        "</w:p>",
+        f'<w:r>{raised}<w:t>2</w:t></w:r><w:r>{raised}<w:footnoteReference w:id="2"/></w:r></w:p>',
+    )
+    body += paragraph("gone", HIDDEN).replace("</w:t>", '</w:t><w:footnoteReference w:id="3"/>')
     result = _convert(
         tmp_path,
         body,
@@ -263,18 +268,19 @@ def test_footnotes_are_repaired_too(tmp_path: Path) -> None:
             "word/footnotes.xml": word_xml(
                 "footnotes",
                 f'<w:footnote w:id="1" w:type="separator">{paragraph("Notes")}</w:footnote>'
-                f'<w:footnote w:id="2">{note}{ruby}</w:footnote>',
+                f'<w:footnote w:id="2">{note}{ruby}</w:footnote>'
+                f'<w:footnote w:id="3">{paragraph("internal")}</w:footnote>',
             ),
         },
     )
     markdown, report = result.split("== report ==\n")
-    assert "Text[[1]](#footnote-2)" in markdown
+    assert "Text 10 m<sup>2</sup>[[1]](#footnote-2)" in markdown
     assert "Run \\<tool>" in markdown
     assert "draft" not in markdown
     assert "old" not in markdown
     assert report.split("\n") == [
         CHANGES.format(0, 1),
-        "Hidden text is removed, passages: 1",
+        "Hidden text is removed, passages: 2",
         "Words that are not in source.md: 1, for example `tokyo`",
     ]
 
@@ -283,6 +289,7 @@ def test_footnotes_are_repaired_too(tmp_path: Path) -> None:
     ("text", "properties", "expected"),
     [
         ("Run &lt;tool&gt; if a &lt; b", "", "Run \\<tool> if a < b"),
+        ("C:\\&lt;name&gt; and `run &lt;tool&gt;`", "", "C:\\\\\\<name> and `run <tool>`"),
         ("# Install", "", "\\# Install"),
         ("6", '<w:vertAlign w:val="superscript"/>', "<sup>6</sup>"),
         ("2", '<w:vertAlign w:val="subscript"/>', "<sub>2</sub>"),
@@ -337,19 +344,27 @@ def test_imported_documents_and_all_media_are_reported(tmp_path: Path) -> None:
 
 
 NUMBERING = "".join(
-    f'<w:abstractNum w:abstractNumId="{key}"><w:lvl w:ilvl="0"><w:numFmt w:val="{kind}"/>'
-    f'<w:lvlText w:val="{text}"/></w:lvl></w:abstractNum>'
-    f'<w:num w:numId="{key}"><w:abstractNumId w:val="{key}"/></w:num>'
-    for key, kind, text in (
-        (1, "decimal", "%1."),
-        (2, "bullet", "-"),
-        (3, "decimal", "%1.%2"),
+    f'<w:abstractNum w:abstractNumId="{key}"><w:lvl w:ilvl="0"><w:start w:val="{start}"/>'
+    f'<w:numFmt w:val="{kind}"/><w:lvlText w:val="{text}"/><w:pStyle w:val="{style}"/></w:lvl>'
+    f'</w:abstractNum><w:num w:numId="{key}"><w:abstractNumId w:val="{key}"/></w:num>'
+    for key, start, kind, text, style in (
+        (1, 1, "decimal", "%1.", "Numbered"),
+        (2, 1, "bullet", "-", ""),
+        (3, 1, "decimal", "%1.%2", ""),
+        (5, 1, "lowerLetter", "%1)", ""),
+        (6, 5, "decimal", "%1.", ""),
+        (8, 1, "decimal", "", ""),
     )
 )
 NUMBERING += (
+    '<w:abstractNum w:abstractNumId="7"><w:numStyleLink w:val="Steps"/></w:abstractNum>'
+    '<w:num w:numId="7"><w:abstractNumId w:val="7"/></w:num>'
+    '<w:num w:numId="9"><w:abstractNumId w:val="1"/>'
+    '<w:lvlOverride w:ilvl="1"><w:startOverride w:val="3"/></w:lvlOverride></w:num>'
     '<w:num w:numId="4"><w:abstractNumId w:val="1"/>'
     '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>'
 )
+IMAGE = "<w:p><w:r><w:drawing/></w:r></w:p>"
 
 
 def _item(text: str, number: int, style: str = "Normal") -> str:
@@ -367,6 +382,17 @@ def _item(text: str, number: int, style: str = "Normal") -> str:
         (_item("one", 2) + paragraph("between") + _item("two", 2), 0, ""),
         (_item("one", 0) + _item("Scope", 0, "heading1"), 0, ""),
         (_item("The clause", 3), 1, "The clause"),
+        (_item("one", 1) + IMAGE + _item("two", 1) + _item("three", 1), 2, "two"),
+        (_item("one", 1) + _item("next list", 4), 1, "next list"),
+        (_item("one", 1) + "<w:p><w:r><w:tab/></w:r></w:p>" + _item("two", 1), 1, "two"),
+        (_item("one", 1) + "<w:p/>" + _item("two", 1), 0, ""),
+        (_item("restarts below", 9), 0, ""),
+        (_item("Word shows no number", 8), 1, "Word shows no number"),
+        (_item("letter", 5), 1, "letter"),
+        (_item("five", 6), 1, "five"),
+        (_item("one", 7) + paragraph("between") + _item("two", 7), 1, "two"),
+        (_styled("Unlinked", "no number"), 1, "no number"),
+        (_table(_row("No", "Name"), _row(_cell(_item("", 1)), "Ann")), 1, "Ann"),
     ],
 )
 def test_numbers_that_change_are_reported(
@@ -376,6 +402,7 @@ def test_numbers_that_change_are_reported(
     styles = (
         _style("Normal") + _style("heading 1") + _style("Numbered", number, based_on="heading1")
     )
+    styles += _style("Unlinked", number) + _style("Steps", number, kind="numbering")
     parts: dict[str, str | bytes] = {
         "word/styles.xml": word_xml("styles", styles),
         "word/numbering.xml": word_xml("numbering", NUMBERING),

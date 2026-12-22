@@ -28,6 +28,7 @@ _MAX_HEADING_LEVEL = 6  # the limit of Markdown
 _CELL_SEPARATOR = " / "
 _EXAMPLE_LENGTH = 40
 _HEADING_MARK_RE = re.compile(r"\A(\s*)(?=#{1,6}(?:\s|\Z))")
+_OBJECTS = ("{*}drawing", "{*}oMath", "{*}object", "{*}pict")
 # A merged cell repeats its text only. Copies of these would repeat pictures and notes.
 _NOT_REPEATED = (
     "{*}AlternateContent",
@@ -124,32 +125,74 @@ class _Part:
             _replace(run, [])
         return len(paragraphs)
 
-    def remove_note_separators(self) -> None:
-        """Word keeps the line above the footnotes as a footnote with a type."""
+    def remove_unused_notes(self, document: "_Part") -> None:
+        """The converter writes only notes with a reference. Hidden text can take it away."""
+        key = f"{self._w}id"
+        used = {
+            (link.tag.removesuffix("Reference"), link.get(key))
+            for link in document._all("footnoteReference", "endnoteReference")
+        }
         for note in self._all("footnote", "endnote"):
-            if note.get(f"{self._w}type", "normal") != "normal":
+            if (note.tag, note.get(key)) not in used:
                 _replace(note, [])
 
+    def unify_note_marks(self) -> None:
+        """The converter raises the mark of a note itself, also when the run is raised already."""
+        for mark in self._all("footnoteReference", "endnoteReference"):
+            run = mark.getparent()
+            raised = None if run is None else run.find(f"{self._w}rPr/{self._w}vertAlign")
+            if run is not None and raised is not None and not _has_text(run):
+                _replace(raised, [])
+
     def changed_numbers(self) -> list[str]:
-        """The start of each paragraph whose automatic number is not the same in Markdown."""
+        """The start of each paragraph whose automatic number is not the same in Markdown.
+
+        Word counts on after other text, and Markdown starts again. So this counts in both ways.
+        """
         changed = []
-        started: set[etree._Element] = set()
-        interrupted: set[etree._Element] = set()
+        in_word: dict[etree._Element, dict[int, int]] = {}
+        in_markdown: dict[int, int] = {}
+        last_cell = None
         for paragraph in self._all("p"):
-            text = "".join(part.text or "" for part in paragraph.iter(f"{self._w}t")).strip()
-            if not text:
-                continue
+            text = self._text_in(paragraph)
+            is_heading = bool(text) and self._styles.heading_level(paragraph) is not None
+            is_empty = self._is_dropped(paragraph)
             item = self._styles.list_item(paragraph)
-            is_heading = self._styles.heading_level(paragraph) is not None
-            if item is None or is_heading or item.level == 0:
-                interrupted |= started - {item.source if item else None}
-            if item is None or not item.is_number:
+            cell = next(paragraph.iterancestors(f"{self._w}tc"), None)
+            if cell is not last_cell or is_heading or (item is None and not is_empty):
+                in_markdown.clear()
+            last_cell = cell
+            if item is None:
                 continue
-            if is_heading or item.has_parts or item.source in interrupted:
-                changed.append(text[:_EXAMPLE_LENGTH])
-            started.add(item.source)
-            interrupted.discard(item.source)
+            number = _count_on(in_word.setdefault(item.source, {}), item.level, item.start)
+            if is_heading or is_empty:  # Markdown has no number here
+                is_changed = item.has_label and (is_heading or cell is not None)
+            elif item.is_ordered:
+                shown = _count_on(in_markdown, item.level, 1)
+                is_changed = not item.is_plain or shown != number
+            else:
+                _count_on(in_markdown, item.level, 1)
+                del in_markdown[item.level]
+                is_changed = False
+            row = next(paragraph.iterancestors(f"{self._w}tr"), None)
+            example = text or ("" if row is None else self._text_in(row))
+            if is_changed and example:
+                changed.append(example[:_EXAMPLE_LENGTH])
         return changed
+
+    def _is_dropped(self, paragraph: etree._Element) -> bool:
+        """The converter drops an empty paragraph, but it keeps one with a tab or a space."""
+        if next(paragraph.iter(*_OBJECTS), None) is not None:
+            return False
+        kept = {f"{self._w}tab", f"{self._w}br"}
+        return not any(
+            part.tag in kept or (part.tag == f"{self._w}t" and part.text)
+            for run in paragraph.iter(f"{self._w}r")
+            for part in run
+        )
+
+    def _text_in(self, element: etree._Element) -> str:
+        return "".join(part.text or "" for part in element.iter(f"{self._w}t")).strip()
 
     def name_headings(self) -> None:
         """The converter knows only the built-in headings, not `Title` or a company style."""
@@ -275,6 +318,14 @@ def _replace(element: etree._Element, replacement: list[etree._Element]) -> None
         parent[index : index + 1] = replacement
 
 
+def _count_on(numbers: dict[int, int], level: int, start: int) -> int:
+    """Count one list item. The levels below it start again."""
+    for deeper in [key for key in numbers if key > level]:
+        del numbers[deeper]
+    numbers[level] = numbers.get(level, start - 1) + 1
+    return numbers[level]
+
+
 def _has_text(element: etree._Element) -> bool:
     return any((text.text or "").strip() for text in element.iter("{*}t"))
 
@@ -340,6 +391,7 @@ def _repair_parts(parts: Iterable[_Part]) -> list[Finding]:
         part.name_headings()
         part.keep_all_text()
         part.escape_markup()
+        part.unify_note_marks()
         part.clean_alternative_texts()
         nested += part.flatten_nested_tables()
         merged += part.repair_tables()
@@ -418,8 +470,9 @@ def repair_word(data: bytes) -> RepairedWord:
         for notes in (names["footnotes"], names["endnotes"]):
             if (notes_root := _read_part(archive, notes)) is not None:
                 parts[notes] = _Part(notes_root, styles)
-                parts[notes].remove_note_separators()
         findings = _repair_parts(parts.values())
+        for part in parts.values():
+            part.remove_unused_notes(document)
         findings += _findings_beside_the_document(
             archive, str(PurePosixPath(name).parent), document, styles
         )

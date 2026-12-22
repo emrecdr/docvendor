@@ -28,15 +28,15 @@ _MERGED_RE = re.compile(r"""\s(?:col|row)span\s*=\s*["']0*(?:[2-9]|1\d)""")
 _LINK_TEXT_RE = re.compile(
     r"<ac:plain-text-link-body>\s*<!\[CDATA\[(.*?)\]\]>\s*</ac:plain-text-link-body>", re.DOTALL
 )
-# Settings, not text of the page.
+# Settings and copies, not text of the page.
 _NO_TEXT_RE = re.compile(
-    r"<ac:(parameter|placeholder|task-id|task-status|task-uuid|adf-attribute)\b"
+    r"<ac:(adf-attribute|adf-fallback|parameter|placeholder|task-id|task-status|task-uuid)\b"
     rf"{_ATTRIBUTES}(?<!/)>.*?</ac:\1>",
     re.DOTALL,
 )
-# These can be inside a word. Every other tag ends a word.
+# These can be inside a word. Every other tag ends a word, as code and links do in Markdown.
 _INLINE_TAG_RE = re.compile(
-    r"</?(?:a|b|code|del|em|i|ins|s|small|span|strong|sub|sup|u|ac:inline-comment-marker)\b"
+    r"</?(?:b|del|em|i|ins|s|small|span|strong|sub|sup|u|ac:inline-comment-marker)\b"
     rf"{_ATTRIBUTES}>"
 )
 _TAG_RE = re.compile(rf"</?[A-Za-z]{_ATTRIBUTES}>")

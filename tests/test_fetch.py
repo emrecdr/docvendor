@@ -215,6 +215,7 @@ def test_a_document_that_cannot_be_checked_fails(repo: FakeRepo, out: Path) -> N
         (URL.replace("https://", "https://me:hunter2@"), None, "user name or password"),
         ("https://me:hunter2@[broken", None, "Invalid URL"),
         ("https://me:hunter2\uff20x@example.com/x", None, "Invalid URL"),
+        ("https://example.com/pages/1?os_password=hunter2", None, "os_password"),
         ("missing.docx", SHAREPOINT_URL, "not found"),
         ("table.xlsx", SHAREPOINT_URL, r"\.xlsx"),
         ("guide.docx", None, "--source-url"),
@@ -225,6 +226,7 @@ def test_a_document_that_cannot_be_checked_fails(repo: FakeRepo, out: Path) -> N
         ("guide.docx", f"{SHAREPOINT_URL}?guestaccesstoken=hunter2", "guestaccesstoken"),
         ("guide.docx", f"{SHAREPOINT_URL}?X-Amz-Signature=hunter2", "x-amz-signature"),
         ("guide.docx", f"{SHAREPOINT_URL}#access_token=hunter2", "access_token"),
+        ("guide.docx", f"{SHAREPOINT_URL}?pwd=hunter2", "pwd"),
     ],
 )
 def test_fetch_refuses_bad_input(
@@ -266,14 +268,14 @@ def test_fetch_file(repo: FakeRepo, out: Path) -> None:
     links = relationships({"one-image": "file://server/flow.png"})
     body = paragraph("Hello") + picture('r:link="one-image"')
     file.write_bytes(make_docx(body, {"word/_rels/document.xml.rels": links}))
-    options = FetchOptions(str(file), out, source_url=SHAREPOINT_URL)
+    options = FetchOptions(str(file), out, source_url=f"{SHAREPOINT_URL}#token-refresh")
     report = run_fetch(options)
 
     assert report.result.status is SyncStatus.CREATED
     assert (out / "source.md").read_bytes() == b"Hello\n"
     assert "Images that are not saved" in (out / "conversion-report.md").read_text("utf-8")
     provenance = json.loads((out / "provenance.json").read_bytes())
-    assert provenance["url"] == SHAREPOINT_URL
+    assert provenance["url"] == options.source_url
     assert (provenance["source"], provenance["input_file"]) == ("local", file.name)
     assert provenance["document_id"] == "release-guideline-docx"
     assert sorted(provenance["tools"]) == ["docvendor", "markitdown"]

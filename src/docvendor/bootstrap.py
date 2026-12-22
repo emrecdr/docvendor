@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from importlib.metadata import version
 from pathlib import Path, PurePosixPath
 from typing import Protocol
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import SplitResult, parse_qsl, urlsplit
 
 from docvendor.adapters.conversion_report import ConversionReportProcessor
 from docvendor.adapters.filesystem import (
@@ -404,7 +404,7 @@ _CONVERTER_PACKAGES = {
     SourceKind.LOCAL: ("markitdown",),
 }
 _SECRET_KEY_RE = re.compile(
-    r"token|sig$|signature|auth$|authkey|api_?key|secret|passw|credential", re.IGNORECASE
+    r"token|sig$|signature|auth$|authkey|api_?key|secret|passw|pwd|jwt|credential", re.IGNORECASE
 )
 
 
@@ -424,6 +424,16 @@ class FetchReport:
     findings: tuple[Finding, ...] = ()
 
 
+def _refuse_access_keys(parts: SplitResult, name: str) -> None:
+    """Refuse a URL with a secret, without its value. An anchor such as `#token-refresh` is fine."""
+    values = parse_qsl(parts.query, keep_blank_values=True) + parse_qsl(parts.fragment)
+    if secrets := sorted({key.lower() for key, _ in values if _SECRET_KEY_RE.search(key)}):
+        raise ConfigurationError(
+            f"{name} contains an access key ({', '.join(secrets)}), and provenance.json "
+            "would record it; copy the address of the page from the browser instead"
+        )
+
+
 def _checked_source_url(source_url: str | None) -> str:
     """Refuse an address that is unusable as proof of origin, without repeating secrets in it."""
     if source_url is None:
@@ -434,12 +444,7 @@ def _checked_source_url(source_url: str | None) -> str:
         raise ConfigurationError("--source-url must be an absolute http(s) URL") from None
     if parts.username or parts.password:
         raise ConfigurationError("--source-url must not contain a user name or password")
-    values = parse_qsl(f"{parts.query}&{parts.fragment}", keep_blank_values=True)
-    if secrets := sorted({key.lower() for key, _ in values if _SECRET_KEY_RE.search(key)}):
-        raise ConfigurationError(
-            f"--source-url contains an access key ({', '.join(secrets)}), and provenance.json "
-            "would record it; copy the address of the page from the browser instead"
-        )
+    _refuse_access_keys(parts, "--source-url")
     return source_url
 
 
@@ -465,6 +470,7 @@ def _url_entry(options: FetchOptions) -> DocumentEntry:
         raise ConfigurationError("Invalid URL") from None
     if parts.username or parts.password:
         raise ConfigurationError("The URL must not contain a user name or password")
+    _refuse_access_keys(parts, "The URL")
     if host.endswith(".sharepoint.com"):
         raise ConfigurationError(
             "fetch cannot read SharePoint; download the file, then run: "

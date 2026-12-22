@@ -127,6 +127,10 @@ def test_powerpoint_content_that_is_lost_is_reported(tmp_path: Path) -> None:
     limit.add_run().text = "Run <tool> for 10"
     limit.add_run().text = "6"
     limit.runs[1].font._element.set("baseline", "30000")
+    notes = slide.notes_slide.notes_text_frame
+    assert notes is not None
+    notes.text = "10"
+    notes.paragraphs[0].runs[0].font._element.set("baseline", "30000")
     buffer = io.BytesIO()
     presentation.save(buffer)
     with zipfile.ZipFile(buffer, "a") as archive:
@@ -140,11 +144,12 @@ def test_powerpoint_content_that_is_lost_is_reported(tmp_path: Path) -> None:
     assert findings == [
         "Not converted: diagrams (1)",
         "Table cells with `|`: 1. The next values are in a wrong column.",
-        "Superscript or subscript: 1. It is normal text in source.md, so a power looks like "
+        "Superscript or subscript: 2. It is normal text in source.md, so a power looks like "
         "another number.",
         "Comments are not copied.",
         "Text of the slide master is not in source.md: `Internal use`",
         "Bullet points and their levels are plain lines in source.md.",
+        "Speaker notes are included, below the heading `Notes:`",
     ]
 
 
@@ -178,7 +183,22 @@ def test_an_example_of_an_embedded_image_is_text(tmp_path: Path) -> None:
     buffer = io.BytesIO()
     presentation.save(buffer)
     markdown, _ = _convert(buffer.getvalue(), ".pptx", tmp_path)
-    assert f"# {text}" in markdown
+    assert "# ![x]\\(data:image/png;base64,abc)" in markdown
+
+
+def test_powerpoint_pictures_stay_pictures(tmp_path: Path) -> None:
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])  # empty
+    for alt in ("The <b> plan", "Not in the file"):
+        shape = slide.shapes.add_picture(io.BytesIO(make_png(1)), Inches(0), Inches(0))
+        next(shape._element.iter("{*}cNvPr")).set("descr", alt)
+    next(shape._element.iter("{*}blip")).attrib.clear()
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+
+    markdown, _ = _convert(buffer.getvalue(), ".pptx", tmp_path)
+    assert f"![The \\<b> plan]({PREFIX}/image-1.png)" in markdown
+    assert "![Not in the file](" in markdown
 
 
 def test_pdf(tmp_path: Path) -> None:

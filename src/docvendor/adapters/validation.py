@@ -21,8 +21,12 @@ def scrubbed_child_env() -> dict[str, str]:
 
 def validate_http_url(url: str) -> str:
     """Ensure `url` is an absolute http(s) URL with a non-empty host."""
-    parts = urlsplit(url)
-    if parts.scheme not in {"http", "https"} or not parts.netloc:
+    try:
+        parts = urlsplit(url)
+        is_valid = parts.scheme in {"http", "https"} and bool(parts.netloc)
+    except ValueError:  # its text can repeat a password in the URL
+        is_valid = False
+    if not is_valid:
         raise ValueError("must be an absolute http(s) URL")
     return url
 

@@ -39,9 +39,9 @@ _IMAGE_SUFFIXES = {
 _SHOWN_IN_BROWSERS = frozenset({".bmp", ".gif", ".jpg", ".png", ".svg", ".webp"})
 _DATA_URI_RE = re.compile(r"\]\(data:([^;,()\s]*);base64,([A-Za-z0-9+/=]*)")
 _LINK_TARGET_RE = re.compile(r"(?<!\\)\]\([^()\s]*")
-_NOTE_LINK_RE = re.compile(r"(?:<sup>)+(\[\[\d+\]\]\(#(?:foot|end)note-\d+\))(?:</sup>)+")
-# The comments that the converter writes are the only tags in the Markdown of a PowerPoint file.
-_SLIDE_TEXT_TAG_RE = re.compile(r"<(?!!-- Slide number: \d+ -->)(?=[A-Za-z/!?])")
+_NOTE_LINK_RE = re.compile(r"<sup>(\[\[\d+\]\]\(#(?:foot|end)note-\d+\))</sup>")
+_SLIDE_NUMBER_RE = re.compile(r"<!-- Slide number: \d+ -->")
+_SLIDE_PICTURE_RE = re.compile(r"(!\[[^\[\]]*)(\]\([^()]*\))")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f]")
 _FORMULA_RE = re.compile(r"\$\$.+?\$\$|(?<!\$)\$(?![\s$])[^$\n]*(?<!\s)\$(?!\d)", re.DOTALL)
 
@@ -141,12 +141,22 @@ def _convert_word(data: bytes) -> tuple[str, list[Finding]]:
 def _convert_powerpoint(data: bytes) -> tuple[str, list[Finding]]:
     findings, text = powerpoint_findings(data)
     markdown = _to_markdown(data, ".pptx", PptxConverter())
-    markdown = _SLIDE_TEXT_TAG_RE.sub(r"\\<", markdown)
+    markdown = "\n".join(_escape_slide_line(line) for line in markdown.split("\n"))
     return markdown, findings + _missing_words(text, markdown)
 
 
+def _escape_slide_line(line: str) -> str:
+    """Escape the text, but not the slide numbers and pictures that the converter writes."""
+    if _SLIDE_NUMBER_RE.fullmatch(line):
+        return line
+    if picture := _SLIDE_PICTURE_RE.fullmatch(line):
+        return escape_literal_text(picture[1]) + picture[2]
+    return escape_literal_text(line)
+
+
 def _convert_pdf(data: bytes) -> tuple[str, list[Finding]]:
-    markdown = escape_literal_text(_to_markdown(data, ".pdf", PdfConverter()))
+    lines = _to_markdown(data, ".pdf", PdfConverter()).split("\n")
+    markdown = "\n".join(escape_literal_text(line) for line in lines)
     findings = [_check("Headings, lists and images of a PDF are not kept. Compare all pages.")]
     with pdfplumber.open(io.BytesIO(data)) as pdf:
         empty = []
