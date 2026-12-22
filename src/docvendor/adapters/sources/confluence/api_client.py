@@ -1,11 +1,20 @@
-"""Read-only Confluence REST lookups ("heartbeat"): page id, title, version, timestamp."""
+"""Read-only Confluence REST lookups: the "heartbeat" of a page, and details for `fetch`."""
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
-from pydantic import AliasChoices, AwareDatetime, BaseModel, Field, ValidationError
+from pydantic import (
+    AliasChoices,
+    AliasPath,
+    AwareDatetime,
+    BaseModel,
+    Field,
+    ValidationError,
+)
 
 from docvendor.adapters.http import (
     REQUEST_TIMEOUT_SECONDS,
@@ -26,6 +35,8 @@ from docvendor.adapters.sources.confluence.url_parser import (
 from docvendor.domain.errors import RemoteDocumentError
 from docvendor.domain.models import RemoteDocument
 
+_LIST_PAGE_SIZE = 100
+_MAX_LIST_PAGES = 100  # stops a server that repeats the same results
 _STATUS_MESSAGES = {
     401: "HTTP 401: authentication failed (check credentials)",
     403: "HTTP 403: permission denied",
@@ -56,6 +67,43 @@ class _DataCenterSearch(BaseModel):
     results: list[_ConfluencePage]
 
 
+class _BodyValue(BaseModel):
+    value: str
+
+
+class _StoredBody(BaseModel):
+    storage: _BodyValue
+
+
+class _StoredPage(BaseModel):
+    body: _StoredBody
+
+
+class _ListLinks(BaseModel):
+    next: str | None = None
+
+
+class _ListPage(BaseModel):
+    results: list[object]
+    limit: int = _LIST_PAGE_SIZE
+    links: _ListLinks = Field(alias="_links", default_factory=_ListLinks)
+
+
+class _ListedAttachment(BaseModel):
+    attachment_id: str = Field(alias="id")
+    title: str
+    file_id: str | None = Field(
+        default=None, validation_alias=AliasChoices("fileId", AliasPath("extensions", "fileId"))
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PageAttachment:
+    attachment_id: str
+    file_id: str | None  # Data Center does not always have one
+    title: str
+
+
 def create_http_client(
     settings: ConfluenceSettings, *, use_system_ca: bool = False
 ) -> httpx.Client:
@@ -77,7 +125,7 @@ def create_http_client(
 
 
 class ConfluenceApiClient:
-    """Fetches page metadata without downloading the body or attachments."""
+    """Reads page metadata, and for `fetch` what the page holds. Downloads no attachments."""
 
     def __init__(
         self,
@@ -106,7 +154,60 @@ class ConfluenceApiClient:
             data = self._get_json(f"/wiki/api/v2/pages/{ref.page_id}")
         else:
             data = self._get_json(f"/rest/api/content/{ref.page_id}", params={"expand": "version"})
-        return _parse_page(data)
+        return _parse(_ConfluencePage, data).to_remote()
+
+    def get_storage_body(self, page_id: str) -> str:
+        """Return the stored page. It names every macro, also those that cme drops."""
+        if self._auth_type == "cloud":
+            data = self._get_json(f"/wiki/api/v2/pages/{page_id}", {"body-format": "storage"})
+        else:
+            data = self._get_json(f"/rest/api/content/{page_id}", {"expand": "body.storage"})
+        return _parse(_StoredPage, data).body.storage.value
+
+    def list_attachments(self, page_id: str) -> tuple[PageAttachment, ...]:
+        if self._auth_type == "cloud":
+            results = self._list_cloud(f"/wiki/api/v2/pages/{page_id}/attachments")
+        else:
+            results = self._list_data_center(f"/rest/api/content/{page_id}/child/attachment", {})
+        parsed = (_parse(_ListedAttachment, result) for result in results)
+        return tuple(
+            PageAttachment(item.attachment_id, item.file_id, item.title) for item in parsed
+        )
+
+    def count_comments(self, page_id: str) -> int:
+        """Count the comments. Cloud lists threads without their replies."""
+        if self._auth_type == "cloud":
+            page = f"/wiki/api/v2/pages/{page_id}"
+            return sum(
+                len(self._list_cloud(f"{page}/{kind}"))
+                for kind in ("footer-comments", "inline-comments")
+            )
+        params = {"location": ["footer", "inline", "resolved"], "depth": "all"}
+        return len(self._list_data_center(f"/rest/api/content/{page_id}/child/comment", params))
+
+    def _list_cloud(self, path: str) -> list[object]:
+        results: list[object] = []
+        params = {"limit": str(_LIST_PAGE_SIZE)}
+        for _ in range(_MAX_LIST_PAGES):
+            page = _parse(_ListPage, self._get_json(path, params))
+            results.extend(page.results)
+            # Use only the cursor, so that `next` cannot send the credentials to another address.
+            cursor = parse_qs(urlsplit(page.links.next or "").query).get("cursor")
+            if cursor is None:
+                return results
+            params["cursor"] = cursor[0]
+        raise RemoteDocumentError(f"the list {path} does not end")
+
+    def _list_data_center(self, path: str, params: Mapping[str, str | list[str]]) -> list[object]:
+        results: list[object] = []
+        for _ in range(_MAX_LIST_PAGES):
+            position = {"start": str(len(results)), "limit": str(_LIST_PAGE_SIZE)}
+            page = _parse(_ListPage, self._get_json(path, {**params, **position}))
+            results.extend(page.results)
+            # A server can lower the limit, and can send `next` forever (CONFSERVER-95396).
+            if len(page.results) < page.limit:
+                return results
+        raise RemoteDocumentError(f"the list {path} does not end")
 
     def _get_page_by_title(self, ref: SpaceTitleRef) -> RemoteDocument:
         if self._auth_type == "cloud":
@@ -120,15 +221,12 @@ class ConfluenceApiClient:
                 "expand": "version",
             },
         )
-        try:
-            search = _DataCenterSearch.model_validate(data)
-        except ValidationError as exc:
-            raise RemoteDocumentError("unexpected response format from Confluence") from exc
+        search = _parse(_DataCenterSearch, data)
         if not search.results:
             raise RemoteDocumentError(f"page '{ref.title}' not found in space {ref.space_key}")
         return search.results[0].to_remote()
 
-    def _get_json(self, path: str, params: dict[str, str] | None = None) -> object:
+    def _get_json(self, path: str, params: Mapping[str, str | list[str]] | None = None) -> object:
         response = get_with_retries(
             self._client,
             path,
@@ -150,9 +248,8 @@ class ConfluenceApiClient:
             raise RemoteDocumentError(f"invalid JSON returned by {path}") from exc
 
 
-def _parse_page(data: object) -> RemoteDocument:
+def _parse[ModelT: BaseModel](model: type[ModelT], data: object) -> ModelT:
     try:
-        page = _ConfluencePage.model_validate(data)
+        return model.model_validate(data)
     except ValidationError as exc:
         raise RemoteDocumentError("unexpected response format from Confluence") from exc
-    return page.to_remote()

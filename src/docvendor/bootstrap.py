@@ -395,6 +395,8 @@ _FETCH_OUTPUTS = (
     _REPORT_FILE,
     _PROVENANCE_FILE,
 )
+# Recorded in provenance.json with their versions.
+_CONVERTER_PACKAGES = {SourceKind.CONFLUENCE: ("confluence-markdown-exporter",)}
 _FILE_SUFFIXES = frozenset({".docx", ".pdf", ".pptx"})
 _SECRET_QUERY_KEYS = frozenset({"access_token", "sig", "tempauth", "token"})
 
@@ -442,7 +444,7 @@ def _file_entry(options: FetchOptions) -> DocumentEntry:
             f"Cannot convert '{path.suffix}' files; use {', '.join(sorted(_FILE_SUFFIXES))}"
         )
     _check_source_url(options.source_url)
-    raise ConfigurationError("fetch cannot convert files yet; use an Azure DevOps URL")
+    raise ConfigurationError("fetch cannot convert files yet; use a Confluence or Azure DevOps URL")
 
 
 def _url_entry(options: FetchOptions) -> DocumentEntry:
@@ -467,7 +469,7 @@ def _url_entry(options: FetchOptions) -> DocumentEntry:
             "in the wiki repository, which contains '/_git/'"
         )
     if "/_git/" not in parts.path:
-        raise ConfigurationError("fetch cannot read Confluence yet; use an Azure DevOps URL")
+        return DocumentEntry(SourceKind.CONFLUENCE, url, _FETCHED_FILE)
     if azure_devops_org_url() is None:
         raise ConfigurationError(
             "fetch needs a valid AZURE_DEVOPS_ORG_URL, so that the access token goes only to "
@@ -535,6 +537,7 @@ def _fetch_into(
     out: Path, source: DocumentSource, entry: DocumentEntry, manifest: Manifest
 ) -> FetchReport:
     """Build the result in a temporary folder inside `out`, then swap it in."""
+    converters = _CONVERTER_PACKAGES.get(entry.source, ())
     replaces = any((out / name).exists() for name in _FETCH_OUTPUTS)
     report = ConversionReportProcessor()
     try:
@@ -548,7 +551,8 @@ def _fetch_into(
                 sources={entry.source: source},
                 writer=LocalDocumentWriter(new_dir),
                 state_repository=ProvenanceRepository(
-                    new_dir / _PROVENANCE_FILE, tools={"docvendor": version("docvendor")}
+                    new_dir / _PROVENANCE_FILE,
+                    tools={name: version(name) for name in ("docvendor", *converters)},
                 ),
                 processors=[AgentMarkdownProcessor(), report],
             )

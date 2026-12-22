@@ -13,7 +13,14 @@ from docvendor.adapters.sources.confluence.cme_exporter import CmeExporter
 from docvendor.adapters.sources.confluence.settings import AuthType, ConfluenceSettings
 from docvendor.adapters.sources.confluence.source import ConfluenceSource
 from docvendor.domain.errors import ConfigurationError
-from docvendor.domain.models import DocumentEntry, SourceKind
+from docvendor.domain.models import (
+    DocumentEntry,
+    Finding,
+    FindingKind,
+    SourceKind,
+    StagedDocument,
+)
+from tests.fakes import make_remote
 
 BASE = "https://company.atlassian.net"
 FAKE_CME = Path(__file__).with_name("fake_cme.py")
@@ -170,3 +177,58 @@ def test_validate_datacenter_context_path(tmp_path: Path) -> None:
             )
     finally:
         client.close()
+
+
+class _StubExporter(CmeExporter):
+    """Writes fixed Markdown instead of running cme."""
+
+    def export(
+        self, url: str, page_id: str, staging_dir: Path, assets_prefix: PurePosixPath
+    ) -> StagedDocument:
+        markdown_file = staging_dir / "123.md"
+        markdown_file.write_text(
+            "[Page](https://company.atlassian.net/wiki/spaces/A/pages/1) "
+            "[Jira](https://company.atlassian.net/browse/P-1)\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        return StagedDocument(markdown_file)
+
+
+@pytest.mark.parametrize("conversion_details", [False, True])
+def test_cloud_export_adds_findings_only_for_fetch(
+    tmp_path: Path, conversion_details: bool
+) -> None:
+    settings = ConfluenceSettings(
+        base_url="https://company.atlassian.net/wiki",
+        auth_type="cloud",
+        username="u",
+        api_token=SecretStr("t"),
+    )
+    entry = DocumentEntry(
+        SourceKind.CONFLUENCE,
+        "https://company.atlassian.net/wiki/spaces/A/pages/123/T",
+        PurePosixPath("source.md"),
+    )
+    page = "/wiki/api/v2/pages/123"
+    with (
+        respx.mock(base_url=settings.base_url, assert_all_called=conversion_details) as mock,
+        httpx.Client(base_url=settings.base_url) as client,
+    ):
+        mock.get(page).respond(json={"body": {"storage": {"value": "<p>T</p>"}}})
+        mock.get(url__regex=rf"{page}/(attachments|footer-comments|inline-comments)").respond(
+            json={"results": []}
+        )
+        source = ConfluenceSource(
+            settings,
+            ConfluenceApiClient(client, settings.auth_type),
+            _StubExporter([], tmp_path),
+            conversion_details=conversion_details,
+        )
+        staged = source.export(
+            entry, make_remote("123"), tmp_path, PurePosixPath("attachments/123")
+        )
+        assert mock.calls.call_count == (4 if conversion_details else 0)
+    link = "https://company.atlassian.net/wiki/spaces/A/pages/1"
+    expected = (Finding(FindingKind.CHECK, f"Link still points to Confluence: `{link}`"),)
+    assert staged.findings == (expected if conversion_details else ())

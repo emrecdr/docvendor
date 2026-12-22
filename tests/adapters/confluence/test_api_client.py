@@ -9,9 +9,10 @@ from pydantic import SecretStr
 
 from docvendor.adapters.sources.confluence.api_client import (
     ConfluenceApiClient,
+    PageAttachment,
     create_http_client,
 )
-from docvendor.adapters.sources.confluence.settings import ConfluenceSettings
+from docvendor.adapters.sources.confluence.settings import AuthType, ConfluenceSettings
 from docvendor.adapters.sources.confluence.url_parser import PageIdRef, SpaceTitleRef
 from docvendor.domain.errors import RemoteDocumentError
 
@@ -255,3 +256,131 @@ def test_redirect_302_raises_without_retrying() -> None:
 
     assert route.call_count == 1
     assert sleeps == []
+
+
+CLOUD_PAGE = "/wiki/api/v2/pages/123"
+DATA_CENTER_PAGE = "/rest/api/content/123"
+
+
+def test_cloud_report_requests() -> None:
+    with respx.mock(base_url=BASE) as mock:
+        mock.get(CLOUD_PAGE, params={"body-format": "storage"}).respond(
+            json={"id": "123", "body": {"storage": {"value": "<p>stored</p>"}}}
+        )
+        mock.get(f"{CLOUD_PAGE}/attachments").respond(
+            json={"results": [{"id": "att7", "fileId": "f-7", "title": "flow.png"}], "_links": {}}
+        )
+        mock.get(f"{CLOUD_PAGE}/footer-comments").respond(
+            json={"results": [{"id": "1"}, {"id": "2"}]}
+        )
+        mock.get(f"{CLOUD_PAGE}/inline-comments").respond(json={"results": [{"id": "3"}]})
+        with httpx.Client(base_url=BASE) as client:
+            api = ConfluenceApiClient(client, "cloud")
+            assert api.get_storage_body("123") == "<p>stored</p>"
+            assert api.list_attachments("123") == (PageAttachment("att7", "f-7", "flow.png"),)
+            assert api.count_comments("123") == 3
+
+
+def test_data_center_report_requests() -> None:
+    with respx.mock(base_url=BASE) as mock:
+        mock.get(DATA_CENTER_PAGE, params={"expand": "body.storage"}).respond(
+            json={"id": "123", "body": {"storage": {"value": "<p>stored</p>"}}}
+        )
+        mock.get(f"{DATA_CENTER_PAGE}/child/attachment").respond(
+            json={
+                "results": [
+                    {"id": "7", "title": "flow.png", "extensions": {"mediaType": "image/png"}},
+                    {"id": "8", "title": "a.pdf", "extensions": {"fileId": "f-8"}},
+                ],
+                "limit": 100,
+            }
+        )
+        comments = mock.get(f"{DATA_CENTER_PAGE}/child/comment").respond(
+            json={"results": [{"id": "1"}], "limit": 100}
+        )
+        with httpx.Client(base_url=BASE) as client:
+            api = ConfluenceApiClient(client, "datacenter")
+            assert api.get_storage_body("123") == "<p>stored</p>"
+            assert api.list_attachments("123") == (
+                PageAttachment("7", None, "flow.png"),
+                PageAttachment("8", "f-8", "a.pdf"),
+            )
+            assert api.count_comments("123") == 1
+        sent = comments.calls.last.request.url.params
+        assert sent.get_list("location") == ["footer", "inline", "resolved"]
+        assert sent["depth"] == "all"
+
+
+def test_cloud_list_reads_every_page_and_stays_on_the_host() -> None:
+    def _answer(request: httpx.Request) -> httpx.Response:
+        number = {"": 1, "a+b=": 2, "c": 3}[request.url.params.get("cursor", "")]
+        links = {
+            1: {"next": f"{CLOUD_PAGE}/attachments?limit=1&cursor=a%2Bb%3D"},
+            2: {"next": "https://other.example.com/steal?cursor=c"},
+        }.get(number, {})
+        attachment = {"id": f"att{number}", "fileId": f"f-{number}", "title": f"{number}.png"}
+        return httpx.Response(200, json={"results": [attachment], "_links": links})
+
+    with respx.mock(base_url=BASE) as mock:  # a request to another host fails the test
+        mock.get(f"{CLOUD_PAGE}/attachments").mock(side_effect=_answer)
+        with httpx.Client(base_url=BASE) as client:
+            found = ConfluenceApiClient(client, "cloud").list_attachments("123")
+    assert [attachment.title for attachment in found] == ["1.png", "2.png", "3.png"]
+
+
+def test_data_center_list_ends_when_the_server_always_sends_a_next_link() -> None:
+    """CONFSERVER-95396. This server also lowers the requested limit."""
+    titles = ["1.png", "2.png", "3.png"]
+
+    def _answer(request: httpx.Request) -> httpx.Response:
+        start = int(request.url.params["start"])
+        results = [
+            {"id": str(start + index), "title": title}
+            for index, title in enumerate(titles[start : start + 2])
+        ]
+        links = {"next": f"{DATA_CENTER_PAGE}/child/attachment?start={start + 2}"}
+        return httpx.Response(200, json={"results": results, "limit": 2, "_links": links})
+
+    with respx.mock(base_url=BASE) as mock:
+        route = mock.get(f"{DATA_CENTER_PAGE}/child/attachment").mock(side_effect=_answer)
+        with httpx.Client(base_url=BASE) as client:
+            found = ConfluenceApiClient(client, "datacenter").list_attachments("123")
+        assert route.call_count == 2
+    assert [attachment.title for attachment in found] == titles
+
+
+@pytest.mark.parametrize(
+    ("auth_type", "path", "answer"),
+    [
+        (
+            "cloud",
+            f"{CLOUD_PAGE}/attachments",
+            {"results": [], "_links": {"next": f"{CLOUD_PAGE}/attachments?cursor=same"}},
+        ),
+        (
+            "datacenter",
+            f"{DATA_CENTER_PAGE}/child/attachment",
+            {"results": [{"id": "1", "title": "same.png"}], "limit": 1},
+        ),
+    ],
+)
+def test_a_list_that_never_ends_stops(
+    auth_type: AuthType, path: str, answer: dict[str, object]
+) -> None:
+    with respx.mock(base_url=BASE) as mock:
+        mock.get(path).respond(json=answer)
+        with (
+            httpx.Client(base_url=BASE) as client,
+            pytest.raises(RemoteDocumentError, match="does not end"),
+        ):
+            ConfluenceApiClient(client, auth_type).list_attachments("123")
+
+
+def test_report_requests_with_an_unexpected_answer() -> None:
+    with respx.mock(base_url=BASE) as mock:
+        mock.get(url__startswith=BASE).respond(json={"results": "no list", "body": {}})
+        with httpx.Client(base_url=BASE) as client:
+            api = ConfluenceApiClient(client, "datacenter")
+            for request in (api.get_storage_body, api.list_attachments, api.count_comments):
+                with pytest.raises(RemoteDocumentError, match="unexpected response format"):
+                    request("123")

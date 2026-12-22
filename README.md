@@ -344,10 +344,21 @@ docvendor fetch "https://dev.azure.com/myorg/myproj/_git/myrepo?path=/docs/guide
 | File                     | Content                                                                                     |
 | ------------------------ | ------------------------------------------------------------------------------------------- |
 | `source.md`            | The document as Markdown                                                                    |
+| `attachments/`         | The images and files that a Confluence page uses                                           |
 | `conversion-report.md` | What to check by hand, such as images that were not saved and links to other documents      |
-| `provenance.json`      | The URL, the revision, the time and the SHA-256 of `source.md`                            |
+| `provenance.json`      | The URL, the revision, the time, the SHA-256 of `source.md` and the versions of the tools |
 
-`fetch` reads Azure DevOps Git files. Confluence pages and downloaded Word, PowerPoint and PDF files are not supported yet. Set `AZURE_DEVOPS_ORG_URL` first: `fetch` sends your token only to that organization.
+`fetch` reads Confluence pages and Azure DevOps Git files, with the [credentials](#2-configure-credentials-for-the-sources-you-use) of the sync. Downloaded Word, PowerPoint and PDF files are not supported yet. For Azure DevOps, set `AZURE_DEVOPS_ORG_URL` first: `fetch` sends your token only to that organization.
+
+For a Confluence page, the report also lists:
+
+- macros that may not convert well, by name and count
+- merged table cells
+- attachments that were not saved, or that `source.md` does not link
+- the number of comments, which are not copied
+- links that still point to Confluence
+
+Unlike the sync, `fetch` keeps the page when an attachment cannot be downloaded.
 
 | Option              | Description                                                                        |
 | ------------------- | ---------------------------------------------------------------------------------- |

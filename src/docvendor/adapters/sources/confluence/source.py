@@ -1,10 +1,13 @@
 """DocumentSource implementation for Confluence (Cloud and Data Center)."""
 
+from collections.abc import Callable
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from docvendor.adapters.http import url_origin
+from docvendor.adapters.processors import read_utf8
 from docvendor.adapters.sources.confluence.api_client import (
     ConfluenceApiClient,
     create_http_client,
@@ -15,6 +18,11 @@ from docvendor.adapters.sources.confluence.cme_exporter import (
     cme_config_file,
     resolve_cme_command,
 )
+from docvendor.adapters.sources.confluence.page_checks import (
+    attachment_findings,
+    confluence_link_findings,
+    storage_findings,
+)
 from docvendor.adapters.sources.confluence.settings import (
     ConfluenceSettings,
     load_confluence_settings,
@@ -24,19 +32,32 @@ from docvendor.adapters.sources.confluence.url_parser import (
     SpaceTitleRef,
     parse_page_url,
 )
-from docvendor.domain.errors import ConfigurationError
-from docvendor.domain.models import DocumentEntry, Manifest, RemoteDocument, StagedDocument
+from docvendor.domain.errors import ConfigurationError, RemoteDocumentError
+from docvendor.domain.models import (
+    DocumentEntry,
+    Finding,
+    FindingKind,
+    Manifest,
+    RemoteDocument,
+    StagedDocument,
+)
 
 
 class ConfluenceSource:
     """Heartbeat via REST API, export via cme."""
 
     def __init__(
-        self, settings: ConfluenceSettings, api: ConfluenceApiClient, exporter: CmeExporter
+        self,
+        settings: ConfluenceSettings,
+        api: ConfluenceApiClient,
+        exporter: CmeExporter,
+        *,
+        conversion_details: bool = False,
     ) -> None:
         self._settings = settings
         self._api = api
         self._exporter = exporter
+        self._conversion_details = conversion_details
         self._base_parts = urlsplit(settings.base_url)
         self._base_origin = url_origin(self._base_parts)
         self._base_path = self._base_parts.path.rstrip("/")
@@ -78,7 +99,43 @@ class ConfluenceSource:
         staging_dir: Path,
         assets_prefix: PurePosixPath,
     ) -> StagedDocument:
-        return self._exporter.export(entry.url, remote.document_id, staging_dir, assets_prefix)
+        staged = self._exporter.export(entry.url, remote.document_id, staging_dir, assets_prefix)
+        if not self._conversion_details:
+            return staged
+        findings = self._conversion_findings(
+            remote.document_id, read_utf8(staged.markdown_file), staging_dir, assets_prefix
+        )
+        return replace(staged, findings=findings)
+
+    def _conversion_findings(
+        self, page_id: str, markdown: str, staging_dir: Path, assets_prefix: PurePosixPath
+    ) -> tuple[Finding, ...]:
+        """Compare the page with its Markdown. A check that fails becomes a finding itself."""
+
+        def _comments() -> tuple[Finding, ...]:
+            count = self._api.count_comments(page_id)
+            text = f"Comments: at least {count}. They are not copied."
+            return (Finding(FindingKind.CHECK, text),) if count else ()
+
+        checks: dict[str, Callable[[], tuple[Finding, ...]]] = {
+            "macros and merged cells": lambda: storage_findings(
+                self._api.get_storage_body(page_id)
+            ),
+            "attachments": lambda: attachment_findings(
+                self._api.list_attachments(page_id), markdown, staging_dir, assets_prefix
+            ),
+            "comments": _comments,
+        }
+        findings: list[Finding] = []
+        for name, check in checks.items():
+            try:
+                findings.extend(check())
+            except RemoteDocumentError as exc:
+                findings.append(Finding(FindingKind.CHECK, f"Not checked: {name} ({exc})"))
+        # On Cloud, Jira has the same host, and its links keep working.
+        wiki_path = "/wiki" if self._settings.auth_type == "cloud" else ""
+        wiki_url = f"{self._settings.base_url.rstrip('/')}{wiki_path}"
+        return (*findings, *confluence_link_findings(markdown, wiki_url))
 
 
 def create_confluence_source(
@@ -98,5 +155,12 @@ def create_confluence_source(
     return ConfluenceSource(
         settings,
         ConfluenceApiClient(client, settings.auth_type),
-        CmeExporter(command, config_path, attachments_export=manifest.attachments_export),
+        CmeExporter(
+            command,
+            config_path,
+            attachments_export=manifest.attachments_export,
+            # `fetch` reports a missing attachment and keeps the page.
+            fail_on_missing_attachments=not manifest.conversion_details,
+        ),
+        conversion_details=manifest.conversion_details,
     )

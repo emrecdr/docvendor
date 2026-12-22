@@ -247,11 +247,13 @@ class CmeExporter:
         *,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         attachments_export: AttachmentsExportMode = AttachmentsExportMode.REFERENCED,
+        fail_on_missing_attachments: bool = True,
     ) -> None:
         self._command = list(command)
         self._config_path = config_path
         self._timeout_seconds = timeout_seconds
         self._attachments_export = attachments_export
+        self._fail_on_missing_attachments = fail_on_missing_attachments
 
     def export(
         self, url: str, page_id: str, staging_dir: Path, assets_prefix: PurePosixPath
@@ -303,7 +305,10 @@ class CmeExporter:
         if not markdown_file.is_file():
             raise ExportError(f"cme finished but did not create {page_template}: {_tail(output)}")
         assets_dir = staging_dir / assets_prefix
-        if self._attachments_export is AttachmentsExportMode.REFERENCED:
+        if (
+            self._fail_on_missing_attachments
+            and self._attachments_export is AttachmentsExportMode.REFERENCED
+        ):
             _check_attachments_downloaded(staging_dir, assets_prefix)
         if self._attachments_export is AttachmentsExportMode.DISABLED and not assets_dir.is_dir():
             try:

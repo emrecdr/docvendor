@@ -98,7 +98,7 @@ def get_with_retries(
     client: httpx.Client,
     url: str,
     *,
-    params: Mapping[str, str] | None = None,
+    params: Mapping[str, str | list[str]] | None = None,
     headers: Mapping[str, str] | None = None,
     timeout: httpx.Timeout | float | None = None,
     max_retries: int = 3,

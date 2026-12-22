@@ -11,6 +11,7 @@ import respx
 from docvendor.bootstrap import FetchOptions, run_fetch
 from docvendor.domain.errors import ConfigurationError
 from docvendor.domain.models import SyncStatus
+from tests.confluence_server import ConfluenceServer
 
 ORG = "https://dev.azure.com/myorg"
 REPO_API = f"{ORG}/proj/_apis/git/repositories/repo"
@@ -244,3 +245,49 @@ def test_fetch_needs_the_organization_and_a_folder(
     with pytest.raises(ConfigurationError, match="AZURE_DEVOPS_ORG_URL"):
         run_fetch(FetchOptions(URL, out.with_name("new")))
     assert not repo.router.calls
+
+
+@pytest.fixture
+def confluence_env(
+    confluence: ConfluenceServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> ConfluenceServer:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CONFLUENCE_BASE_URL", confluence.url)
+    monkeypatch.setenv("CONFLUENCE_AUTH_TYPE", "datacenter")
+    monkeypatch.setenv("CONFLUENCE_PAT", "pat")
+    return confluence
+
+
+def test_fetch_confluence_reports_every_loss(confluence_env: ConfluenceServer, out: Path) -> None:
+    report = run_fetch(FetchOptions(confluence_env.page_url, out))
+
+    assert report.result.status is SyncStatus.CREATED, report.result.message
+    assert "Body text" in (out / "source.md").read_text(encoding="utf-8")
+    assert (out / "attachments/123/501.png").read_bytes() == b"png"
+    provenance = json.loads((out / "provenance.json").read_bytes())
+    assert (provenance["source"], provenance["document_id"]) == ("confluence", "123")
+    assert provenance["tools"].keys() == {"docvendor", "confluence-markdown-exporter"}
+    assert sorted(finding.text for finding in report.findings) == [
+        "Attachment is not linked in source.md and not saved: `unused.png`",
+        "Attachment is not saved: `gone.png`",
+        "Comments: at least 2. They are not copied.",
+        "Image is not saved: `attachments/123/502.png`",
+        "Macro `roadmap`: 1",
+    ]
+
+    assert run_fetch(FetchOptions(confluence_env.page_url, out)).result.status is SyncStatus.SKIPPED
+
+
+def test_a_check_that_fails_is_in_the_report(confluence_env: ConfluenceServer, out: Path) -> None:
+    confluence_env.comments_status = 403
+    report = run_fetch(FetchOptions(confluence_env.page_url, out))
+    assert report.result.status is SyncStatus.CREATED, report.result.message
+    texts = [finding.text for finding in report.findings]
+    assert any(text.startswith("Not checked: comments (HTTP 403") for text in texts)
+    assert "Macro `roadmap`: 1" in texts
+
+
+def test_fetch_refuses_another_confluence_host(confluence_env: ConfluenceServer, out: Path) -> None:
+    with pytest.raises(ConfigurationError, match="CONFLUENCE_BASE_URL"):
+        run_fetch(FetchOptions("https://other.example.com/pages/viewpage.action?pageId=1", out))
+    assert not out.exists()

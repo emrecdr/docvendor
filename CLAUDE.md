@@ -53,7 +53,7 @@ Inward-only dependencies are enforced by `tests/test_architecture.py` via AST in
 2. Per entry in `SyncService._sync_entry`: `fetch_remote` (metadata only) -> `is_safe_relative_id` -> `decide()` -> `export` into a writer staging dir -> processors in fixed order `AgentMarkdownProcessor` -> `CrossLinkProcessor` -> `ProvenanceProcessor` (only if `provenance_frontmatter`) -> SHA-256 of the processed bytes -> `install`.
 3. After the run (never on `--dry-run`/`--check`), state is reloaded and `llms.txt` / `llms-full.txt` are regenerated (written only when their content changed); skipped when `--source` excluded the manifest's `collections`.
 
-- Confluence checks metadata over the REST API (`confluence/api_client.py`, httpx) but exports through the `cme` CLI subprocess (`cme_exporter.py`), so `--use-system-ca` covers httpx only. Azure DevOps uses the Git REST API for both (PAT or `az` CLI token). Local hashes source bytes plus referenced assets as its `revision`.
+- Confluence checks metadata over the REST API (`confluence/api_client.py`, httpx, which also reads the details for `fetch`) but exports through the `cme` CLI subprocess (`cme_exporter.py`), so `--use-system-ca` covers httpx only. Azure DevOps uses the Git REST API for both (PAT or `az` CLI token). Local hashes source bytes plus referenced assets as its `revision`.
 - With `--concurrency > 1`, step 2 runs on a `ThreadPoolExecutor` sharing one source instance per kind; only the main thread commits state. Keep `fetch_remote`, `export`, and `process` free of shared mutable state.
 - `CrossLinkProcessor` resolves links against the full (unfiltered) manifest and the state loaded *before* the run, so `--only` runs still rewrite links to other synced docs.
 - `content_sha256` hashes post-processor output and records carry no processor version: changing processor output does not re-export unchanged docs; regenerate with `--force`.
@@ -63,13 +63,13 @@ Inward-only dependencies are enforced by `tests/test_architecture.py` via AST in
 `docvendor fetch` runs the same `SyncService` with a manifest of one entry, `ProvenanceRepository` (`provenance.json`) as its state, and `AgentMarkdownProcessor` -> `ConversionReportProcessor` as processors. It builds the result in a temporary folder inside `--out`, then `swap_outputs` moves it in. `provenance.json` marks a complete result, so it is removed first and moved in last. After an error, `swap_outputs` puts the old files back.
 
 - Without `--force`, `fetch` never replaces a result: unchanged is `SKIPPED`, everything else is a `ConfigurationError`. Another document in the folder stops it even with `--force`.
-- `Manifest.conversion_details` is true only for `fetch`. A source may then add `StagedDocument.findings` for the report.
+- `Manifest.conversion_details` is true only for `fetch`. A source may then add `StagedDocument.findings` for the report. `confluence/page_checks.py` does this for Confluence: it reports every macro that is not in `_SAFE_MACROS`. A check whose request fails becomes a finding, never an error.
 
 Reuse existing shared helpers instead of duplicating logic:
 - `adapters/http.py`: `get_with_retries`, `ensure_ok_response`, `build_ssl_context`, `ssl_cert_file`, `effective_port`, `url_origin`, `REQUEST_TIMEOUT_SECONDS`
 - `adapters/validation.py`: `validate_http_url`, `secret_value`, `format_validation_error`, `scrubbed_child_env`
 - `adapters/filesystem.py`: `atomic_write_bytes`, `ensure_within_root`, `swap_outputs`, `is_file` (treats OS-rejected names as missing)
-- `adapters/markdown_utils.py`: `LineKind`, `parse_frontmatter`, `frontmatter_end_index`, `iter_markdown_lines`, `is_table_delimiter`, `extract_first_h1`, `strip_html_comment_line`, `split_inline_code`, `LINK_TARGET_TITLE_RE`, `REF_DEF_RE`, `MARKDOWN_LINK_OR_IMAGE_RE`, `LINK_LABEL_PART` / `LINK_DESTINATION_PART` (building blocks for new link regexes), `THEMATIC_BREAK_RE`, `GENERATED_BANNER_PREFIX` (start of the provenance banner comment)
+- `adapters/markdown_utils.py`: `LineKind`, `parse_frontmatter`, `frontmatter_end_index`, `iter_markdown_lines`, `iter_link_targets`, `is_table_delimiter`, `extract_first_h1`, `strip_html_comment_line`, `split_inline_code`, `LINK_TARGET_TITLE_RE`, `REF_DEF_RE`, `MARKDOWN_LINK_OR_IMAGE_RE`, `LINK_LABEL_PART` / `LINK_DESTINATION_PART` (building blocks for new link regexes), `THEMATIC_BREAK_RE`, `GENERATED_BANNER_PREFIX` (start of the provenance banner comment)
 - `tests/fakes.py`: `FakeSource`, `InMemoryStateRepository`, `FakeDocumentWriter`, `make_remote`, `make_record`
 
 ## Code Style & Toolchain Rules
@@ -88,7 +88,7 @@ Reuse existing shared helpers instead of duplicating logic:
 - Validate external YAML/JSON/env payloads with Pydantic v2 (`extra="forbid"` for the files the tool owns, `sources.yaml` and `metadata.yaml`; remote JSON response models keep Pydantic's default and `BaseSettings` env models use `extra="ignore"`) and format errors with `include_input=False`; never log, print, or commit `.env` or secrets; translate `OSError`, `UnicodeDecodeError`, `yaml.YAMLError`, `ValidationError`, and `httpx.TransportError` into `ConfigurationError`, `RemoteDocumentError`, or `ExportError`.
 - Azure DevOps query parsing uses RFC 3986 `unquote` (not `parse_qs`) so literal `+` characters in paths and branches (e.g., `C++Guide.md`) are preserved.
 - `metadata.yaml` is only rewritten when a document exports or prunes (preventing no-op CI diffs) and flushes on the main thread after each completed document for crash-safe resume.
-- Keep all tests offline and deterministic (`tests/fakes.py`, `respx`, `tests/adapters/confluence/fake_cme.py`, `tests/adapters/azure_devops/fake_az.py`; `test_real_cme.py` runs the installed `cme` against `127.0.0.1`). Create symlinks with the `make_symlink` fixture, which skips the test where Windows refuses them.
+- Keep all tests offline and deterministic (`tests/fakes.py`, `respx`, `tests/confluence_server.py`, `tests/adapters/confluence/fake_cme.py`, `tests/adapters/azure_devops/fake_az.py`; `test_real_cme.py` runs the installed `cme` against `127.0.0.1`). Create symlinks with the `make_symlink` fixture, which skips the test where Windows refuses them.
 - If adding a third-party adapter dependency, update `INFRASTRUCTURE` in `tests/test_architecture.py`.
 - Do not edit `docs/gemini-code-1796981350689.md` (original immutable specification).
 - When CLI options, exit codes, or env vars change, update `README.md`, `.env.example`, and `sources.example.yaml` to match `cli.py`, the source `settings.py` modules, and `adapters/http.py` (`SSL_CERT_FILE`); keep links in `README.md` and `docs/` repository-relative.

@@ -1,9 +1,11 @@
 """Fixtures shared by all test modules."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from pathlib import Path
 
 import pytest
+
+from tests.confluence_server import ConfluenceServer, running_server
 
 
 @pytest.fixture
@@ -17,3 +19,9 @@ def make_symlink() -> Callable[[Path, Path], None]:
             pytest.skip(f"cannot create symlinks here: {exc}")
 
     return _make
+
+
+@pytest.fixture
+def confluence() -> Generator[ConfluenceServer]:
+    with running_server() as server:
+        yield server
