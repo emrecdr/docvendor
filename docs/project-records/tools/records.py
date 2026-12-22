@@ -80,7 +80,7 @@ Record = namedtuple("Record", "kind id path meta body")
 
 def git(*args, check=True):
     command = ["git", "-C", str(ROOT), "-c", "core.quotePath=false", *args]
-    done = subprocess.run(command, capture_output=True, encoding="utf-8")
+    done = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace")
     if check and done.returncode:
         raise SystemExit("git {}: {}".format(" ".join(args), done.stderr.strip()))
     return done.stdout if done.returncode == 0 else ""
@@ -206,7 +206,8 @@ def check_record(record, by_id, files, errors, warnings):
     for old in meta.get("supersedes") or []:
         if old not in by_id:
             bad("supersedes unknown record '{}'".format(old))
-        elif status == "accepted" and by_id[old].meta.get("superseded_by") != record.id:
+        elif status == "accepted" and [by_id[old].meta.get(field) for field in ("status", "superseded_by")] != [
+                "superseded", record.id]:
             bad("'{}' must have status: superseded and superseded_by: {}".format(old, record.id))
     if status == "superseded":
         new = by_id.get(meta.get("superseded_by") or "")
@@ -458,13 +459,14 @@ def in_force():
 
 
 def governing(path):
-    """Return the records in force for this path, the narrowest `applies_to` first."""
+    """Return the records in force for this path, or for a file in this folder, the narrowest `applies_to` first."""
     found = []
     for record in in_force():
         patterns = record.meta.get("applies_to")
         if isinstance(patterns, list):
             # The slash lets a folder match `folder/**`.
-            hits = [len(pattern) for pattern in patterns if matches(path + "/", pattern)]
+            hits = [len(pattern) for pattern in patterns
+                    if matches(path + "/", pattern) or pattern.startswith(path + "/")]
             found += [(-max(hits), record.path, record)] if hits else []
     return [record for _, _, record in sorted(found, key=lambda item: item[:2])]
 
@@ -566,12 +568,23 @@ def default_branch():
     return "HEAD"
 
 
+def checkout(event):
+    """Return the checkout that holds the file: a git worktree has its own, but the hook starts in the main one."""
+    path = next((path for path, _, _ in tool_edits(event)), "")
+    start = (Path(event.get("cwd") or ".") / path).resolve()
+    found = next((folder for folder in (start, *start.parents) if (folder / ".git").exists()), ROOT)
+    return found if (found / HOME / "tools").is_dir() else ROOT
+
+
 def hook():
     """Always exit 0: Copilot treats any failure of a PreToolUse hook as a denial."""
+    global ROOT
     try:
         event = json.load(sys.stdin)
         name = event.get("hook_event_name")
-        session = str(event.get("session_id") or datetime.date.today())
+        # A subagent has the session id of its parent, but it does not see what the parent saw.
+        session = "{} {}".format(event.get("session_id") or datetime.date.today(), event.get("agent_id") or "").strip()
+        ROOT = checkout(event)
         if name == "PreToolUse":
             before_edit(event)
         elif name == "PostToolUse":
@@ -588,37 +601,51 @@ def answer(event, **fields):
     print(json.dumps(dict(fields, hookSpecificOutput=dict(fields, hookEventName=event["hook_event_name"]))))
 
 
-def tool_targets(event):
-    """Return (paths, new text). Each tool names its fields differently, and a patch can hold many files."""
+def tool_edits(event):
+    """Return (path, old text, new text) for each edit. Each tool names its fields differently."""
     given = event.get("tool_input") or {}
     if isinstance(given, str):
         given = {"patch": given}
-    text = "\n".join(str(value) for key, value in given.items() if not key.startswith("old"))
-    path = given.get("file_path") or given.get("filePath") or given.get("path")
-    paths = [path] if path else re.findall(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$", text, re.M)
-    return list(filter(None, (relative(path, event.get("cwd") or ".") for path in paths))), text
+    found = []
+    # One call can hold a list of edits, for one file or for many.
+    parts = [part for part in given.get("edits") or given.get("replacements") or [] if isinstance(part, dict)]
+    for edit in [given] + [{**given, **part} for part in parts]:
+        path = edit.get("file_path") or edit.get("filePath") or edit.get("path")
+        old = "".join(str(value) for key, value in edit.items() if key in ("old_string", "oldString", "old_str"))
+        new = "\n".join(value for key, value in edit.items() if isinstance(value, str) and value not in (path, old))
+        paths = [path] if path else re.findall(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$", new, re.M)
+        found += [(path, old, new) for path in paths]
+    return found
+
+
+def edits_here(event):
+    named = [(relative(path, event.get("cwd") or "."), old, new) for path, old, new in tool_edits(event)]
+    return [edit for edit in named if edit[0]]
 
 
 def statuses(text):
     return re.findall(r"^\+?status: *[\"']?(\w+)", text, re.M)
 
 
-def sets_final_status(path, text):
-    """True when the new text holds a final status that this record does not have yet.
+def sets_final_status(path, old, new):
+    """True when the edit gives this record a final status that it does not have yet.
 
     A patch can change many records, so look at every status in the text.
     """
     file = ROOT / path
     kind = next((kind for kind in KINDS if path.startswith(folder(kind) + "/")), None)
-    now = statuses(file.read_text(encoding="utf-8"))[:1] if kind and file.exists() else []
-    return kind is not None and any(status not in KINDS[kind]["open"] + tuple(now) for status in statuses(text))
+    before = file.read_text(encoding="utf-8") if kind and file.exists() else ""
+    now = statuses(before)[:1]
+    # An edit can replace one word only, so also look at the record after the edit.
+    after = statuses(new) + (statuses(before.replace(old, new))[:1] if old else [])
+    return kind is not None and any(status not in KINDS[kind]["open"] + tuple(now) for status in after)
 
 
 def before_edit(event):
-    paths, text = tool_targets(event)
     if event.get("tool_name") in ("Read", "Grep", "Glob", "Bash"):
         return
-    if any(path in (HARD_RULES, GATE_PATHS, MARKDOWN_PATHS) or sets_final_status(path, text) for path in paths):
+    if any(path in (HARD_RULES, GATE_PATHS, MARKDOWN_PATHS) or sets_final_status(path, old, new)
+           for path, old, new in edits_here(event)):
         answer(event, permissionDecision="ask",
                permissionDecisionReason="Only a human sets a final status, or changes a hard rule or a list of paths.")
 
@@ -630,8 +657,10 @@ If the task conflicts with one of them, stop and ask."""
 
 
 def after_tool(event, session):
-    paths = [path for path in tool_targets(event)[0] if (ROOT / path).is_file()]
-    notes = once("seen_" + session, notes_for(paths))
+    # The git log of a file is slow in a large project, so look up each file only once.
+    paths = list(dict.fromkeys(path for path, _, _ in edits_here(event) if (ROOT / path).is_file()))
+    paths = once("seen_" + session, paths) if paths else []
+    notes = once("seen_" + session, notes_for(paths)) if paths else []
     if len(notes) > HOOK_RECORDS_SHOWN:
         more = "({} more: {} for {})".format(len(notes) - HOOK_RECORDS_SHOWN, COMMAND, " ".join(paths))
         notes = notes[:HOOK_RECORDS_SHOWN] + [more]

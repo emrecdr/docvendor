@@ -154,8 +154,9 @@ class DocsTest(unittest.TestCase):
         self.write(NEXT, DECISION.replace("2026-01-01", "2026-02-01").replace(
             "supersedes: []", "supersedes:\n  - 2026-01-01-use-postgres"))
         self.assertCheck(1, "must have status: superseded")
-        self.edit(FIRST, "status: accepted", "status: superseded")
         self.edit(FIRST, "superseded_by:", "superseded_by: 2026-02-01-use-sqlite")
+        self.assertCheck(1, "must have status: superseded")
+        self.edit(FIRST, "status: accepted", "status: superseded")
         self.assertCheck(0)
 
     def test_new_record_is_a_valid_draft_and_cannot_be_accepted_with_todo(self):
@@ -408,6 +409,14 @@ class DocsTest(unittest.TestCase):
         self.assertIn("DynamoDB", self.docs("for", "src/orders/")[1])
         self.assertIn("No record", self.docs("for", "src/ord")[1])
 
+    def test_folder_shows_the_records_of_a_file_in_it(self):
+        self.edit(FIRST, "src/orders/**", "src/orders/api.py")
+        self.assertIn("DynamoDB", self.docs("for", "src")[1])
+        self.assertIn("DynamoDB", self.docs("for", "src/orders/")[1])
+        self.assertIn("No record", self.docs("for", "tests")[1])
+        self.edit(FIRST, "src/orders/api.py", "**/orders/**")
+        self.assertIn("DynamoDB", self.docs("for", "src/orders")[1])
+
     def test_name_does_not_find_a_replaced_decision(self):
         self.edit(FIRST, "status: accepted", "status: deprecated")
         self.assertIn("No record", self.docs("for", "dynamodb")[1])
@@ -441,6 +450,13 @@ class DocsTest(unittest.TestCase):
             self.assertIn("DynamoDB", shown["hookSpecificOutput"]["additionalContext"])
             self.assertEqual({}, self.tool("PostToolUse", given, session))
         self.assertEqual({}, self.tool("PostToolUse", {"command": "ls"}, "s2"))
+
+    def test_hook_looks_up_each_file_once_per_session(self):
+        given = {"path": "src/orders/api.py"}
+        self.tool("PostToolUse", given, "s1")
+        self.write(HOME + "/decisions/2026-03-01-later.md", DECISION.replace("2026-01-01", "2026-03-01"))
+        self.assertEqual({}, self.tool("PostToolUse", given, "s1"))
+        self.assertIn("2026-03-01-later", self.tool("PostToolUse", given, "s2")["additionalContext"])
 
     def test_hook_limits_its_text_and_shows_the_narrowest_records_first(self):
         for day in range(1, 21):
@@ -484,6 +500,33 @@ class DocsTest(unittest.TestCase):
         self.assertEqual({}, self.tool("PreToolUse", {
             "path": NEXT, "old_str": "status: accepted", "new_str": "status: proposed"}))
         self.assertEqual({}, self.tool("PreToolUse", {"path": RULES}, name="Read"))
+
+    def test_hook_asks_when_an_edit_replaces_one_word_or_holds_a_list(self):
+        self.write(NEXT, DECISION.replace("status: accepted", "status: proposed"))
+        word = {"old_string": "proposed", "new_string": "accepted"}
+        for given in (dict(word, file_path=NEXT), {"file_path": NEXT, "edits": [word]},
+                      {"replacements": [{"filePath": NEXT, "oldString": "proposed", "newString": "accepted"}]},
+                      {"file_path": RULES, "edits": ["not an edit"]}):
+            asked = self.hook("PreToolUse", tool_name="Edit", tool_input=given, cwd=str(self.root))
+            self.assertEqual("ask", asked.get("permissionDecision"), given)
+        prose = {"file_path": NEXT, "old_string": "Orders need joins", "new_string": "Orders accepted joins"}
+        self.assertEqual({}, self.tool("PreToolUse", prose))
+
+    def test_hook_works_in_a_worktree(self):
+        self.git("worktree", "add", "-q", str(self.root / ".claude/worktrees/task"), "-b", "task")
+        tree = str(self.root / ".claude/worktrees/task") + "/"
+        for start in (str(self.root), tree):
+            event = {"tool_name": "Edit", "cwd": start}
+            asked = self.hook("PreToolUse", tool_input={"file_path": tree + RULES, "new_string": "x"}, **event)
+            self.assertEqual("ask", asked.get("permissionDecision"), start)
+            shown = self.hook("PostToolUse", start, tool_input={"file_path": tree + "src/orders/api.py"}, **event)
+            self.assertIn("DynamoDB", str(shown))
+
+    def test_hook_shows_a_subagent_what_its_parent_saw(self):
+        event = {"tool_name": "Read", "cwd": str(self.root), "tool_input": {"path": "src/orders/api.py"}}
+        self.assertIn("DynamoDB", str(self.hook("PostToolUse", **event)))
+        self.assertIn("DynamoDB", str(self.hook("PostToolUse", agent_id="a1", **event)))
+        self.assertEqual({}, self.hook("PostToolUse", agent_id="a1", **event))
 
     def test_hook_never_fails_on_unknown_input(self):
         for stdin in ("", "[]", "{}", '{"hook_event_name": "PreToolUse", "tool_input": null}'):

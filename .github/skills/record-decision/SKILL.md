@@ -10,7 +10,7 @@ Write a record only when all of this is true:
 - It will still matter in three months.
 - The code or the framework documentation does not already show it.
 
-If not, write `Decision:` and `Rejected:` lines in the pull request, or nothing.
+If not, write `Decision:` and `Rejected:` lines in the pull request or the commit message, or nothing.
 
 1. Run `python3 docs/project-records/tools/records.py for PATH... NAME...` on the affected paths and the names of the options. If an accepted decision already covers the choice, stop: follow it, or supersede it in step 5.
 2. Run `python3 docs/project-records/tools/records.py new decision SHORT-SLUG`. It prints the new file.

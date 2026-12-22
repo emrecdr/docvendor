@@ -15,4 +15,4 @@ Report problems with evidence. Do not rewrite documents to look current.
 6. For each hard rule marked `review`, look for one real violation and ask whether a check is now possible.
 7. Look for large changes in the log that have no decision. List them. Ask the user for the reasons. Do not guess them.
 8. Draft one entry for `docs/project-records/STORY.md` in the format shown at the top of that file.
-9. Give the user a table with the document, the problem, the evidence and the proposed fix. Apply only the fixes they approve, in a separate pull request.
+9. Give the user a table with the document, the problem, the evidence and the proposed fix. Apply only the fixes they approve, in a separate pull request or commit.

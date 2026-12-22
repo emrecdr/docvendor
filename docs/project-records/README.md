@@ -7,4 +7,4 @@ This folder explains why the project is the way it is. The application does not 
 - `decisions/`, `incidents/`, `lessons/`: one file for each record. The folders appear with the first record.
 - `tools/`: the checker, its test, the templates and the settings.
 
-`AGENTS.md` in the repository root holds the working rules.
+`AGENTS.md` in the repository root says when to read and write the records.

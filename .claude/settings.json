@@ -3,18 +3,18 @@
     "PreToolUse": [
       {
         "matcher": "Edit|Write",
-        "hooks": [{ "type": "command", "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/docs/project-records/tools/records.py\" hook || python \"${CLAUDE_PROJECT_DIR:-.}/docs/project-records/tools/records.py\" hook || true", "timeout": 10 }]
+        "hooks": [{ "type": "command", "command": "python3 \"${CLAUDE_PROJECT_DIR}/docs/project-records/tools/records.py\" hook; python \"${CLAUDE_PROJECT_DIR}/docs/project-records/tools/records.py\" hook; exit 0", "timeout": 10 }]
       }
     ],
     "PostToolUse": [
       {
         "matcher": "Read|Edit|Write",
-        "hooks": [{ "type": "command", "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/docs/project-records/tools/records.py\" hook || python \"${CLAUDE_PROJECT_DIR:-.}/docs/project-records/tools/records.py\" hook || true", "timeout": 10 }]
+        "hooks": [{ "type": "command", "command": "python3 \"${CLAUDE_PROJECT_DIR}/docs/project-records/tools/records.py\" hook; python \"${CLAUDE_PROJECT_DIR}/docs/project-records/tools/records.py\" hook; exit 0", "timeout": 10 }]
       }
     ],
     "Stop": [
       {
-        "hooks": [{ "type": "command", "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/docs/project-records/tools/records.py\" hook || python \"${CLAUDE_PROJECT_DIR:-.}/docs/project-records/tools/records.py\" hook || true", "timeout": 20 }]
+        "hooks": [{ "type": "command", "command": "python3 \"${CLAUDE_PROJECT_DIR}/docs/project-records/tools/records.py\" hook; python \"${CLAUDE_PROJECT_DIR}/docs/project-records/tools/records.py\" hook; exit 0", "timeout": 20 }]
       }
     ]
   }
