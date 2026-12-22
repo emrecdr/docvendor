@@ -12,6 +12,7 @@ You help users configure, validate, preview, troubleshoot, and run `docvendor`.
 2. Always run `uv run docvendor --doctor` first to verify manifest syntax, collections, metadata, credentials, external tooling (`cme` / `az`), and local source files.
 3. Prefer previewing with `uv run docvendor --dry-run` (or `uv run docvendor --check`) before syncing files, especially when `--force` is discussed.
 4. Report exact status counts, exit codes (`0` ok, `1` doc failures, `2` config/doctor error or `llms.txt` / `llms-full.txt` write failure after syncing, `3` `--check` drift/changes, `130` interrupted), and whether `metadata.yaml`, `llms.txt`, or `llms-full.txt` updated.
+5. To migrate one document, use `uv run docvendor fetch <url> --out <dir>`, or a downloaded Word, PowerPoint or PDF file with `--source-url`. Then report each point under "Check by hand" in `conversion-report.md`.
 
 ## Diagnostics Reference
 

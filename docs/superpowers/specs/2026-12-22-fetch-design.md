@@ -149,6 +149,7 @@ The file is validated with Pydantic and `extra="forbid"`, like the other files t
 ### File conversion
 
 - MarkItDown runs with plugins off, through `convert_stream` only. That function reads no URLs.
+- Turn off the usage data of ONNX Runtime, which MarkItDown loads.
 - Images are saved as files under `attachments/`.
 - **Word:** before conversion, repeat merged row values, pad merged columns, mark the first table row as the
   header, and remove hidden text.
@@ -161,9 +162,9 @@ The file is validated with Pydantic and `extra="forbid"`, like the other files t
 | Source | Report |
 |---|---|
 | All | Tables, images, image links without a local file, relative links |
-| Word | Merged cells, removed hidden text, header and footer text, comments, tracked changes, embedded objects, formula count in the file and in `source.md` |
-| PowerPoint | Merged cells, charts and other objects without text, speaker notes that were included |
-| PDF | A fixed note that headings and images are not kept |
+| Word | Merged cells, removed hidden text, header and footer text, comments, tracked changes, embedded objects, formula count in the file and in `source.md`, words of the file that `source.md` does not have |
+| PowerPoint | Merged cells, charts and other objects without text, hidden slides, comments, slide master text, speaker notes that were included, words of the file that `source.md` does not have |
+| PDF | A fixed note that headings and images are not kept, pages without text, unreadable characters |
 | Confluence | Every macro by name and count, except a short list known to convert well; merged cells; number of comments; names of attachments that the page does not use or that failed to download; links that still point to Confluence |
 | Azure DevOps | Images that were not downloaded |
 
@@ -226,7 +227,6 @@ Each step can be used on its own.
 Until docvendor is on Nexus, install it from its Git repository with `uv tool install`. uv then gives docvendor its
 own Python 3.13, so Home's Python version does not matter for the command.
 
-## Assumption to confirm
+## Confirmed assumption
 
-Home's `SECURITY.md` allows MarkItDown for local conversion. The proposal for Home says so, but that file was not
-available here. Step 3 depends on it.
+Home's `SECURITY.md` allows MarkItDown for local conversion. The user confirmed it on 2026-12-22.

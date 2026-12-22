@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable, Generator
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -12,6 +13,7 @@ from docvendor.bootstrap import FetchOptions, run_fetch
 from docvendor.domain.errors import ConfigurationError
 from docvendor.domain.models import SyncStatus
 from tests.confluence_server import ConfluenceServer
+from tests.office_files import make_docx, make_pptx, paragraph, picture, relationships
 
 ORG = "https://dev.azure.com/myorg"
 REPO_API = f"{ORG}/proj/_apis/git/repositories/repo"
@@ -245,6 +247,47 @@ def test_fetch_needs_the_organization_and_a_folder(
     with pytest.raises(ConfigurationError, match="AZURE_DEVOPS_ORG_URL"):
         run_fetch(FetchOptions(URL, out.with_name("new")))
     assert not repo.router.calls
+
+
+def test_fetch_file(repo: FakeRepo, out: Path) -> None:
+    file = Path("Release guideline.docx")
+    links = relationships({"one-image": "file://server/flow.png"})
+    body = paragraph("Hello") + picture('r:link="one-image"')
+    file.write_bytes(make_docx(body, {"word/_rels/document.xml.rels": links}))
+    options = FetchOptions(str(file), out, source_url=SHAREPOINT_URL)
+    report = run_fetch(options)
+
+    assert report.result.status is SyncStatus.CREATED
+    assert (out / "source.md").read_bytes() == b"Hello\n"
+    assert "Images that are not saved" in (out / "conversion-report.md").read_text("utf-8")
+    provenance = json.loads((out / "provenance.json").read_bytes())
+    assert provenance["url"] == SHAREPOINT_URL
+    assert (provenance["source"], provenance["input_file"]) == ("local", file.name)
+    assert provenance["document_id"] == "release-guideline-docx"
+    assert sorted(provenance["tools"]) == ["docvendor", "markitdown"]
+    assert not repo.router.calls
+
+    assert run_fetch(options).result.status is SyncStatus.SKIPPED
+    with pytest.raises(ConfigurationError, match="another document"):
+        run_fetch(replace(options, source_url=f"{SHAREPOINT_URL}?web=1", force=True))
+    file.write_bytes(make_docx(paragraph("Changed")))
+    with pytest.raises(ConfigurationError, match="changed at source"):
+        run_fetch(options)
+    assert run_fetch(replace(options, force=True)).result.status is SyncStatus.UPDATED
+    assert (out / "source.md").read_bytes() == b"Changed\n"
+
+    file.write_bytes(b"damaged")
+    assert run_fetch(replace(options, force=True)).result.status is SyncStatus.FAILED
+    assert (out / "source.md").read_bytes() == b"Changed\n"
+
+
+def test_fetch_file_saves_the_images(repo: FakeRepo, out: Path) -> None:
+    Path("Deck.PPTX").write_bytes(make_pptx())
+    report = run_fetch(FetchOptions("Deck.PPTX", out, source_url=SHAREPOINT_URL))
+    assert report.result.status is SyncStatus.CREATED
+    saved = sorted(name for name in _files(out) if name.startswith("attachments/"))
+    assert saved == ["attachments/deck-pptx/image-1.png", "attachments/deck-pptx/image-2.png"]
+    assert "Image is not saved" not in (out / "conversion-report.md").read_text("utf-8")
 
 
 @pytest.fixture

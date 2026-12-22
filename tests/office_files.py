@@ -1,0 +1,155 @@
+"""Builds small Word, PowerPoint and PDF files for the tests."""
+
+import io
+import struct
+import zipfile
+import zlib
+from collections.abc import Mapping
+
+from pptx import Presentation
+from pptx.chart.data import ChartData
+from pptx.enum.chart import XL_CHART_TYPE
+from pptx.util import Inches
+
+_OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006"
+_PACKAGE = "http://schemas.openxmlformats.org/package/2006"
+_DRAWING = "http://schemas.openxmlformats.org/drawingml/2006"
+_NAMESPACES = " ".join(
+    f'xmlns:{prefix}="{uri}"'
+    for prefix, uri in {
+        "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+        "r": f"{_OFFICE}/relationships",
+        "m": f"{_OFFICE}/math",
+        "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
+        "wp": f"{_DRAWING}/wordprocessingDrawing",
+        "a": f"{_DRAWING}/main",
+        "pic": f"{_DRAWING}/picture",
+        "v": "urn:schemas-microsoft-com:vml",
+    }.items()
+)
+_CONTENT_TYPES = f"""<Types xmlns="{_PACKAGE}/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Default Extension="png" ContentType="image/png"/>
+<Default Extension="emf" ContentType="image/x-emf"/>
+</Types>"""
+
+
+def make_png(red: int) -> bytes:
+    """One pixel. Another value for `red` gives another image."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        checksum = struct.pack(">I", zlib.crc32(kind + data))
+        return struct.pack(">I", len(data)) + kind + data + checksum
+
+    header = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    pixel = zlib.compress(bytes([0, red, 0, 0]))
+    chunks = chunk(b"IHDR", header) + chunk(b"IDAT", pixel) + chunk(b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + chunks
+
+
+def word_xml(root: str, content: str) -> str:
+    """A Word part, for example a header with the root element `hdr`."""
+    return f"<w:{root} {_NAMESPACES}>{content}</w:{root}>"
+
+
+def relationships(targets: Mapping[str, str]) -> str:
+    """The relationships `{id: target}`. The last part of the id is its type: `image`, ..."""
+    items = "".join(
+        f'<Relationship Id="{key}" Type="{_OFFICE}/relationships/{key.rpartition("-")[2]}" '
+        f'Target="{target}"{' TargetMode="External"' if "://" in target else ""}/>'
+        for key, target in targets.items()
+    )
+    return f'<Relationships xmlns="{_PACKAGE}/relationships">{items}</Relationships>'
+
+
+def make_archive(parts: Mapping[str, str | bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in parts.items():
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+def make_docx(body_xml: str, extra_parts: Mapping[str, str | bytes] | None = None) -> bytes:
+    return make_archive(
+        {
+            "[Content_Types].xml": _CONTENT_TYPES,
+            "_rels/.rels": relationships({"officeDocument": "word/document.xml"}),
+            "word/document.xml": word_xml("document", f"<w:body>{body_xml}</w:body>"),
+            **(extra_parts or {}),
+        }
+    )
+
+
+def paragraph(text: str, run_properties: str = "") -> str:
+    properties = f"<w:rPr>{run_properties}</w:rPr>" if run_properties else ""
+    return f'<w:p><w:r>{properties}<w:t xml:space="preserve">{text}</w:t></w:r></w:p>'
+
+
+def picture(attribute: str, alt: str = "Flow") -> str:
+    return (
+        f'<w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="Picture 1" descr="{alt}"/>'
+        f"<a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip {attribute}/></pic:blipFill>"
+        "</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+    )
+
+
+def make_pptx() -> bytes:
+    """Two slides: a table, a chart, notes and two images with one name. The second is hidden."""
+    presentation = Presentation()
+    layout = presentation.slide_layouts[5]  # a title only
+    first = presentation.slides.add_slide(layout)
+    assert first.shapes.title is not None
+    first.shapes.title.text = "Release\vplan"
+    table = first.shapes.add_table(3, 2, Inches(0), Inches(2), Inches(4), Inches(1)).table
+    for row, texts in enumerate((("Role", "Right"), ("Admin", "read"), ("", "write"))):
+        for column, text in enumerate(texts):
+            table.cell(row, column).text = text
+    table.cell(1, 0).merge(table.cell(2, 0))
+    data = ChartData()
+    data.categories = ["Q1", "Q2"]
+    data.add_series("Releases", (3, 5))
+    first.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(0), Inches(3), Inches(4), Inches(2), data
+    )
+    notes = first.notes_slide.notes_text_frame
+    assert notes is not None
+    notes.text = "Say this aloud"
+
+    second = presentation.slides.add_slide(layout)
+    second._element.set("show", "0")
+    for red in (10, 20, 10):
+        picture_shape = second.shapes.add_picture(io.BytesIO(make_png(red)), Inches(0), Inches(0))
+        picture_shape.name = "Picture 1"
+
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+    return buffer.getvalue()
+
+
+def make_pdf(*pages: str) -> bytes:
+    """One page for each text. An empty text gives a page without text, like a scan."""
+    count = len(pages)
+    kids = " ".join(f"{4 + 2 * index} 0 R" for index in range(count))
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {count} >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    for index, text in enumerate(pages):
+        stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET" if text else ""
+        objects += [
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            f"/Resources << /Font << /F1 3 0 R >> >> /Contents {5 + 2 * index} 0 R >>",
+            f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream",
+        ]
+    body = b"%PDF-1.4\n"
+    offsets = []
+    for number, content in enumerate(objects, start=1):
+        offsets.append(len(body))
+        body += f"{number} 0 obj\n{content}\nendobj\n".encode()
+    size = len(objects) + 1
+    table = "".join(f"{offset:010d} 00000 n \n" for offset in offsets)
+    trailer = f"trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{len(body)}\n%%EOF\n"
+    return body + f"xref\n0 {size}\n0000000000 65535 f \n{table}{trailer}".encode()

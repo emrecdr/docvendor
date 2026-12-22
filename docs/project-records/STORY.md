@@ -18,3 +18,10 @@ Format:
 - What we set out to do: keep decisions, rejected options and lessons where every coding agent finds them.
 - What happened: the records system was added. See decision `2026-12-22-project-records`.
 - Where we stand now: the path up to today is not recorded yet.
+
+## 2026-12-22: one document at a time
+- Where we stood: a sync copied whole sets of documents. Nobody saw what a conversion lost.
+- What we set out to do: save one document with its origin and a report, for the migration of documents to a repository.
+- What happened: docvendor runs on Windows too. `docvendor fetch` reads Confluence, Azure DevOps, and Word, PowerPoint and PDF files.
+- What changed our mind: SharePoint gets no connector. See decision `2026-12-22-optional-markitdown`.
+- Where we stand now: it is tested with public documents and pages, not yet with a real migration.

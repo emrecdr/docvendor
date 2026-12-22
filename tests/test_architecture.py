@@ -19,6 +19,10 @@ INFRASTRUCTURE = (
     "subprocess",
     "truststore",
     "confluence_markdown_exporter",
+    "lxml",
+    "markitdown",
+    "pdfplumber",
+    "pptx",
 )
 FORBIDDEN: dict[str, tuple[str, ...]] = {
     "domain": ("docvendor.application", *OUTER, *INFRASTRUCTURE),

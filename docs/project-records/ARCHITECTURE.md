@@ -14,6 +14,6 @@ flowchart LR
     person(["Developer or pipeline"]) -->|"sources.yaml"| tool
     tool -->|"Markdown and metadata.yaml"| repo[("Repository")]
     repo --> agent["Coding agents"]
-    person -->|"docvendor fetch: one URL"| tool
+    person -->|"docvendor fetch: one URL or one downloaded Office or PDF file"| tool
     tool -->|"Markdown, conversion report and provenance.json"| folder[("Folder of one migration")]
 ```

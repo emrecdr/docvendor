@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-`docvendor` (package and CLI command) syncs documentation from Confluence (Cloud & Data Center), Azure DevOps Git repositories, and local Markdown files (`LOCAL_DOCS_ROOT`, manifest-relative `path:`, or `collections:` with `source: local`) into repository-local Markdown files (`sources.yaml` -> `docs/*.md`, `metadata.yaml`, optional `llms.txt`, and optional `llms-full.txt`). Synced `.md` files target AI coding assistants and LLM agents, prioritizing clean semantic Markdown, token efficiency, provenance metadata, and deterministic paths.
+`docvendor` (package and CLI command) syncs documentation from Confluence (Cloud & Data Center), Azure DevOps Git repositories, and local Markdown files (`LOCAL_DOCS_ROOT`, manifest-relative `path:`, or `collections:` with `source: local`) into repository-local Markdown files (`sources.yaml` -> `docs/*.md`, `metadata.yaml`, optional `llms.txt`, and optional `llms-full.txt`). Synced `.md` files target AI coding assistants and LLM agents, prioritizing clean semantic Markdown, token efficiency, provenance metadata, and deterministic paths. `docvendor fetch` saves one document, also a downloaded Word, PowerPoint or PDF file, with its origin and a conversion report.
 
 This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI defaults to `./sources.yaml`, so pass `--sources <file>` when running it here. `docs/` in this repo holds the project's own design docs, not synced output.
 
@@ -24,6 +24,7 @@ uv run docvendor --dry-run                 # preview planned exports/skips/drift
 uv run docvendor                           # run sync
 uv run docvendor --check --format markdown # CI gate (exits 3 on upstream changes or local drift)
 uv run docvendor fetch <url> --out <dir>   # save one document with its origin and a conversion report
+uv run docvendor fetch <file.docx|.pptx|.pdf> --source-url <url> --out <dir>
 
 # Full quality gate (run after code edits)
 uv run ruff format --check .
@@ -64,6 +65,8 @@ Inward-only dependencies are enforced by `tests/test_architecture.py` via AST in
 
 - Without `--force`, `fetch` never replaces a result: unchanged is `SKIPPED`, everything else is a `ConfigurationError`. Another document in the folder stops it even with `--force`.
 - `Manifest.conversion_details` is true only for `fetch`. A source may then add `StagedDocument.findings` for the report. `confluence/page_checks.py` does this for Confluence: it reports every macro that is not in `_SAFE_MACROS`. A check whose request fails becomes a finding, never an error.
+- A downloaded file uses `OfficeFileSource` (`local/office.py`) with source `local`, not a `SOURCE_FACTORIES` entry. MarkItDown is the optional extra `docvendor[office]`: only `office_converter.py` and the modules that it imports may import `markitdown`, `pptx`, `pdfplumber` or `lxml`, and `office.py` imports it inside `export`.
+- `office_converter.py` registers one MarkItDown converter for the file type. The default setup returns garbage for a broken file. It sets `ORT_DISABLE_TELEMETRY` before the import of `markitdown`: keep that order, or ONNX Runtime sends usage data to Microsoft. `word_repair.py` changes the Word XML before the conversion, because MarkItDown drops or moves some content without an error. `_missing_words` compares the words of the file with the result, so an unknown loss is reported too.
 
 Reuse existing shared helpers instead of duplicating logic:
 - `adapters/http.py`: `get_with_retries`, `ensure_ok_response`, `build_ssl_context`, `ssl_cert_file`, `effective_port`, `url_origin`, `REQUEST_TIMEOUT_SECONDS`
@@ -71,6 +74,7 @@ Reuse existing shared helpers instead of duplicating logic:
 - `adapters/filesystem.py`: `atomic_write_bytes`, `ensure_within_root`, `swap_outputs`, `is_file` (treats OS-rejected names as missing)
 - `adapters/markdown_utils.py`: `LineKind`, `parse_frontmatter`, `frontmatter_end_index`, `iter_markdown_lines`, `iter_link_targets`, `is_table_delimiter`, `extract_first_h1`, `strip_html_comment_line`, `split_inline_code`, `LINK_TARGET_TITLE_RE`, `REF_DEF_RE`, `MARKDOWN_LINK_OR_IMAGE_RE`, `LINK_LABEL_PART` / `LINK_DESTINATION_PART` (building blocks for new link regexes), `THEMATIC_BREAK_RE`, `GENERATED_BANNER_PREFIX` (start of the provenance banner comment)
 - `tests/fakes.py`: `FakeSource`, `InMemoryStateRepository`, `FakeDocumentWriter`, `make_remote`, `make_record`
+- `tests/office_files.py`: `make_docx`, `make_pptx`, `make_pdf` and their parts, for small files in memory
 
 ## Code Style & Toolchain Rules
 

@@ -32,6 +32,7 @@ from docvendor.adapters.sources.azure_devops.source import (
     create_azure_devops_source,
 )
 from docvendor.adapters.sources.confluence.source import create_confluence_source
+from docvendor.adapters.sources.local.office import OFFICE_SUFFIXES, OfficeFileSource
 from docvendor.adapters.sources.local.source import LocalSource, create_local_source
 from docvendor.adapters.state_yaml import YamlStateRepository
 from docvendor.adapters.validation import validate_http_url
@@ -396,8 +397,10 @@ _FETCH_OUTPUTS = (
     _PROVENANCE_FILE,
 )
 # Recorded in provenance.json with their versions.
-_CONVERTER_PACKAGES = {SourceKind.CONFLUENCE: ("confluence-markdown-exporter",)}
-_FILE_SUFFIXES = frozenset({".docx", ".pdf", ".pptx"})
+_CONVERTER_PACKAGES = {
+    SourceKind.CONFLUENCE: ("confluence-markdown-exporter",),
+    SourceKind.LOCAL: ("markitdown",),
+}
 _SECRET_QUERY_KEYS = frozenset({"access_token", "sig", "tempauth", "token"})
 
 
@@ -417,7 +420,7 @@ class FetchReport:
     findings: tuple[Finding, ...] = ()
 
 
-def _check_source_url(source_url: str | None) -> None:
+def _checked_source_url(source_url: str | None) -> str:
     """Refuse an address that is unusable as proof of origin, without repeating secrets in it."""
     if source_url is None:
         raise ConfigurationError("A file needs the address of its original: add --source-url")
@@ -433,18 +436,18 @@ def _check_source_url(source_url: str | None) -> None:
             f"--source-url contains an access key ({', '.join(secrets)}), and provenance.json "
             "would record it; copy the address of the page from the browser instead"
         )
+    return source_url
 
 
 def _file_entry(options: FetchOptions) -> DocumentEntry:
     path = Path(options.target)
     if not path.is_file():
         raise ConfigurationError(f"File not found: {path}")
-    if path.suffix.lower() not in _FILE_SUFFIXES:
+    if path.suffix.lower() not in OFFICE_SUFFIXES:
         raise ConfigurationError(
-            f"Cannot convert '{path.suffix}' files; use {', '.join(sorted(_FILE_SUFFIXES))}"
+            f"Cannot convert '{path.suffix}' files; use {', '.join(sorted(OFFICE_SUFFIXES))}"
         )
-    _check_source_url(options.source_url)
-    raise ConfigurationError("fetch cannot convert files yet; use a Confluence or Azure DevOps URL")
+    return DocumentEntry(SourceKind.LOCAL, _checked_source_url(options.source_url), _FETCHED_FILE)
 
 
 def _url_entry(options: FetchOptions) -> DocumentEntry:
@@ -534,7 +537,11 @@ def _check_again(
 
 
 def _fetch_into(
-    out: Path, source: DocumentSource, entry: DocumentEntry, manifest: Manifest
+    out: Path,
+    source: DocumentSource,
+    entry: DocumentEntry,
+    manifest: Manifest,
+    input_file: str | None,
 ) -> FetchReport:
     """Build the result in a temporary folder inside `out`, then swap it in."""
     converters = _CONVERTER_PACKAGES.get(entry.source, ())
@@ -552,6 +559,7 @@ def _fetch_into(
                 writer=LocalDocumentWriter(new_dir),
                 state_repository=ProvenanceRepository(
                     new_dir / _PROVENANCE_FILE,
+                    input_file=input_file,
                     tools={name: version(name) for name in ("docvendor", *converters)},
                 ),
                 processors=[AgentMarkdownProcessor(), report],
@@ -590,8 +598,11 @@ def run_fetch(options: FetchOptions) -> FetchReport:
         conversion_details=True,
     )
     with ExitStack() as stack:
-        source = SOURCE_FACTORIES[entry.source](
-            stack, manifest, use_system_ca=options.use_system_ca
+        input_file = Path(options.target) if entry.source is SourceKind.LOCAL else None
+        source = (
+            SOURCE_FACTORIES[entry.source](stack, manifest, use_system_ca=options.use_system_ca)
+            if input_file is None
+            else OfficeFileSource(input_file)
         )
         source.validate(entry)
         if previous is not None:
@@ -607,4 +618,6 @@ def run_fetch(options: FetchOptions) -> FetchReport:
                 return FetchReport(_check_again(source, recorded, record, options.out), options.out)
             entry = recorded
             manifest = replace(manifest, entries=(entry,))
-        return _fetch_into(options.out, source, entry, manifest)
+        return _fetch_into(
+            options.out, source, entry, manifest, input_file.name if input_file else None
+        )

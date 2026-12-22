@@ -28,6 +28,7 @@ Teams keep architecture docs, runbooks, and service guides scattered across Conf
 - **Fast, zero-noise incremental syncs:** Checks lightweight remote metadata ("heartbeat") or content/asset SHA-256 hashes first and skips unchanged pages without re-exporting. `metadata.yaml` is only rewritten when something actually changes.
 - **Built for AI coding agents:** Strips Confluence chrome and noise (breadcrumbs, review comments, TOC/empty-anchor tags, `<font>`, `<mark>`, base64 image blobs, duplicate frontmatter properties, space-padded tables), normalizes Unicode whitespace and Azure DevOps macros (`[[_TOC_]]`, `::: mermaid`), rewrites internal cross-links to relative local `.md` paths, and optionally emits provenance frontmatter, `llms.txt`, and `llms-full.txt`.
 - **Safe by default:** Atomic file and asset installs, SHA-256 local-edit drift detection, origin/path-traversal guards, `--doctor` pre-flight validation, and `--check` CI freshness gates.
+- **Traceable migrations:** `docvendor fetch` saves one Confluence page, Azure DevOps file, or downloaded Word, PowerPoint or PDF file, with its origin and a report of what the conversion lost.
 - **Frictionless Azure DevOps auth:** Uses your existing Azure CLI login (`az login`) by default locally or workload identity federation (`AzureCLI@2`) in pipelines—no PAT required unless you want one.
 
 ### How It Works
@@ -69,6 +70,11 @@ Go from zero to synced local documentation in 5 steps.
 
   # Or run directly without global install:
   uv run --project /path/to/docvendor docvendor --sources ./sources.yaml --doctor
+  ```
+
+  To convert Word, PowerPoint and PDF files with `docvendor fetch`, install the optional packages too:
+  ```bash
+  uv tool install --python 3.13 "/path/to/docvendor[office]"
   ```
 
 ### 2. Configure credentials (for the source(s) you use)
@@ -339,16 +345,19 @@ uv run docvendor --format json
 
 ```bash
 docvendor fetch "https://dev.azure.com/myorg/myproj/_git/myrepo?path=/docs/guide.md" --out .local/migration/guide
+
+# A downloaded file: --source-url records where the original is
+docvendor fetch "Release guideline.docx" --source-url "https://contoso.sharepoint.com/sites/home/Release%20guideline.docx" --out .local/migration/release
 ```
 
 | File                     | Content                                                                                     |
 | ------------------------ | ------------------------------------------------------------------------------------------- |
 | `source.md`            | The document as Markdown                                                                    |
-| `attachments/`         | The images and files that a Confluence page uses                                           |
+| `attachments/`         | The images of the document, and the files that a Confluence page uses                       |
 | `conversion-report.md` | What to check by hand, such as images that were not saved and links to other documents      |
 | `provenance.json`      | The URL, the revision, the time, the SHA-256 of `source.md` and the versions of the tools |
 
-`fetch` reads Confluence pages and Azure DevOps Git files, with the [credentials](#2-configure-credentials-for-the-sources-you-use) of the sync. Downloaded Word, PowerPoint and PDF files are not supported yet. For Azure DevOps, set `AZURE_DEVOPS_ORG_URL` first: `fetch` sends your token only to that organization.
+`fetch` reads Confluence pages and Azure DevOps Git files, with the [credentials](#2-configure-credentials-for-the-sources-you-use) of the sync. For Azure DevOps, set `AZURE_DEVOPS_ORG_URL` first: `fetch` sends your token only to that organization.
 
 For a Confluence page, the report also lists:
 
@@ -383,6 +392,20 @@ When you run it again for the same folder:
 Other files in the folder always stay. A failed fetch keeps the earlier result.
 
 From Python, call `run_fetch(FetchOptions(target, out))` from `docvendor.bootstrap`.
+
+#### Word, PowerPoint and PDF Files
+
+`fetch` converts a downloaded `.docx`, `.pptx` or `.pdf` file on your computer. It sends nothing to a server and does not open links in the file. It also turns off the usage data that ONNX Runtime, a package that MarkItDown needs, sends to Microsoft by default. The conversion needs the optional packages of `docvendor[office]`, see [Install](#1-install).
+
+`fetch` repairs a Word file before the conversion: it repeats the value of merged rows, adds empty cells for merged columns, removes hidden text and accepts tracked changes.
+
+| File       | The report lists                                                                                                          |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Word       | Merged cells, tables inside a cell, hidden text, tracked changes, comments, page header and footer text, formulas, charts, diagrams, embedded files, images that were not saved |
+| PowerPoint | Merged cells, hidden slides, speaker notes, comments, text of the slide master, charts, diagrams, embedded files, formulas |
+| PDF        | A fixed note, because headings, lists and images are not kept; pages without text; characters that cannot be read          |
+
+For Word and PowerPoint, the report also names words of the file that are missing in `source.md`. A PDF without text fails, because it is probably a scan. A file with a password fails too: save a copy without the password first.
 
 ### Exit Codes
 
@@ -546,7 +569,7 @@ This repository includes workspace settings ([.vscode/](.vscode/)), GitHub Copil
 
 - **Copilot Instructions:** [.github/copilot-instructions.md](.github/copilot-instructions.md) and path-scoped rules under [.github/instructions/](.github/instructions/)
 - **Custom Agents:** [.github/agents/](.github/agents/) (`Docs Sync Operator`, read-only `Architecture Reviewer`, `Source Implementer`)
-- **Skills & Prompts:** [.github/skills/](.github/skills/) (`/docvendor-workflow`, `/add-document-source`, `/quality-gate`) and [.github/prompts/](.github/prompts/) (`/add-manifest-entry`)
+- **Skills & Prompts:** [.github/skills/](.github/skills/) (`/docvendor-workflow`, `/add-document-source`, `/quality-gate`, `/record-decision`, `/record-problem`, `/audit-records`) and [.github/prompts/](.github/prompts/) (`/add-manifest-entry`)
 - **Claude Code:** [CLAUDE.md](CLAUDE.md) *(with `CLAUDE.local.md` gitignored for personal overrides)*
 
 Further design & planning docs:
@@ -554,3 +577,5 @@ Further design & planning docs:
 - [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)
 - [docs/IMPROVEMENTS_AND_HARDENING.md](docs/IMPROVEMENTS_AND_HARDENING.md)
 - [docs/ARCHITECTURE_AND_PRODUCT_AUDIT.md](docs/ARCHITECTURE_AND_PRODUCT_AUDIT.md)
+- [docs/superpowers/](docs/superpowers/) — the designs and plans of Windows support and `docvendor fetch`
+- [docs/project-records/](docs/project-records/README.md) — why the project is the way it is: hard rules, decisions and rejected options
