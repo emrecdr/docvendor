@@ -23,6 +23,7 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
   - `uv run docvendor --check --format markdown` (CI drift/freshness gate; exits `3` on drift or updates)
   - `uv run docvendor fetch <url> --out <dir>` (save one document with its origin and a conversion report)
   - `uv run docvendor fetch <file.docx|.pptx|.pdf> --source-url <url> --out <dir>` (the same for a downloaded file)
+  - `uv run docvendor status <file-or-dir>...` (check if the originals of fetched documents changed; exits `3`)
 
 ## Architecture (Inward Dependencies Only)
 
@@ -31,8 +32,8 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 1. `src/docvendor/domain/` — frozen dataclasses (`slots=True`; `SyncState` is the one mutable aggregate), pure rules (`decide()`), and `SyncError` hierarchy (`ConfigurationError`, `RemoteDocumentError`, `ExportError`). **Stdlib only (no `subprocess`); never imports `application/`.**
 2. `src/docvendor/application/` — `typing.Protocol` ports (`DocumentSource`, `DocumentProcessor`, `DocumentWriter`, `StateRepository`), `SyncService`, `manifest_ops`. **Imports `domain/` and stdlib only (no `subprocess`).**
 3. `src/docvendor/adapters/` — YAML manifest/state loaders, atomic filesystem & root-containment helpers, shared HTTP retries/TLS/origin helpers, Markdown hygiene/provenance/cross-link processors, `llms.txt` / `llms-full.txt` writer, and source adapters (`sources/confluence/`, `sources/azure_devops/`, `sources/local/`).
-4. `src/docvendor/bootstrap.py` — composition root (`SOURCE_FACTORIES`, `ExitStack`, `run_doctor`, `run_sync`, `run_fetch`), and the input and overwrite rules of `fetch`.
-5. `src/docvendor/cli.py` — Typer CLI, logging, Table/JSON/Markdown output, SIGTERM handling, exit codes (`0` ok, `1` any `FAILED` document — takes precedence over `3`, `2` `ConfigurationError`, failed `--doctor`, or `llms.txt` / `llms-full.txt` write failure after a sync (summary still printed), `3` `--check` found changes or drift, `130` SIGINT/SIGTERM).
+4. `src/docvendor/bootstrap.py` — composition root (`SOURCE_FACTORIES`, `ExitStack`, `run_doctor`, `run_sync`, `run_fetch`, `run_status`), the input and overwrite rules of `fetch`, and the checks of `status`.
+5. `src/docvendor/cli.py` — Typer CLI, logging, Table/JSON/Markdown output, SIGTERM handling, exit codes (`0` ok, `1` any `FAILED` document — takes precedence over `3`, `2` `ConfigurationError`, failed `--doctor`, or `llms.txt` / `llms-full.txt` write failure after a sync (summary still printed), `3` `--check` found changes or drift, or `status` found a changed or missing original, `130` SIGINT/SIGTERM).
 
 ## Sync Pipeline
 
@@ -46,6 +47,7 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 - `content_sha256` hashes post-processor output and records carry no processor version: changing processor output does not re-export unchanged docs; regenerate with `--force`.
 
 - `docvendor fetch` (`run_fetch`) runs the same `SyncService` for one entry, with `ProvenanceRepository` as its state and `AgentMarkdownProcessor` -> `ConversionReportProcessor`. It never replaces a result without `--force`. `swap_outputs` removes `provenance.json` first and moves it in last, because it marks a complete result. `confluence/page_checks.py` reports what a Confluence page loses; a check whose request fails becomes a finding.
+- `docvendor status` (`run_status`) compares `provenance.json` files with their sources through `fetch_remote` and `decide()`, and writes nothing. The recorded URL is not trusted: it passes `_url_entry` and `validate` before a request. A problem with one document is a `FAILED` result. HTTP 404 raises `DocumentNotFoundError`, a `RemoteDocumentError`.
 - `docvendor fetch <file.docx|.pptx|.pdf> --source-url <url>` uses `OfficeFileSource` (`local/office.py`). MarkItDown is the optional extra `docvendor[office]`: only `local/office_converter.py` and the modules that it imports may import `markitdown`, `pptx`, `pdfplumber` or `lxml`. `office_converter.py` sets `ORT_DISABLE_TELEMETRY` before it imports `markitdown`; keep that order. `word_repair.py` changes the Word XML before the conversion, `word_styles.py` reads what a paragraph gets from its style, and `conversion_report.missing_words` reports words that the result does not have.
 
 ## Engineering & Security Guardrails

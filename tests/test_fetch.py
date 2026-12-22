@@ -9,9 +9,9 @@ import httpx
 import pytest
 import respx
 
-from docvendor.bootstrap import FetchOptions, run_fetch
+from docvendor.bootstrap import FetchOptions, StatusOptions, run_fetch, run_status
 from docvendor.domain.errors import ConfigurationError
-from docvendor.domain.models import SyncStatus
+from docvendor.domain.models import OriginStatus, SyncStatus
 from tests.confluence_server import ConfluenceServer
 from tests.office_files import make_docx, make_pptx, paragraph, picture, relationships
 
@@ -196,6 +196,19 @@ def test_a_broken_symlink_is_not_replaced_without_force(
     with pytest.raises(ConfigurationError, match=r"source\.md"):
         run_fetch(FetchOptions(URL, out))
     assert (out / "source.md").is_symlink()
+
+
+def test_status_reads_the_record_of_a_fetch(repo: FakeRepo, out: Path) -> None:
+    def _status() -> OriginStatus:
+        (result,) = run_status(StatusOptions((out.parent,))).results
+        return result.status
+
+    run_fetch(FetchOptions(URL, out))
+    assert _status() is OriginStatus.UNCHANGED
+    repo.revision = "sha-2"
+    assert _status() is OriginStatus.CHANGED
+    repo.router.get(f"{REPO_API}/items").mock(return_value=httpx.Response(404))
+    assert _status() is OriginStatus.NOT_FOUND
 
 
 def test_a_document_that_cannot_be_checked_fails(repo: FakeRepo, out: Path) -> None:

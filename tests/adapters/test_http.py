@@ -17,7 +17,13 @@ from docvendor.adapters.http import (
     parse_retry_after,
     ssl_cert_file,
 )
-from docvendor.domain.errors import ConfigurationError, RemoteDocumentError
+from docvendor.domain.errors import (
+    ConfigurationError,
+    DocumentNotFoundError,
+    ExportError,
+    RemoteDocumentError,
+    SyncError,
+)
 
 
 def test_backoff_seconds_equal_jitter_bounds() -> None:
@@ -142,3 +148,19 @@ def test_ensure_ok_response() -> None:
             redirect_hint="check URL",
             error_cls=RemoteDocumentError,
         )
+
+
+def test_only_a_missing_document_is_not_found() -> None:
+    def _error(status_code: int, error_cls: type[SyncError]) -> type[BaseException]:
+        with pytest.raises(error_cls) as raised:
+            ensure_ok_response(
+                httpx.Response(status_code),
+                status_messages={},
+                redirect_hint="",
+                error_cls=error_cls,
+            )
+        return raised.type
+
+    assert _error(404, RemoteDocumentError) is DocumentNotFoundError
+    assert _error(403, RemoteDocumentError) is RemoteDocumentError
+    assert _error(404, ExportError) is ExportError

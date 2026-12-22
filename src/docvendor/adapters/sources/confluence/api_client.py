@@ -32,8 +32,8 @@ from docvendor.adapters.sources.confluence.url_parser import (
     PageRef,
     SpaceTitleRef,
 )
-from docvendor.domain.errors import RemoteDocumentError
-from docvendor.domain.models import RemoteDocument
+from docvendor.domain.errors import DocumentNotFoundError, RemoteDocumentError
+from docvendor.domain.models import CURRENT_STATE, RemoteDocument
 
 _LIST_PAGE_SIZE = 100
 _MAX_LIST_PAGES = 100  # stops a server that repeats the same results
@@ -53,6 +53,7 @@ class _ConfluencePage(BaseModel):
     page_id: str = Field(alias="id")
     title: str
     version: _PageVersion
+    status: str | None = None
 
     def to_remote(self) -> RemoteDocument:
         return RemoteDocument(
@@ -60,6 +61,7 @@ class _ConfluencePage(BaseModel):
             title=self.title,
             revision=str(self.version.number),
             last_modified=self.version.timestamp.astimezone(UTC),
+            state=self.status or CURRENT_STATE,
         )
 
 
@@ -211,7 +213,7 @@ class ConfluenceApiClient:
         )
         search = _parse(_DataCenterSearch, data)
         if not search.results:
-            raise RemoteDocumentError(f"page '{ref.title}' not found in space {ref.space_key}")
+            raise DocumentNotFoundError(f"page '{ref.title}' not found in space {ref.space_key}")
         return search.results[0].to_remote()
 
     def _get_json(self, path: str, params: Mapping[str, str | list[str]] | None = None) -> object:

@@ -4,7 +4,7 @@ import logging
 import os
 import re
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from importlib.metadata import version
@@ -45,9 +45,15 @@ from docvendor.application.manifest_ops import (
 )
 from docvendor.application.ports import DocumentProcessor, DocumentSource
 from docvendor.application.sync_service import SyncService
-from docvendor.domain.change_detection import Action, decide
-from docvendor.domain.errors import ConfigurationError, ExportError, RemoteDocumentError
+from docvendor.domain.change_detection import Action, Decision, decide
+from docvendor.domain.errors import (
+    ConfigurationError,
+    DocumentNotFoundError,
+    ExportError,
+    RemoteDocumentError,
+)
 from docvendor.domain.models import (
+    CURRENT_STATE,
     DoctorCheck,
     DoctorReport,
     DocumentEntry,
@@ -55,6 +61,8 @@ from docvendor.domain.models import (
     Finding,
     FindingKind,
     Manifest,
+    OriginStatus,
+    RemoteDocument,
     SourceKind,
     SyncRecord,
     SyncReport,
@@ -391,6 +399,7 @@ _FETCHED_FILE = PurePosixPath("source.md")
 _FETCHED_ATTACHMENTS = PurePosixPath("attachments")
 _REPORT_FILE = "conversion-report.md"
 _PROVENANCE_FILE = "provenance.json"
+_TEMP_PREFIX = ".docvendor-"
 # The last one marks a complete result (see swap_outputs).
 _FETCH_OUTPUTS = (
     _FETCHED_FILE.name,
@@ -459,10 +468,16 @@ def _file_entry(options: FetchOptions) -> DocumentEntry:
     return DocumentEntry(SourceKind.LOCAL, _checked_source_url(options.source_url), _FETCHED_FILE)
 
 
-def _url_entry(options: FetchOptions) -> DocumentEntry:
-    url = options.target
-    if options.source_url is not None:
-        raise ConfigurationError("--source-url is only for a downloaded file, not for a URL")
+def _require_own_organization() -> None:
+    if azure_devops_org_url() is None:
+        raise ConfigurationError(
+            "Set a valid AZURE_DEVOPS_ORG_URL first, so that the access token goes only to "
+            "your own organization"
+        )
+
+
+def _url_entry(url: str) -> DocumentEntry:
+    """Choose the source of `url`. The URL can come from an AI agent or a pull request."""
     try:
         parts = urlsplit(url)
         host = parts.hostname or ""
@@ -483,18 +498,16 @@ def _url_entry(options: FetchOptions) -> DocumentEntry:
         )
     if "/_git/" not in parts.path:
         return DocumentEntry(SourceKind.CONFLUENCE, url, _FETCHED_FILE)
-    if azure_devops_org_url() is None:
-        raise ConfigurationError(
-            "fetch needs a valid AZURE_DEVOPS_ORG_URL, so that the access token goes only to "
-            "your own organization"
-        )
+    _require_own_organization()
     return DocumentEntry(SourceKind.AZURE_DEVOPS, url, _FETCHED_FILE)
 
 
 def _fetch_entry(options: FetchOptions) -> DocumentEntry:
-    if options.target.lower().startswith(("http://", "https://")):
-        return _url_entry(options)
-    return _file_entry(options)
+    if not options.target.lower().startswith(("http://", "https://")):
+        return _file_entry(options)
+    if options.source_url is not None:
+        raise ConfigurationError("--source-url is only for a downloaded file, not for a URL")
+    return _url_entry(options.target)
 
 
 def _previous_fetch(out: Path, *, force: bool) -> tuple[str, SyncRecord] | None:
@@ -535,6 +548,17 @@ def _is_same_document(
     return source.canonical_key(recorded) == source.canonical_key(entry)
 
 
+def _compare(remote: RemoteDocument, record: SyncRecord) -> Decision:
+    """Compare only the source with the record, not the files on disk."""
+    return decide(
+        remote=remote,
+        record=record,
+        destination=record.destination,
+        destination_exists=True,
+        force=False,
+    )
+
+
 def _check_again(
     source: DocumentSource, entry: DocumentEntry, record: SyncRecord, out: Path
 ) -> DocumentResult:
@@ -544,13 +568,7 @@ def _check_again(
     except RemoteDocumentError as exc:
         logger.error("Cannot check %s: %s", entry.url, exc)
         return DocumentResult(entry.url, entry.destination, SyncStatus.FAILED, str(exc))
-    decision = decide(
-        remote=remote,
-        record=record,
-        destination=record.destination,
-        destination_exists=True,
-        force=False,
-    )
+    decision = _compare(remote, record)
     if decision.action is not Action.SKIP:
         raise ConfigurationError(
             f"{entry.url}: {decision.reason}; fetch it into a new folder to compare both "
@@ -576,7 +594,7 @@ def _fetch_into(
         out.mkdir(parents=True, exist_ok=True)
         # A virus scanner can block the removal on Windows. The result is complete by then.
         with tempfile.TemporaryDirectory(
-            dir=out, prefix=".docvendor-", ignore_cleanup_errors=True
+            dir=out, prefix=_TEMP_PREFIX, ignore_cleanup_errors=True
         ) as tmp:
             new_dir = Path(tmp)
             service = SyncService(
@@ -641,3 +659,117 @@ def run_fetch(options: FetchOptions) -> FetchReport:
                 return FetchReport(_check_again(source, recorded, record, options.out), options.out)
             manifest = replace(manifest, entries=(recorded,))
         return _fetch_into(options.out, source, manifest, input_file.name if input_file else None)
+
+
+@dataclass(frozen=True, slots=True)
+class StatusOptions:
+    paths: tuple[Path, ...]  # provenance.json files, or folders to search for them
+    use_system_ca: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class OriginResult:
+    file: Path
+    status: OriginStatus
+    title: str = ""
+    message: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class StatusReport:
+    results: tuple[OriginResult, ...]
+
+    @property
+    def has_failures(self) -> bool:
+        return any(result.status is OriginStatus.FAILED for result in self.results)
+
+    @property
+    def has_changes(self) -> bool:
+        changes = {OriginStatus.CHANGED, OriginStatus.INACTIVE, OriginStatus.NOT_FOUND}
+        return any(result.status in changes for result in self.results)
+
+
+def _provenance_files(path: Path) -> Iterator[Path]:
+    """Yield `path` itself, or the records in that folder."""
+    if is_file(path):
+        yield path
+        return
+
+    def _stop(error: OSError) -> None:
+        raise ConfigurationError(f"Cannot search for {_PROVENANCE_FILE}: {error}") from error
+
+    for folder, folders, names in path.walk(on_error=_stop):
+        # `fetch` keeps the old files in such a folder after an error.
+        folders[:] = sorted(name for name in folders if not name.startswith(_TEMP_PREFIX))
+        if _PROVENANCE_FILE in names:
+            yield folder / _PROVENANCE_FILE
+
+
+def _load_record(file: Path) -> tuple[str, SyncRecord] | ConfigurationError:
+    try:
+        records = ProvenanceRepository(file).load().records
+    except ConfigurationError as exc:
+        return exc
+    return next(iter(records.items()), ConfigurationError(f"{file} does not exist any more"))
+
+
+def _origin_sources(
+    kinds: Iterable[SourceKind], stack: ExitStack, *, use_system_ca: bool
+) -> dict[SourceKind, DocumentSource]:
+    if SourceKind.AZURE_DEVOPS in kinds:
+        _require_own_organization()
+    manifest = Manifest(entries=(), attachments_dir=_FETCHED_ATTACHMENTS)
+    return {
+        kind: SOURCE_FACTORIES[kind](stack, manifest, use_system_ca=use_system_ca) for kind in kinds
+    }
+
+
+def _check_origin(
+    url: str, record: SyncRecord, sources: Mapping[SourceKind, DocumentSource]
+) -> tuple[OriginStatus, str]:
+    if record.source is SourceKind.LOCAL:
+        return OriginStatus.NOT_CHECKED, "a downloaded file; compare it with the original by hand"
+    try:
+        entry = _url_entry(url)
+        if entry.source is not record.source:
+            raise ConfigurationError(f"The URL does not fit the source '{record.source}'")
+        source = sources[record.source]
+        source.validate(entry)
+        remote = source.fetch_remote(entry)
+    except DocumentNotFoundError as exc:
+        return OriginStatus.NOT_FOUND, str(exc)
+    except (ConfigurationError, RemoteDocumentError) as exc:
+        return OriginStatus.FAILED, str(exc)
+    if remote.state != CURRENT_STATE:
+        return OriginStatus.INACTIVE, f"the page is {remote.state}"
+    decision = _compare(remote, record)
+    if decision.action is Action.SKIP:
+        return OriginStatus.UNCHANGED, ""
+    return OriginStatus.CHANGED, decision.reason
+
+
+def run_status(options: StatusOptions) -> StatusReport:
+    """Check the originals of fetched documents. It writes nothing.
+
+    Raises ConfigurationError for user errors. A problem with one document is in its result.
+    """
+    loaded: dict[Path, tuple[str, SyncRecord] | ConfigurationError] = {}
+    for path in options.paths:
+        files = list(_provenance_files(path))
+        if not files:
+            raise ConfigurationError(f"No {_PROVENANCE_FILE} found: {path}")
+        loaded |= {file: _load_record(file) for file in files if file not in loaded}
+    kinds = {found[1].source for found in loaded.values() if isinstance(found, tuple)}
+    results = []
+    with ExitStack() as stack:
+        sources = _origin_sources(
+            kinds - {SourceKind.LOCAL}, stack, use_system_ca=options.use_system_ca
+        )
+        for file, found in loaded.items():
+            if isinstance(found, ConfigurationError):
+                results.append(OriginResult(file, OriginStatus.FAILED, message=str(found)))
+                continue
+            url, record = found
+            status, message = _check_origin(url, record, sources)
+            results.append(OriginResult(file, status, record.title, message))
+    return StatusReport(tuple(results))

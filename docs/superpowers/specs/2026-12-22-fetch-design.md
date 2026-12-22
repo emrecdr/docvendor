@@ -15,14 +15,13 @@ Home stays the single source of truth. `fetch` is a one-off import, not a sync.
 
 - One command fetches one document into a folder. No `sources.yaml` or `metadata.yaml` is needed.
 - The person who migrates sees everything that conversion lost or changed.
-- `provenance.json` holds enough data to detect a later change at the source. The `diff` design decides which
-  old version it compares.
+- `provenance.json` holds enough data to detect a later change at the source.
 - Home can call the same feature as a Python function when it runs Python 3.13. The command works without that.
 
 ## Not included
 
 - A SharePoint connector. SharePoint files are downloaded by hand first (option A, chosen by the user).
-- `status` and `diff`. They are the next step.
+- `status`. It has [its own design](2026-12-22-status-design.md), which also says why there is no `diff` command.
 - Home frontmatter, `repos.yaml`, secret scanning and the "Restricted" policy. Home owns these.
 - Folder fetches. A local clone with `collections` already covers them.
 

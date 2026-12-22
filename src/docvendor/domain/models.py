@@ -89,6 +89,9 @@ def _is_aware(dt: datetime) -> bool:
     return dt.tzinfo is not None and dt.utcoffset() is not None
 
 
+CURRENT_STATE = "current"
+
+
 @dataclass(frozen=True, slots=True)
 class RemoteDocument:
     """Lightweight remote metadata used for change detection (no content)."""
@@ -98,10 +101,22 @@ class RemoteDocument:
     revision: str  # Confluence: version number as text; Git sources: commit/object id
     last_modified: datetime | None  # timezone-aware UTC; None if the source has no timestamp
     content_addressed: bool = False  # True when revision hashes exact file bytes (e.g. Git SHA-1)
+    state: str = CURRENT_STATE  # Confluence also has "archived" and "trashed", for example
 
     def __post_init__(self) -> None:
         if self.last_modified is not None and not _is_aware(self.last_modified):
             raise ValueError("last_modified must be timezone-aware")
+
+
+class OriginStatus(StrEnum):
+    """What `docvendor status` found out about the original of a fetched document."""
+
+    UNCHANGED = "UNCHANGED"
+    CHANGED = "CHANGED"
+    INACTIVE = "INACTIVE"
+    NOT_FOUND = "NOT_FOUND"
+    NOT_CHECKED = "NOT_CHECKED"
+    FAILED = "FAILED"
 
 
 class FindingKind(StrEnum):

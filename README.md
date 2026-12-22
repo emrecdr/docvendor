@@ -28,7 +28,7 @@ Teams keep architecture docs, runbooks, and service guides scattered across Conf
 - **Fast, zero-noise incremental syncs:** Checks lightweight remote metadata ("heartbeat") or content/asset SHA-256 hashes first and skips unchanged pages without re-exporting. `metadata.yaml` is only rewritten when something actually changes.
 - **Built for AI coding agents:** Strips Confluence chrome and noise (breadcrumbs, review comments, TOC/empty-anchor tags, `<font>`, `<mark>`, base64 image blobs, duplicate frontmatter properties, space-padded tables), normalizes Unicode whitespace and Azure DevOps macros (`[[_TOC_]]`, `::: mermaid`), rewrites internal cross-links to relative local `.md` paths, and optionally emits provenance frontmatter, `llms.txt`, and `llms-full.txt`.
 - **Safe by default:** Atomic file and asset installs, SHA-256 local-edit drift detection, origin/path-traversal guards, `--doctor` pre-flight validation, and `--check` CI freshness gates.
-- **Traceable migrations:** `docvendor fetch` saves one Confluence page, Azure DevOps file, or downloaded Word, PowerPoint or PDF file, with its origin and a report of what the conversion lost.
+- **Traceable migrations:** `docvendor fetch` saves one Confluence page, Azure DevOps file, or downloaded Word, PowerPoint or PDF file, with its origin and a report of what the conversion lost. `docvendor status` later tells you if an original changed.
 - **Frictionless Azure DevOps auth:** Uses your existing Azure CLI login (`az login`) by default locally or workload identity federation (`AzureCLI@2`) in pipelines—no PAT required unless you want one.
 
 ### How It Works
@@ -394,6 +394,17 @@ Other files in the folder always stay. A failed fetch keeps the earlier result. 
 
 From Python, call `run_fetch(FetchOptions(target, out))` from `docvendor.bootstrap`.
 
+#### See What Changed at the Source
+
+Fetch the document again into a new folder, and let Git compare both versions:
+
+```bash
+docvendor fetch "https://dev.azure.com/myorg/myproj/_git/myrepo?path=/docs/guide.md" --out .local/migration/guide-new
+git diff --no-index .local/migration/guide/source.md .local/migration/guide-new/source.md
+```
+
+For a downloaded file, download it again first and use the same `--source-url`. Keep the first `source.md` as it is and edit a copy, or the comparison also shows your own edits. A newer version of docvendor can convert the same content differently; `provenance.json` names the versions that were used.
+
 #### Word, PowerPoint and PDF Files
 
 `fetch` converts a downloaded `.docx`, `.pptx` or `.pdf` file on your computer. It sends nothing to a server and does not open links in the file. It also turns off the usage data that ONNX Runtime, a package that MarkItDown needs, sends to Microsoft by default. The conversion needs the optional packages of `docvendor[office]`, see [Install](#1-install).
@@ -408,14 +419,47 @@ From Python, call `run_fetch(FetchOptions(target, out))` from `docvendor.bootstr
 
 For Word and PowerPoint, the report also names words of the file that are missing in `source.md`. A PDF without text fails, because it is probably a scan. A file with a password fails too: save a copy without the password first.
 
+### Check the Originals Later
+
+After a migration, the original often stays online for some time. `docvendor status` finds out if somebody changed it since. It needs only the `provenance.json` files, so you can keep these small files in Git and leave the rest out:
+
+```bash
+docvendor status migration/                    # every provenance.json in this folder and below
+docvendor status migration/MIG-001.json        # one file, with any name
+```
+
+```text
+Status of the originals
+STATUS       FILE                               DETAILS
+UNCHANGED    migration/MIG-001/provenance.json  Deployment guide
+CHANGED      migration/MIG-002/provenance.json  Release steps: changed at source (revision 7 -> 9)
+NOT_CHECKED  migration/MIG-003/provenance.json  Release guideline: a downloaded file; compare it with the original by hand
+```
+
+| Status          | Meaning                                                                                  | Exit code |
+| --------------- | ---------------------------------------------------------------------------------------- | --------- |
+| `UNCHANGED`   | The original has the recorded revision                                                   | `0`     |
+| `NOT_CHECKED` | The document came from a downloaded file, for example from SharePoint                    | `0`     |
+| `CHANGED`     | The original has another revision; see [what changed](#see-what-changed-at-the-source)     | `3`     |
+| `INACTIVE`    | Confluence says that the page is not current, for example archived or in the trash       | `3`     |
+| `NOT_FOUND`   | The page or file was deleted or moved, or you have no access: the servers do not say which | `3`     |
+| `FAILED`      | The check did not work: network, login, a broken file, or a URL on another server        | `1`     |
+
+- A failed check (`1`) comes before a change (`3`). One problem does not hide the results of the other documents.
+- The command writes nothing. It accepts `--format`, `--use-system-ca` and `--verbose`, and needs the same settings as `fetch`.
+- A document stays `CHANGED` until you replace its `provenance.json` with the one of a new `fetch`.
+- A change to only an image or a comment stays unnoticed. An Azure DevOps URL with a commit or a tag names a fixed version and shows no later change: fetch from the URL of the branch.
+
+From Python, call `run_status(StatusOptions((path,)))` from `docvendor.bootstrap`.
+
 ### Exit Codes
 
 | Code    | Meaning                                                                                                             |
 | ------- | ------------------------------------------------------------------------------------------------------------------- |
 | `0`   | No document failed: all were created, updated, skipped, or drifted (`DRIFTED` changes the exit code only under `--check`), or `--doctor` passed |
-| `1`   | At least one document `FAILED` (also under `--dry-run` / `--check`); takes precedence over an index write failure (`2`) and over `3` |
-| `2`   | Configuration or pre-flight error (manifest, environment, metadata, missing `cme`/`az`, failed `--doctor`, or no entry matched `--source` / `--only`), `fetch` stopped instead of replacing a result, or documents synced but `llms.txt`/`llms-full.txt` could not be written (the summary is still printed) |
-| `3`   | `--check` detected upstream changes or local file drift                                                           |
+| `1`   | At least one document `FAILED` (also under `--dry-run` / `--check`, and in `status`); takes precedence over an index write failure (`2`) and over `3` |
+| `2`   | Configuration or pre-flight error (manifest, environment, metadata, missing `cme`/`az`, failed `--doctor`, or no entry matched `--source` / `--only`), `fetch` stopped instead of replacing a result, `status` found no `provenance.json`, or documents synced but `llms.txt`/`llms-full.txt` could not be written (the summary is still printed) |
+| `3`   | `--check` detected upstream changes or local file drift, or `status` found an original that changed or is gone    |
 | `130` | Interrupted with `Ctrl+C` / `SIGTERM` (already-completed documents are saved)                                   |
 
 ---

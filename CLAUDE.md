@@ -25,6 +25,7 @@ uv run docvendor                           # run sync
 uv run docvendor --check --format markdown # CI gate (exits 3 on upstream changes or local drift)
 uv run docvendor fetch <url> --out <dir>   # save one document with its origin and a conversion report
 uv run docvendor fetch <file.docx|.pptx|.pdf> --source-url <url> --out <dir>
+uv run docvendor status <file-or-dir>...   # check if the originals of fetched documents changed (exits 3)
 
 # Full quality gate (run after code edits)
 uv run ruff format --check .
@@ -45,8 +46,8 @@ Inward-only dependencies are enforced by `tests/test_architecture.py` via AST in
 - `src/docvendor/domain/`: frozen dataclasses (`slots=True`; `SyncState` is the one mutable aggregate), `decide()` change detection, `SyncError` hierarchy (`ConfigurationError`, `RemoteDocumentError`, `ExportError`). Stdlib only (no `subprocess`); never imports `application/`.
 - `src/docvendor/application/`: `typing.Protocol` ports (`DocumentSource`, `DocumentProcessor`, `DocumentWriter`, `StateRepository`), `SyncService`, `manifest_ops`. Imports `domain/` and stdlib only (no `subprocess`).
 - `src/docvendor/adapters/`: YAML loaders, filesystem storage, HTTP helpers, Markdown processors/utilities, `llms.txt` / `llms-full.txt` writer, and source adapters (`sources/confluence/`, `sources/azure_devops/`, `sources/local/`).
-- `src/docvendor/bootstrap.py`: composition root (`SOURCE_FACTORIES`, `ExitStack`, `run_doctor`, `run_sync`, `run_fetch`), and the input and overwrite rules of `fetch`.
-- `src/docvendor/cli.py`: Typer CLI (the root command syncs, `fetch` is a subcommand), logging, Table/JSON/Markdown output, SIGTERM unwind, exit codes (`0` ok, `1` any `FAILED` document — takes precedence over `3`, `2` `ConfigurationError`, failed `--doctor`, or `llms.txt` / `llms-full.txt` write failure after a sync (summary still printed), `3` `--check` found changes or drift, `130` SIGINT/SIGTERM).
+- `src/docvendor/bootstrap.py`: composition root (`SOURCE_FACTORIES`, `ExitStack`, `run_doctor`, `run_sync`, `run_fetch`, `run_status`), the input and overwrite rules of `fetch`, and the checks of `status`.
+- `src/docvendor/cli.py`: Typer CLI (the root command syncs, `fetch` and `status` are subcommands), logging, Table/JSON/Markdown output, SIGTERM unwind, exit codes (`0` ok, `1` any `FAILED` document — takes precedence over `3`, `2` `ConfigurationError`, failed `--doctor`, or `llms.txt` / `llms-full.txt` write failure after a sync (summary still printed), `3` `--check` found changes or drift, or `status` found a changed or missing original, `130` SIGINT/SIGTERM).
 
 ### Sync pipeline (`bootstrap.run_sync` -> `SyncService`)
 
@@ -68,6 +69,14 @@ Inward-only dependencies are enforced by `tests/test_architecture.py` via AST in
 - A downloaded file uses `OfficeFileSource` (`local/office.py`) with source `local`, not a `SOURCE_FACTORIES` entry. MarkItDown is the optional extra `docvendor[office]`: only `office_converter.py` and the modules that it imports may import `markitdown`, `pptx`, `pdfplumber` or `lxml`, and `office.py` imports it inside `export` (`tests/test_architecture.py` checks that docvendor starts without them).
 - `office_converter.py` registers one MarkItDown converter for the file type. The default setup returns garbage for a broken file. It sets `ORT_DISABLE_TELEMETRY` before the import of `markitdown`: keep that order, or ONNX Runtime sends usage data to Microsoft. `word_repair.py` changes the Word XML before the conversion, because MarkItDown drops or moves some content without an error. It also repairs the footnotes and endnotes. `word_styles.py` finds what a paragraph gets from its style: a heading level, an automatic number, or hidden text.
 - `conversion_report.missing_words` compares the words of the original with the result, so an unknown loss is reported too. It cannot see a lost superscript, number or heading level: such a case needs its own rule.
+
+### Later checks (`bootstrap.run_status`)
+
+`docvendor status` reads `provenance.json` files and compares each record with its source through `fetch_remote` and `decide()`. It writes nothing.
+
+- A `provenance.json` can come from a pull request, so its URL is not trusted: it passes `_url_entry` and the `validate` of the source before a request. A problem with one document is a `FAILED` result, never an error for the whole run.
+- `ensure_ok_response` raises `DocumentNotFoundError` for HTTP 404. It is a `RemoteDocumentError`, so the sync still reports `FAILED`.
+- `RemoteDocument.state` is the page state of Confluence. Only `status` reads it.
 
 ### Shared helpers
 

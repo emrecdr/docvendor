@@ -14,7 +14,12 @@ import truststore
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from docvendor.domain.errors import ConfigurationError, SyncError
+from docvendor.domain.errors import (
+    ConfigurationError,
+    DocumentNotFoundError,
+    RemoteDocumentError,
+    SyncError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -145,5 +150,7 @@ def ensure_ok_response(
         message = status_messages.get(
             response.status_code, f"HTTP {response.status_code}: unexpected response"
         )
+        if response.status_code == 404 and error_cls is RemoteDocumentError:
+            raise DocumentNotFoundError(message)
         raise error_cls(message)
     return response

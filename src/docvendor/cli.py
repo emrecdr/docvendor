@@ -19,8 +19,11 @@ from docvendor.bootstrap import (
     FetchOptions,
     FetchReport,
     RunOptions,
+    StatusOptions,
+    StatusReport,
     run_doctor,
     run_fetch,
+    run_status,
     run_sync,
 )
 from docvendor.domain.errors import ConfigurationError
@@ -28,6 +31,7 @@ from docvendor.domain.models import (
     DoctorReport,
     DocumentResult,
     FindingKind,
+    OriginStatus,
     SourceKind,
     SyncReport,
     SyncStatus,
@@ -39,6 +43,7 @@ EXIT_CONFIG_ERROR = 2
 EXIT_DRIFT_OR_CHANGES = 3
 EXIT_INTERRUPTED = 130
 DEFAULT_SOURCES = Path("sources.yaml")
+_MIN_STATUS_WIDTH = 8
 
 _STATUS_COLORS: dict[str, str] = {
     SyncStatus.CREATED.value: typer.colors.GREEN,
@@ -46,6 +51,11 @@ _STATUS_COLORS: dict[str, str] = {
     SyncStatus.SKIPPED.value: typer.colors.BRIGHT_BLACK,
     SyncStatus.DRIFTED.value: typer.colors.YELLOW,
     SyncStatus.FAILED.value: typer.colors.RED,
+    OriginStatus.UNCHANGED.value: typer.colors.GREEN,
+    OriginStatus.CHANGED.value: typer.colors.YELLOW,
+    OriginStatus.INACTIVE.value: typer.colors.YELLOW,
+    OriginStatus.NOT_FOUND.value: typer.colors.YELLOW,
+    OriginStatus.NOT_CHECKED.value: typer.colors.BRIGHT_BLACK,
     "OK": typer.colors.GREEN,
     "FAIL": typer.colors.RED,
 }
@@ -59,6 +69,9 @@ class OutputFormat(StrEnum):
     MARKDOWN = "markdown"
 
 
+_SystemCaOption = Annotated[
+    bool, typer.Option("--use-system-ca", help="Trust the OS certificate store for httpx.")
+]
 _FormatOption = Annotated[
     OutputFormat, typer.Option("--format", help="Summary output format: table, json, or markdown.")
 ]
@@ -123,10 +136,11 @@ def _format_grid(
         return lines
 
     width = max([len(column_header), *(len(col) for _, col, _ in rows)])
-    lines = [title, f"{'STATUS':<8}  {column_header.upper():<{width}}  DETAILS"]
+    status_width = max([_MIN_STATUS_WIDTH, *(len(status) for status, _, _ in rows)])
+    lines = [title, f"{'STATUS':<{status_width}}  {column_header.upper():<{width}}  DETAILS"]
     for status, col, details in rows:
         det = " ".join(details.splitlines())
-        padded = f"{status:<8}"
+        padded = f"{status:<{status_width}}"
         if color and (fg := _STATUS_COLORS.get(status)) is not None:
             padded = typer.style(padded, fg=fg)
         lines.append(f"{padded}  {col:<{width}}  {det}")
@@ -216,6 +230,38 @@ def format_fetch_report(
             rows = [(result.status.value, report.output_dir.as_posix(), result.message)]
             return "\n".join(
                 _format_grid("Fetch summary", "Folder", rows, grid_format, color=color)
+            )
+
+
+def format_status_report(
+    report: StatusReport,
+    output_format: OutputFormat = OutputFormat.TABLE,
+    *,
+    color: bool = False,
+) -> str:
+    match output_format:
+        case OutputFormat.JSON:
+            results = [
+                {
+                    "status": result.status.value,
+                    "file": result.file.as_posix(),
+                    "title": result.title,
+                    "message": result.message,
+                }
+                for result in report.results
+            ]
+            return json.dumps({"results": results}, indent=2)
+        case OutputFormat.TABLE | OutputFormat.MARKDOWN as grid_format:
+            rows = [
+                (
+                    result.status.value,
+                    result.file.as_posix(),
+                    ": ".join(text for text in (result.title, result.message) if text),
+                )
+                for result in report.results
+            ]
+            return "\n".join(
+                _format_grid("Status of the originals", "File", rows, grid_format, color=color)
             )
 
 
@@ -396,9 +442,7 @@ def fetch(
     force: Annotated[
         bool, typer.Option("--force", help="Replace an earlier result in the folder.")
     ] = False,
-    use_system_ca: Annotated[
-        bool, typer.Option("--use-system-ca", help="Trust the OS certificate store for httpx.")
-    ] = False,
+    use_system_ca: _SystemCaOption = False,
     output_format: _FormatOption = OutputFormat.TABLE,
     verbose: Annotated[bool, typer.Option("--verbose", help="Enable debug logging.")] = False,
 ) -> None:
@@ -411,3 +455,24 @@ def fetch(
         report = run_fetch(options)
     typer.echo(format_fetch_report(report, output_format, color=_use_color(output_format)))
     raise typer.Exit(EXIT_FAILURES if report.result.status is SyncStatus.FAILED else EXIT_OK)
+
+
+@app.command()
+def status(
+    paths: Annotated[
+        list[Path],
+        typer.Argument(help="Files with the origin (provenance.json), or folders with them."),
+    ],
+    *,
+    use_system_ca: _SystemCaOption = False,
+    output_format: _FormatOption = OutputFormat.TABLE,
+    verbose: Annotated[bool, typer.Option("--verbose", help="Enable debug logging.")] = False,
+) -> None:
+    """Check if the originals of fetched documents changed or are gone. Writes nothing."""
+    configure_logging(verbose=verbose)
+    with _exit_codes(output_format, interrupted="Interrupted; run the same command again"):
+        report = run_status(StatusOptions(tuple(paths), use_system_ca=use_system_ca))
+    typer.echo(format_status_report(report, output_format, color=_use_color(output_format)))
+    if report.has_failures:
+        raise typer.Exit(EXIT_FAILURES)
+    raise typer.Exit(EXIT_DRIFT_OR_CHANGES if report.has_changes else EXIT_OK)
