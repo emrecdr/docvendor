@@ -401,8 +401,8 @@ From Python, call `run_fetch(FetchOptions(target, out))` from `docvendor.bootstr
 For each manifest entry, `decide()` evaluates rules in this exact order:
 
 1. `--force` is set -> `EXPORT`
-2. No record exists in `metadata.yaml` -> `EXPORT`
-3. Configured `destination` differs from stored `destination` -> `EXPORT`
+2. No record exists in `metadata.yaml` -> `EXPORT` *(warns if this overwrites a file whose content is not recorded)*
+3. Configured `destination` differs from stored `destination` -> `EXPORT` *(same warning as rule 2)*
 4. Local destination file does not exist -> `EXPORT`
 5. Remote `revision` differs (or UTC `last_modified` differs for non-content-addressed sources such as Confluence) -> `EXPORT` *(warns if local edits will be overwritten)*
 6. Local file SHA-256 differs from stored `content_sha256` -> `DRIFT` *(logged as warning; `--check` exits `3`; use `--force` to restore)*

@@ -120,11 +120,21 @@ class SyncService:
         on_document_done: Callable[[DocumentResult, int, int], None] | None,
     ) -> list[DocumentResult]:
         total = len(manifest.entries)
+        # Records are keyed by URL. After a URL change, this still finds the files of docvendor.
+        # It is a copy, because the main thread changes the state while the workers run.
+        written_files = frozenset(
+            (record.destination, record.content_sha256) for record in state.records.values()
+        )
         if concurrency == 1 or total <= 1:
             results: list[DocumentResult] = []
             for idx, entry in enumerate(manifest.entries, start=1):
                 timed_result, new_record = self._sync_entry_timed(
-                    entry, state.get(entry.url), manifest, force=force, dry_run=dry_run
+                    entry,
+                    state.get(entry.url),
+                    manifest,
+                    written_files=written_files,
+                    force=force,
+                    dry_run=dry_run,
                 )
                 self._commit_record(state, entry.url, new_record)
                 results.append(timed_result)
@@ -142,6 +152,7 @@ class SyncService:
                     entry,
                     state.get(entry.url),
                     manifest,
+                    written_files=written_files,
                     force=force,
                     dry_run=dry_run,
                 ): idx
@@ -171,6 +182,7 @@ class SyncService:
         record: SyncRecord | None,
         manifest: Manifest,
         *,
+        written_files: frozenset[tuple[PurePosixPath, str | None]],
         force: bool,
         dry_run: bool,
     ) -> tuple[DocumentResult, SyncRecord | None]:
@@ -180,6 +192,7 @@ class SyncService:
             record,
             manifest.attachments_dir,
             max_doc_size_bytes=manifest.max_doc_size_bytes,
+            written_files=written_files,
             force=force,
             dry_run=dry_run,
         )
@@ -193,6 +206,7 @@ class SyncService:
         attachments_dir: PurePosixPath,
         *,
         max_doc_size_bytes: int,
+        written_files: frozenset[tuple[PurePosixPath, str | None]],
         force: bool,
         dry_run: bool,
     ) -> tuple[DocumentResult, SyncRecord | None]:
@@ -207,7 +221,7 @@ class SyncService:
 
         existed = self._writer.exists(entry.destination)
         local_sha256: str | None = None
-        if existed and record is not None and record.content_sha256 is not None:
+        if existed:
             local_bytes = self._writer.read_bytes(entry.destination)
             if local_bytes is not None:
                 local_sha256 = hashlib.sha256(local_bytes).hexdigest()
@@ -236,6 +250,12 @@ class SyncService:
         if decision.local_drifted:
             logger.warning(
                 "Local edits in %s will be overwritten (%s)", entry.destination, entry.url
+            )
+        elif existed and not force and (entry.destination, local_sha256) not in written_files:
+            logger.warning(
+                "Existing file %s will be overwritten; docvendor has no record of its content (%s)",
+                entry.destination,
+                entry.url,
             )
         if record is not None and record.destination != entry.destination:
             logger.warning(

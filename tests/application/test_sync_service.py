@@ -141,6 +141,46 @@ def test_destination_change_exports_to_new_path(tmp_path: Path) -> None:
     assert repo.state.records[URL_A].destination == PurePosixPath("docs/a.md")
 
 
+@pytest.mark.parametrize("old_destination", [None, "docs/old.md", "docs/a.md"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_overwriting_a_file_without_a_recorded_hash_warns(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, old_destination: str | None, dry_run: bool
+) -> None:
+    remote = make_remote(document_id="1", revision="2")
+    old_remote = make_remote(document_id="1", revision="1")
+    records = {URL_A: make_record(old_remote, old_destination)} if old_destination else {}
+    repo = InMemoryStateRepository(SyncState(records=records))
+    dest = tmp_path / "docs/a.md"
+    dest.parent.mkdir(parents=True)
+    dest.write_text("written by hand", encoding="utf-8")
+    service = make_service(tmp_path, FakeSource({URL_A: remote}), repo)
+
+    with caplog.at_level(logging.WARNING):
+        report = service.run(make_manifest((URL_A, "docs/a.md")), dry_run=dry_run)
+
+    assert [r.status for r in report.results] == [SyncStatus.UPDATED]
+    assert "Existing file docs/a.md will be overwritten" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("edited", "force", "warns"),
+    [(False, False, False), (True, False, True), (True, True, False)],
+)
+def test_overwriting_a_file_after_a_url_change_warns_only_when_it_was_edited(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, edited: bool, force: bool, warns: bool
+) -> None:
+    source = FakeSource({URL_A: make_remote(document_id="1"), URL_B: make_remote(document_id="1")})
+    service = make_service(tmp_path, source, InMemoryStateRepository())
+    service.run(make_manifest((URL_A, "docs/a.md")))
+    if edited:
+        (tmp_path / "docs/a.md").write_text("edited by hand", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING):
+        service.run(make_manifest((URL_B, "docs/a.md")), force=force)
+
+    assert ("Existing file docs/a.md will be overwritten" in caplog.text) is warns
+
+
 def test_force_reexports_unchanged(tmp_path: Path) -> None:
     remote = make_remote(document_id="1", revision="1")
     repo = InMemoryStateRepository(SyncState(records={URL_A: make_record(remote)}))
