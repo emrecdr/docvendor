@@ -4,6 +4,7 @@ import hashlib
 import logging
 import threading
 import time
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path, PurePosixPath
 
@@ -139,6 +140,51 @@ def test_destination_change_exports_to_new_path(tmp_path: Path) -> None:
     assert (tmp_path / "docs/a.md").is_file()
     assert old_file.is_file()
     assert repo.state.records[URL_A].destination == PurePosixPath("docs/a.md")
+
+
+def test_an_archived_page_is_synced_with_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    source = FakeSource(
+        {
+            URL_A: replace(make_remote(document_id="1"), inactive_state="archived"),
+            URL_B: make_remote(document_id="2"),
+        }
+    )
+    service = make_service(tmp_path, source, InMemoryStateRepository())
+    manifest = make_manifest((URL_A, "docs/a.md"), (URL_B, "docs/b.md"))
+
+    first = service.run(manifest)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        second = service.run(manifest)
+
+    assert [(r.status, r.message) for r in (*first.results, *second.results)] == [
+        (SyncStatus.CREATED, "not synced before; the page is archived"),
+        (SyncStatus.CREATED, "not synced before"),
+        (SyncStatus.SKIPPED, "unchanged; the page is archived"),
+        (SyncStatus.SKIPPED, "unchanged"),
+    ]
+    assert [record.getMessage() for record in caplog.records] == [
+        f"The page is 'archived' at the source: {URL_A}"
+    ]
+
+
+def test_a_failed_export_of_an_archived_page_names_the_state(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Confluence Cloud refuses the images of an archived page."""
+    remote = replace(make_remote(document_id="1"), inactive_state="archived\x1b[2K")
+    source = FakeSource({URL_A: remote}, export_error=ExportError("no image"))
+
+    report = make_service(tmp_path, source, InMemoryStateRepository()).run(
+        make_manifest((URL_A, "docs/a.md"))
+    )
+
+    assert [(r.status, r.message) for r in report.results] == [
+        (SyncStatus.FAILED, "no image; the page is archived\x1b[2K")
+    ]
+    assert "\x1b" not in caplog.text  # the log is not cleaned later, unlike the result
 
 
 @pytest.mark.parametrize("old_destination", [None, "docs/old.md", "docs/a.md"])

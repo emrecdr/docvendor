@@ -213,6 +213,11 @@ class SyncService:
             force=force,
             local_sha256=local_sha256,
         )
+        state_note = ""
+        if remote.inactive_state:
+            logger.warning("The page is %r at the source: %s", remote.inactive_state, entry.url)
+            state_note = f"; the page is {remote.inactive_state}"
+            decision = replace(decision, reason=decision.reason + state_note)
         if decision.action is Action.DRIFT:
             logger.warning("Local drift detected in %s: %s", entry.destination, decision.reason)
             return (
@@ -261,7 +266,8 @@ class SyncService:
             )
         except ExportError as exc:
             logger.error("Cannot export %s: %s", entry.url, exc)
-            return DocumentResult(entry.url, entry.destination, SyncStatus.FAILED, str(exc)), None
+            message = f"{exc}{state_note}"
+            return DocumentResult(entry.url, entry.destination, SyncStatus.FAILED, message), None
 
         now = self._clock()
         new_record = SyncRecord(

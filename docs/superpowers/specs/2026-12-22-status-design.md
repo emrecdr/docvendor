@@ -116,10 +116,13 @@ All tests stay offline.
   stays unnoticed. The same is true for comments.
 - An Azure DevOps URL with a commit or a tag names a fixed version, so `status` cannot see a later change. The README
   must say: fetch from the URL of the branch.
-- The sync does not read the page state either. On Confluence Cloud, it could keep a page that is in the trash. This
-  needs a test on a real Cloud site before anybody changes the sync.
-- Not verified on a real site: the answer of Confluence Cloud for an archived page and for a page in the trash. The Data
-  Center documentation says that it returns only current pages by default.
+- Confluence Cloud returns an archived page with HTTP 200 and the state `archived` (checked on public Cloud sites). The
+  sync therefore warns about such a page and names the state in the result. The state alone is not an error, because a
+  team can archive a page and still need its text.
+- Confluence Cloud answers HTTP 404 for the attachments of an archived page (checked on the same sites, without a login).
+  A new export of such a page with images is therefore `FAILED` in the sync. `fetch` keeps the text and lists the images.
+- Not verified on a real site: the answer of Confluence Cloud for a page in the trash. It needs a login. The Data Center
+  documentation says that it returns only current pages by default.
 
 ## Done when
 
