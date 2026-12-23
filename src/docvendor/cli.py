@@ -551,7 +551,7 @@ def init(
         "       Confluence Data Center: CONFLUENCE_BASE_URL, CONFLUENCE_AUTH_TYPE=datacenter,\n"
         "                               CONFLUENCE_PAT\n"
         "       Azure DevOps: run 'az login', or set AZURE_DEVOPS_PAT\n"
-        "  3. docvendor ping    (tries the connections; Azure DevOps needs AZURE_DEVOPS_ORG_URL)\n"
+        "  3. docvendor ping         (tries the sign-in; Azure DevOps needs AZURE_DEVOPS_ORG_URL)\n"
         f"  4. docvendor{option} --doctor     (checks the settings)\n"
         f"  5. docvendor{option} --dry-run    (shows what it would write)\n"
         f"  6. docvendor{option}              (copies the documents)"

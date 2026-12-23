@@ -126,6 +126,15 @@ def test_text_and_code_with_the_name_of_an_image_stay(repo: FakeRepo, text: str)
     assert repo.requested == ["/docs/guide.md"]
 
 
+def test_a_diagram_stays_and_the_image_after_it_is_saved(repo: FakeRepo) -> None:
+    repo.files["/docs/flow.png@main"] = b"flow"
+    diagram = "graph TD\n  A[\"<img src='flow.png'/>\"] --> B\n"
+    copy = _fetch(repo, f"# Guide\n\n::: mermaid\n{diagram}:::\n\n![Flow](flow.png)\n")
+    start = f"# Guide\n\n```mermaid\n{diagram}```\n\n"
+    assert copy.startswith(start)
+    assert _saved(Path("out"), copy.removeprefix(start)) == b"flow"
+
+
 @pytest.mark.parametrize(
     ("markdown", "title"),
     [

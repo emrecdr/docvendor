@@ -120,7 +120,7 @@ def _strip_empty_anchors(line: str) -> str:
     return "".join(out)
 
 
-def _normalize_ado_mermaid_fences(lines: list[str]) -> list[str]:
+def normalize_ado_mermaid_fences(lines: list[str]) -> list[str]:
     """Convert paired ``::: mermaid`` ... ``:::`` blocks to `` ```mermaid `` fences."""
     classified = list(iter_markdown_lines(lines))
     out: list[str] = []
@@ -463,7 +463,7 @@ def normalize_agent_markdown(text: str) -> tuple[str, int]:
     all_lines = cleaned.split("\n")
     body_start = frontmatter_end_index(all_lines)
     frontmatter_lines = [line.rstrip(" \t") for line in all_lines[:body_start]]
-    mermaid_normalized = _normalize_ado_mermaid_fences(all_lines[body_start:])
+    mermaid_normalized = normalize_ado_mermaid_fences(all_lines[body_start:])
 
     char_cleaned_lines: list[str] = []
     classified = mark_indented_code(iter_markdown_lines([*mermaid_normalized, ""]))

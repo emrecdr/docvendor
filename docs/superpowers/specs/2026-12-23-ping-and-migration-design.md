@@ -53,7 +53,7 @@ default such as "PowerPoint Presentation", or the title of another document.
 A sync and `fetch` now save the images that a file shows, like the images of other sources. Before, a copy pointed to
 the repository, or to nothing.
 
-- Text in code stays as it is, also in indented code. A footnote that starts with the name of an image is text too.
+- Text in code stays as it is, also in indented code and in a `::: mermaid` diagram. A footnote that starts with the name of an image is text too.
 - Only images are saved. A link to another file still gets the address in the repository.
 - A missing image is reported, and its address stays. Another error fails the document: its revision stays the same, so
   no later run would add the image.

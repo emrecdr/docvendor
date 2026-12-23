@@ -20,6 +20,7 @@ from docvendor.adapters.markdown_utils import (
     split_destination,
     sub_links,
 )
+from docvendor.adapters.processors import normalize_ado_mermaid_fences
 from docvendor.adapters.sources.azure_devops.url_parser import RepoFileRef
 from docvendor.domain.errors import ExportError
 
@@ -50,10 +51,12 @@ class ImageSaver:
         lines = markdown.splitlines(keepends=True)
         body_start = frontmatter_end_index(lines)
         out = lines[:body_start]
-        body = mark_indented_code(iter_markdown_lines(lines[body_start:]))
+        # The processor does this later too. Here it marks a diagram as code.
+        text = "\n".join(normalize_ado_mermaid_fences("".join(lines[body_start:]).split("\n")))
+        body = mark_indented_code(iter_markdown_lines(text.splitlines(keepends=True)))
         for is_text, group in groupby(body, _is_text):
-            text = "".join(line for _, line in group)
-            out.append(self._rewrite_paragraph(text) if is_text else text)
+            part = "".join(line for _, line in group)
+            out.append(self._rewrite_paragraph(part) if is_text else part)
         return "".join(out)
 
     def _rewrite_paragraph(self, text: str) -> str:
