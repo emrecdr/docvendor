@@ -12,6 +12,7 @@ from docvendor.adapters.sources.local.office_archive import (
     count_objects,
     objects_text,
     open_archive,
+    sensitivity_labels,
 )
 from docvendor.domain.models import Finding, FindingKind
 
@@ -20,10 +21,10 @@ def powerpoint_findings(data: bytes) -> tuple[list[Finding], str]:
     """Return the findings, and the text that source.md should contain."""
     with open_archive(data) as archive:
         objects = count_objects(archive)
+        checks = sensitivity_labels(archive)
         has_comments = any(name.startswith("ppt/comments/") for name in archive.namelist())
     slides = list(Presentation(io.BytesIO(data)).slides)
 
-    checks = []
     if charts := objects.pop("charts", 0):
         checks.append(
             f"Charts: {charts}. Each one is a table in source.md, or `[unsupported chart]`. Text "

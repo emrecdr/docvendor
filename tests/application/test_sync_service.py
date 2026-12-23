@@ -71,6 +71,20 @@ def test_first_run_exports_and_records(tmp_path: Path) -> None:
     assert repo.save_count == 1
 
 
+@pytest.mark.parametrize(
+    ("title", "recorded"), [(None, "Hello"), ("Release\U000e0041 guide", "Release guide")]
+)
+def test_record_has_the_title_of_the_exported_document(
+    tmp_path: Path, title: str | None, recorded: str
+) -> None:
+    repo = InMemoryStateRepository()
+    source = FakeSource({URL_A: make_remote("1", "7", title="Hello")}, title=title)
+    make_service(tmp_path, source, repo).run(make_manifest((URL_A, "docs/a.md")))
+    record = repo.load().get(URL_A)
+    assert record is not None
+    assert record.title == recorded
+
+
 def test_unchanged_document_is_skipped(tmp_path: Path) -> None:
     remote = make_remote(document_id="1", revision="1")
     repo = InMemoryStateRepository(SyncState(records={URL_A: make_record(remote)}))

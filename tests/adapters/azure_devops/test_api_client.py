@@ -51,7 +51,7 @@ def test_get_item_metadata_with_committer_and_version() -> None:
     assert params["versionDescriptor.version"] == "main"
     assert params["versionDescriptor.versionType"] == "branch"
     assert params["api-version"] == "7.1"
-    assert remote.document_id == "myorg/myproj/myrepo/docs/guide.md"
+    assert remote.document_id == REF.document_id
     assert remote.title == "guide.md"
     assert remote.revision == "obj-123"
     assert remote.last_modified == datetime(2026, 12, 10, 14, 22, 11, tzinfo=UTC)

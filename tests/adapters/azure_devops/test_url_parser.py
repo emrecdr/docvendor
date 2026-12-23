@@ -1,5 +1,8 @@
 """Unit tests for Azure DevOps Git URL parser."""
 
+import re
+from dataclasses import replace
+
 import pytest
 
 from docvendor.adapters.sources.azure_devops.url_parser import (
@@ -93,10 +96,18 @@ def test_repo_file_ref_document_id() -> None:
     ref1 = parse_repo_file_url("https://dev.azure.com/org1/proj/_git/repo?path=/docs/guide.md")
     ref2 = parse_repo_file_url("https://dev.azure.com/org2/proj/_git/repo?path=/docs/guide.md")
     ref_vs = parse_repo_file_url("https://acme.visualstudio.com/proj/_git/repo?path=/docs/guide.md")
-    assert ref1.document_id == "org1/proj/repo/docs/guide.md"
-    assert ref2.document_id == "org2/proj/repo/docs/guide.md"
-    assert ref_vs.document_id == "acme/proj/repo/docs/guide.md"
-    assert ref1.document_id != ref2.document_id
+    ref_branch = replace(ref1, version="old", version_type="branch")
+    ref_tag = replace(ref1, version="old", version_type="tag")
+    ref_folder = replace(ref1, file_path="/other/guide.md")
+    refs = (ref1, ref2, ref_vs, ref_branch, ref_tag, ref_folder)
+    # The ID is the name of the folder with the images, and two entries never share one.
+    assert len({ref.document_id for ref in refs}) == len(refs)
+    assert all(re.fullmatch(r"guide-[0-9a-f]{10}", ref.document_id) for ref in refs)
+
+    old_address = "https://dev.azure.com/acme/proj/_git/repo?path=/docs/guide.md"
+    assert ref_vs.document_id == parse_repo_file_url(old_address).document_id
+    long_name = replace(ref1, file_path=f"/{'a' * 300}/{'b' * 300}: draft?.md")
+    assert re.fullmatch(r"b{40}-[0-9a-f]{10}", long_name.document_id)
 
 
 @pytest.mark.parametrize(

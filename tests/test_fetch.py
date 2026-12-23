@@ -33,6 +33,8 @@ class FakeRepo:
         router.get(url__startswith=f"{REPO_API}/blobs/").mock(side_effect=self._blob)
 
     def _item(self, request: httpx.Request) -> httpx.Response:
+        if not request.url.params["path"].endswith(".md"):
+            return httpx.Response(404)
         return httpx.Response(
             200, json={"objectId": self.revision, "path": request.url.params["path"]}
         )
@@ -78,7 +80,7 @@ def test_fetch_writes_the_result(repo: FakeRepo, out: Path) -> None:
     assert (out / "source.md").read_bytes() == b"# Guide sha-1\n\n![Flow](img/flow.png)\n"
     provenance = json.loads((out / "provenance.json").read_bytes())
     assert (provenance["url"], provenance["revision"]) == (URL, "sha-1")
-    assert provenance["file"] == "source.md"
+    assert (provenance["file"], provenance["title"]) == ("source.md", "Guide sha-1")
     assert provenance["tools"]["docvendor"]
     assert "img/flow.png" in report.result.findings[0].text
     assert report.result.message == f"1 point(s) to check, see {out / 'conversion-report.md'}"

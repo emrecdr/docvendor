@@ -20,7 +20,7 @@ _TAG_CHAR_RE = re.compile(
 
 
 class AttachmentsExportMode(StrEnum):
-    """How Confluence attachments are exported."""
+    """If the attachments and images of a document are saved."""
 
     REFERENCED = "referenced"
     DISABLED = "disabled"
@@ -140,6 +140,14 @@ class OriginStatus(StrEnum):
     FAILED = "FAILED"
 
 
+class ConnectionStatus(StrEnum):
+    """What `docvendor ping` found out about one connection."""
+
+    OK = "OK"
+    FAILED = "FAILED"
+    NOT_SET = "NOT_SET"
+
+
 class FindingKind(StrEnum):
     """Section of the conversion report that lists a finding."""
 
@@ -162,6 +170,11 @@ class StagedDocument:
     markdown_file: Path
     assets_dir: Path | None = None
     findings: tuple[Finding, ...] = ()
+    title: str | None = None  # as the text names itself; None keeps RemoteDocument.title
+
+    def __post_init__(self) -> None:
+        if self.title is not None:
+            object.__setattr__(self, "title", without_tag_characters(self.title))
 
 
 @dataclass(frozen=True, slots=True)

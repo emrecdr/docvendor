@@ -18,6 +18,8 @@ from docvendor.adapters.sources.local.office_archive import (
     objects_text,
     open_archive,
     parse_xml,
+    read_part,
+    sensitivity_labels,
 )
 from docvendor.adapters.sources.local.word_styles import WordStyles, property_value
 from docvendor.domain.errors import ExportError
@@ -357,10 +359,6 @@ def _linked_parts(archive: zipfile.ZipFile, name: str) -> dict[str, str]:
     }
 
 
-def _read_part(archive: zipfile.ZipFile, name: str) -> etree._Element | None:
-    return parse_xml(archive.read(name)) if name in archive.namelist() else None
-
-
 def _with_parts(archive: zipfile.ZipFile, parts: Mapping[str, _Part]) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as output:
@@ -431,7 +429,7 @@ def _repair_parts(parts: Iterable[_Part]) -> list[Finding]:
 def _findings_beside_the_document(
     archive: zipfile.ZipFile, folder: str, document: _Part, styles: WordStyles
 ) -> list[Finding]:
-    texts = []
+    texts = sensitivity_labels(archive)
     margins = re.compile(rf"{re.escape(folder)}/(?:header|footer)\d*\.xml")
     for name in filter(margins.fullmatch, sorted(archive.namelist(), reverse=True)):
         text = _Part(parse_xml(archive.read(name)), styles).text()
@@ -454,7 +452,7 @@ def repair_word(data: bytes) -> RepairedWord:
     """Raise ExportError when the file has no Word document."""
     with open_archive(data) as archive:
         name = _linked_parts(archive, "").get("officeDocument", "")
-        root = _read_part(archive, name)
+        root = read_part(archive, name)
         if root is None or etree.QName(root).localname != "document":
             raise ExportError("The file contains no Word document")
         linked = _linked_parts(archive, name)
@@ -463,12 +461,12 @@ def repair_word(data: bytes) -> RepairedWord:
             for kind in ("styles", "numbering", "footnotes", "endnotes")
         }
         styles = WordStyles(
-            _read_part(archive, names["styles"]), _read_part(archive, names["numbering"])
+            read_part(archive, names["styles"]), read_part(archive, names["numbering"])
         )
         document = _Part(root, styles)
         parts = {name: document}
         for notes in (names["footnotes"], names["endnotes"]):
-            if (notes_root := _read_part(archive, notes)) is not None:
+            if (notes_root := read_part(archive, notes)) is not None:
                 parts[notes] = _Part(notes_root, styles)
         findings = _repair_parts(parts.values())
         for part in parts.values():

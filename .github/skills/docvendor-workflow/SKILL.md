@@ -1,6 +1,6 @@
 ---
 name: docvendor-workflow
-description: "Run, validate, troubleshoot, or dry-run documentation syncs using docvendor. Use when syncing Confluence, Azure DevOps, or local Markdown docs, running --doctor pre-flight checks, checking CI drift with --check, deleting the files of removed documents with --prune-files, saving one document or a Word, PowerPoint or PDF file with fetch, checking saved documents with status, or diagnosing sync failures."
+description: "Run, validate, troubleshoot, or dry-run documentation syncs using docvendor. Use when syncing Confluence, Azure DevOps, or local Markdown docs, running --doctor pre-flight checks, checking CI drift with --check, deleting the files of removed documents with --prune-files, saving one document or a Word, PowerPoint or PDF file with fetch, checking saved documents with status, trying a connection with ping, or diagnosing sync failures."
 argument-hint: "[--doctor | --dry-run | --check [--offline] | --prune-files | --only <glob> | --source <kind>]"
 user-invocable: true
 ---
@@ -13,6 +13,10 @@ Follow this safe, ordered procedure when operating `docvendor`:
    - Read `sources.yaml` (or `--sources` path) to verify entries and destination paths. If there is none, `uv run docvendor init` writes a short one.
    - Check whether `.env` or environment variables are configured without reading or printing secret values.
 2. **Run pre-flight checks first:**
+   ```bash
+   uv run docvendor ping
+   ```
+   `ping` tries the sign-in of Confluence and Azure DevOps. It needs no `sources.yaml` and reads no document. Exit code `1` means that a connection failed. `NOT_SET` is no problem for a source that the user does not use.
    ```bash
    uv run docvendor --doctor
    ```
@@ -48,8 +52,8 @@ uv run docvendor fetch <file.docx|.pptx|.pdf> --source-url <address of the origi
 Use `status` to find out if the originals of fetched documents changed. It reads their `provenance.json` files and writes nothing:
 
 ```bash
-uv run docvendor status <file-or-dir>...
+uv run docvendor status <file-or-dir>... [--files <folder with new downloads>]
 ```
 
 - Exit code `3` means that an original changed, is gone or is not current any more. Exit code `1` means that a check failed.
-- Give the user each document that is not `UNCHANGED`. A downloaded file is always `NOT_CHECKED`: a person must compare it.
+- Give the user each document that is not `UNCHANGED`. A downloaded file is `NOT_CHECKED` without `--files`: ask the user to download it again into a new, empty folder, and name the folder.

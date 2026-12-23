@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import PurePosixPath
-from urllib.parse import SplitResult, quote, urlsplit, urlunsplit
+from urllib.parse import SplitResult, quote, unquote, urlsplit, urlunsplit
 
 import yaml
 
@@ -25,6 +25,7 @@ from docvendor.adapters.markdown_utils import (
     is_table_delimiter,
     iter_markdown_lines,
     mark_indented_code,
+    match_link_definition,
     parse_frontmatter,
     relative_link_path,
     split_destination,
@@ -71,11 +72,9 @@ _EMPTY_ANCHOR_RE = re.compile(
 _ATTR_NAME_RE = re.compile(r"(?:^|\s)([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=")
 _DATA_IMAGE_RE = re.compile(r"data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+")
 _FRAGMENT_CHARS = "!$&'()*+,;=:@/?%~"  # RFC 3986, and "%" for what is encoded already
-_FILE_EXTENSION_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]*$")  # not the end of "Release-1.0"
 _ATX_HEADING_RE = re.compile(r"^(\s{0,3})(#{1,6})\s+(.+?)\s*$")
 _TOP_LEVEL_ATX_RE = re.compile(r"^#{1,6}\s+\S")
 _SETEXT_UNDERLINE_RE = re.compile(r"^\s{0,3}(={3,}|-{3,})\s*$")
-_LINK_TITLE_RE = re.compile(r"""(?:"[^"]*"|'[^']*'|\([^()]*\))?""")
 _ORDERED_LIST_RE = re.compile(r"^\s*\d+[.)]\s")
 _UNORDERED_LIST_RE = re.compile(r"^(\s*)[*+](\s+\S.*)$")
 
@@ -640,22 +639,8 @@ class _LinkingDocument:
     confluence_origin: str | None = None
     ado: RepoFileRef | None = None
     local_path: str | None = None
+    saved_files: str | None = None  # the folder of the files that `export` saved
     in_code: bool = False  # `handlers[name](event)` is not a link to a file of the repository
-
-
-def _ado_relative_ref(source: RepoFileRef, target: str) -> RepoFileRef | None:
-    """Return the file of the same repository and version that the relative `target` names."""
-    path = relative_link_path(target)
-    if path is None or "\\" in path or "\x00" in path:
-        return None
-    candidate = posixpath.normpath(posixpath.join(posixpath.dirname(source.file_path), path))
-    if (
-        source.repository.lower().endswith(".wiki")
-        and candidate != "/"
-        and _FILE_EXTENSION_RE.search(candidate) is None
-    ):
-        candidate += ".md"  # a link to a page of a wiki leaves out the extension of its file
-    return replace(source, file_path=candidate)
 
 
 class CrossLinkProcessor:
@@ -737,7 +722,7 @@ class CrossLinkProcessor:
         if (ref := _ado_ref(base_target, allowed_org_url=self._allowed_ado_org_url)) is not None:
             return self._resolve_ado_ref(ref)
         if document.ado is not None:
-            relative_ref = _ado_relative_ref(document.ado, base_target)
+            relative_ref = document.ado.relative(base_target)
             return self._resolve_ado_ref(relative_ref, relative=True) if relative_ref else None
         raw_path = relative_link_path(base_target)
         if document.local_path is not None and raw_path is not None:
@@ -754,7 +739,10 @@ class CrossLinkProcessor:
 
     def _rewrite_target(self, raw_target: str, document: _LinkingDocument) -> str | None:
         base_target, has_hash, fragment = raw_target.partition("#")
-        if not base_target:
+        if not base_target or (
+            document.saved_files is not None
+            and unquote(base_target).startswith(f"{document.saved_files}/")
+        ):
             return None
         # A "<...>" destination may contain spaces; the rewritten bare destination cannot.
         fragment = fragment.replace(" ", "%20")
@@ -766,7 +754,7 @@ class CrossLinkProcessor:
             if (
                 document.ado is None
                 or document.in_code
-                or not (ref := _ado_relative_ref(document.ado, base_target))
+                or not (ref := document.ado.relative(base_target))
             ):
                 return None
             rewritten = ref.web_url
@@ -798,17 +786,15 @@ class CrossLinkProcessor:
             rewritten = self._rewrite_target(target, document)
             return match[0] if rewritten is None else f"{bang}[{label}]({rewritten}{rest})"
 
-        if document.ado is not None:  # its images and HTML tags are not copied
+        if document.ado is not None:  # also an <a>, and an <img> that was not saved
             line = sub_links(HTML_TARGET_RE, _replace_tag, line)
         return sub_links(MARKDOWN_LINK_OR_IMAGE_RE, _replace, line)
 
     def _rewrite_line(self, line: str, document: _LinkingDocument) -> str:
         stripped_line = line.rstrip("\r\n")
-        if ref_match := REF_DEF_RE.match(stripped_line):
+        if ref_match := match_link_definition(stripped_line):
             prefix, open_angle, raw_target, close_angle, suffix = ref_match.groups("")
-            # "[^1]: See chapter 2" is a footnote, and "[Note]: read this" is text.
-            is_link = "[^" not in prefix and _LINK_TITLE_RE.fullmatch(suffix.strip()) is not None
-            if is_link and (rewritten := self._rewrite_target(raw_target, document)) is not None:
+            if (rewritten := self._rewrite_target(raw_target, document)) is not None:
                 line_ending = line[len(stripped_line) :]
                 return f"{prefix}{open_angle}{rewritten}{close_angle}{suffix}{line_ending}"
         return self._rewrite_links(line, document)
@@ -831,6 +817,11 @@ class CrossLinkProcessor:
             ado=(
                 _ado_ref(entry.url, allowed_org_url=self._allowed_ado_org_url)
                 if entry.source is SourceKind.AZURE_DEVOPS
+                else None
+            ),
+            saved_files=(
+                staged.assets_dir.relative_to(staged.markdown_file.parent).as_posix()
+                if staged.assets_dir is not None
                 else None
             ),
             local_path=(

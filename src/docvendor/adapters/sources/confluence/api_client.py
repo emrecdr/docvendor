@@ -65,6 +65,11 @@ class _ConfluencePage(BaseModel):
         )
 
 
+class _CurrentUser(BaseModel):
+    kind: str = Field(default="known", alias="type")
+    name: str = Field(alias="displayName")
+
+
 class _DataCenterSearch(BaseModel):
     results: list[_ConfluencePage]
 
@@ -131,6 +136,25 @@ class ConfluenceApiClient:
         self._max_retries = max_retries
         self._sleep = sleep
         self._jitter = jitter
+
+    def get_user_name(self) -> str:
+        """Return who is signed in. Raise RemoteDocumentError when the server knows nobody."""
+        path = "/rest/api/user/current"
+        if self._auth_type == "cloud":
+            path = f"/wiki{path}"
+        try:
+            user = _parse(_CurrentUser, self._get_json(path))
+        except DocumentNotFoundError as exc:
+            raise RemoteDocumentError(
+                "HTTP 404: no Confluence at this address (check CONFLUENCE_BASE_URL)"
+            ) from exc
+        # A server with public pages answers a wrong token with HTTP 200, as for a visitor.
+        if user.kind == "anonymous":
+            raise RemoteDocumentError(
+                "the server did not accept the credentials, and answers as for a visitor "
+                "without an account"
+            )
+        return user.name
 
     def get_page(self, ref: PageRef) -> RemoteDocument:
         match ref:
@@ -216,7 +240,11 @@ class ConfluenceApiClient:
             raise DocumentNotFoundError(f"page '{ref.title}' not found in space {ref.space_key}")
         return search.results[0].to_remote()
 
-    def _get_json(self, path: str, params: Mapping[str, str | list[str]] | None = None) -> object:
+    def _get_json(
+        self,
+        path: str,
+        params: Mapping[str, str | list[str]] | None = None,
+    ) -> object:
         response = get_with_retries(
             self._client,
             path,

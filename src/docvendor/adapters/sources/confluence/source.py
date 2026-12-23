@@ -34,6 +34,7 @@ from docvendor.adapters.sources.confluence.page_checks import (
 )
 from docvendor.adapters.sources.confluence.settings import (
     ConfluenceSettings,
+    has_confluence_address,
     load_confluence_settings,
 )
 from docvendor.adapters.sources.confluence.url_parser import (
@@ -177,6 +178,16 @@ class ConfluenceSource:
         if self._conversion_details:
             findings.extend(confluence_link_findings(markdown, self._settings.wiki_url))
         return tuple(findings)
+
+
+def check_confluence_connection(stack: ExitStack, *, use_system_ca: bool = False) -> str | None:
+    """Sign in and return the result as a text, or None without an address. Reads no page."""
+    if not has_confluence_address():
+        return None
+    settings = load_confluence_settings()
+    client = stack.enter_context(create_http_client(settings, use_system_ca=use_system_ca))
+    user = ConfluenceApiClient(client, settings.auth_type).get_user_name()
+    return f"signed in as {user}"
 
 
 def create_confluence_source(

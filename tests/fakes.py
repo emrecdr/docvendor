@@ -57,12 +57,14 @@ class FakeSource:
         key_map: Mapping[str, str] | None = None,
         invalid_urls: set[str] | None = None,
         findings: tuple[Finding, ...] = (),
+        title: str | None = None,
     ) -> None:
         self.remotes = remotes if remotes is not None else {}
         self.export_error = export_error
         self._key_map = key_map or {}
         self._invalid_urls = invalid_urls or set()
         self._findings = findings
+        self._title = title
         self.exported_urls: list[str] = []
 
     def validate(self, entry: DocumentEntry) -> None:
@@ -96,7 +98,7 @@ class FakeSource:
         assets = staging_dir / assets_prefix
         assets.mkdir(parents=True)
         (assets / "img.png").write_bytes(b"png")
-        return StagedDocument(markdown, assets, self._findings)
+        return StagedDocument(markdown, assets, self._findings, self._title)
 
 
 class InMemoryStateRepository:

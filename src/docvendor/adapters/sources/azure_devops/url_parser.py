@@ -1,10 +1,15 @@
 """Parses Azure DevOps Git repository file URLs into structured references."""
 
-from dataclasses import dataclass
-from typing import Literal
+import posixpath
+import re
+from dataclasses import dataclass, replace
+from pathlib import PurePosixPath
+from typing import Literal, Self
 from urllib.parse import SplitResult, quote, unquote, urlsplit
 
+from docvendor.adapters.filesystem import flat_name
 from docvendor.adapters.http import effective_port, url_origin
+from docvendor.adapters.markdown_utils import relative_link_path
 from docvendor.domain.errors import ConfigurationError
 
 type VersionType = Literal["branch", "tag", "commit"]
@@ -14,6 +19,7 @@ _VERSION_PREFIXES: dict[str, VersionType] = {
     "GT": "tag",
     "GC": "commit",
 }
+_FILE_EXTENSION_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]*$")  # not the end of "Release-1.0"
 
 
 def _is_hosted_azure_devops(parts: SplitResult) -> bool:
@@ -82,9 +88,16 @@ class RepoFileRef:
 
     @property
     def document_id(self) -> str:
-        """Stable, org-scoped, path-safe document identifier (no leading slash, no '..')."""
-        org = _org_identifier(self.org_url)
-        return f"{org}/{self.project}/{self.repository}/{self.file_path.lstrip('/')}"
+        """The name of the folder with the images. Two versions of a file have different ones."""
+        parts = (
+            _org_identifier(self.org_url),
+            self.project,
+            self.repository,
+            self.file_path,
+            self.version_type or "",
+            self.version or "",
+        )
+        return flat_name(PurePosixPath(self.file_path).stem, "\0".join(parts))
 
     @property
     def web_url(self) -> str:
@@ -97,6 +110,20 @@ class RepoFileRef:
             return url
         prefix = next(key for key, kind in _VERSION_PREFIXES.items() if kind == self.version_type)
         return f"{url}&version={prefix}{quote(self.version)}"
+
+    def relative(self, target: str) -> Self | None:
+        """Return the file of the same repository and version that the relative `target` names."""
+        path = relative_link_path(target)
+        if path is None or "\\" in path or "\x00" in path:
+            return None
+        candidate = posixpath.normpath(posixpath.join(posixpath.dirname(self.file_path), path))
+        if (
+            self.repository.lower().endswith(".wiki")
+            and candidate != "/"
+            and _FILE_EXTENSION_RE.search(candidate) is None
+        ):
+            candidate += ".md"  # a link to a page of a wiki leaves out the extension of its file
+        return replace(self, file_path=candidate)
 
 
 def _parse_version(raw_version: str | None) -> tuple[str | None, VersionType | None]:

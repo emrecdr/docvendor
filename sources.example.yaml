@@ -1,6 +1,7 @@
 # docvendor manifest template
 # Quick start:
 #   cp sources.example.yaml sources.yaml     (or `docvendor init` for a short manifest)
+#   uv run docvendor ping         # try the sign-in, without reading a document
 #   uv run docvendor --doctor     # validate manifest, credentials, tooling & local files
 #   uv run docvendor --dry-run    # preview changes without writing
 #   uv run docvendor              # sync docs, attachments, metadata & outputs

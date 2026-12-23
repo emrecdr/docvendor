@@ -42,7 +42,7 @@ class ProvenanceRepository:
         tools: Mapping[str, str] | None = None,
     ) -> None:
         self._path = path
-        self._input_file = input_file
+        self.input_file = input_file  # the name of the downloaded file; `load` reads it too
         self._tools = dict(tools or {})
 
     def load(self) -> SyncState:
@@ -61,6 +61,7 @@ class ProvenanceRepository:
             modified = saved.last_modified and saved.last_modified.astimezone(UTC)
         except OverflowError as exc:
             raise ConfigurationError(f"Invalid file {self._path}: a date is out of range") from exc
+        self.input_file = saved.input_file
         record = SyncRecord(
             source=saved.source,
             document_id=saved.document_id,
@@ -88,7 +89,7 @@ class ProvenanceRepository:
             file=record.destination.as_posix(),
             sha256=record.content_sha256,
             size_bytes=record.size_bytes,
-            input_file=self._input_file,
+            input_file=self.input_file,
             tools=self._tools,
         )
         try:

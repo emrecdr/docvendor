@@ -10,14 +10,15 @@ from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
-from docvendor.adapters.filesystem import ensure_within_root, is_file, write_utf8
+from docvendor.adapters.filesystem import ensure_within_root, flat_name, is_file, write_utf8
 from docvendor.adapters.markdown_utils import (
+    IMAGE_SUFFIXES,
     LINK_TARGET_TITLE_RE,
     MARKDOWN_LINK_OR_IMAGE_RE,
-    REF_DEF_RE,
     LineKind,
     frontmatter_end_index,
     iter_markdown_lines,
+    match_link_definition,
     relative_link_path,
     sub_links,
 )
@@ -42,28 +43,17 @@ from docvendor.domain.models import (
 logger = logging.getLogger(__name__)
 
 LOCAL_URI_PREFIX = "local:"
-_ATTACHMENT_EXTENSIONS: frozenset[str] = frozenset(
-    {
-        ".png",
-        ".jpg",
-        ".jpeg",
-        ".gif",
-        ".svg",
-        ".webp",
-        ".bmp",
-        ".ico",
-        ".avif",
-        ".pdf",
-        ".csv",
-        ".tsv",
-        ".xlsx",
-        ".xls",
-        ".docx",
-        ".pptx",
-        ".drawio",
-        ".zip",
-    }
-)
+_ATTACHMENT_EXTENSIONS = IMAGE_SUFFIXES | {
+    ".pdf",
+    ".csv",
+    ".tsv",
+    ".xlsx",
+    ".xls",
+    ".docx",
+    ".pptx",
+    ".drawio",
+    ".zip",
+}
 
 
 def parse_local_uri(url: str) -> PurePosixPath:
@@ -79,13 +69,6 @@ def parse_local_uri(url: str) -> PurePosixPath:
     if rel_path.suffix.lower() != ".md":
         raise ConfigurationError(f"Local source path must end with .md: {url!r}")
     return rel_path
-
-
-def _local_document_id(rel_path: PurePosixPath) -> str:
-    """Return a flat, safe, deterministic ID for asset staging without folder collisions."""
-    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", rel_path.stem).strip("-") or "doc"
-    digest = hashlib.sha256(rel_path.as_posix().encode("utf-8")).hexdigest()[:10]
-    return f"{slug[:40]}-{digest}"
 
 
 def _collection_destination(collection: LocalCollection, rel_path: PurePosixPath) -> PurePosixPath:
@@ -317,7 +300,7 @@ class LocalSource:
                 hasher.update(b"\0asset\0" + rel_asset.encode("utf-8") + b"\0" + asset_bytes)
 
         return RemoteDocument(
-            document_id=_local_document_id(rel_path),
+            document_id=flat_name(rel_path.stem, rel_path.as_posix()),
             title=rel_path.name,
             revision=hasher.hexdigest(),
             last_modified=last_modified,
@@ -345,7 +328,7 @@ class LocalSource:
         for kind, line in iter_markdown_lines(lines[body_start:]):
             if kind is not LineKind.TEXT:
                 continue
-            if ref_match := REF_DEF_RE.match(line.rstrip("\r\n")):
+            if ref_match := match_link_definition(line.rstrip("\r\n")):
                 _add(ref_match["target"], is_image=False)
             else:
                 sub_links(MARKDOWN_LINK_OR_IMAGE_RE, _collect, line)
@@ -470,7 +453,7 @@ class LocalSource:
                 continue
             stripped_line = line.rstrip("\r\n")
             if self._attachments_export is AttachmentsExportMode.REFERENCED and (
-                ref_match := REF_DEF_RE.match(stripped_line)
+                ref_match := match_link_definition(stripped_line)
             ):
                 prefix, open_angle, raw_target, close_angle, suffix = ref_match.groups("")
                 candidate = self._resolve_local_asset(

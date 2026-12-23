@@ -1,6 +1,8 @@
 """End-to-end tests for `docvendor status`, from provenance.json files to the exit code."""
 
+import hashlib
 import json
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -41,11 +43,18 @@ def _page_url(page_id: str) -> str:
     return f"{BASE}/wiki/spaces/ENG/pages/{page_id}/Page"
 
 
-def _save(file: Path, url: str, *, source: str = "confluence") -> Path:
-    """Write a record of revision 7, as `docvendor fetch` does."""
-    record = make_record(make_remote("123", "7", title="Release steps"), "source.md")
+def _save(
+    file: Path,
+    url: str,
+    *,
+    source: str = "confluence",
+    revision: str = "7",
+    input_file: str | None = None,
+) -> Path:
+    """Write a record, as `docvendor fetch` does."""
+    record = make_record(make_remote("123", revision, title="Release steps"), "source.md")
     record = replace(record, source=SourceKind(source))
-    ProvenanceRepository(file).save(SyncState({url: record}))
+    ProvenanceRepository(file, input_file=input_file).save(SyncState({url: record}))
     return file
 
 
@@ -139,7 +148,7 @@ def test_one_problem_does_not_hide_the_other_documents() -> None:
         "status": "NOT_CHECKED",
         "file": "migration/MIG-003/provenance.json",
         "title": "Release steps",
-        "message": "a downloaded file; compare it with the original by hand",
+        "message": "a downloaded file; download it again, and name its folder with --files",
     }
 
 
@@ -191,6 +200,79 @@ def test_downloaded_files_need_no_settings(monkeypatch: pytest.MonkeyPatch) -> N
     assert [result.status for result in _check(Path())] == [OriginStatus.NOT_CHECKED]
 
 
+def _save_downloaded(name: str | None, content: bytes = b"copy") -> Path:
+    url, revision = "https://x.sharepoint.com/a.docx", hashlib.sha256(content).hexdigest()
+    file = Path("provenance.json")
+    return _save(file, url, source="local", revision=revision, input_file=name)
+
+
+@pytest.mark.parametrize(
+    ("files", "status", "message"),
+    [
+        ({"Team/Résumé.docx": b"copy"}, OriginStatus.UNCHANGED, "Résumé.docx"),
+        # Windows and macOS ignore the case, and macOS can use another form of "é".
+        ({"RE\u0301SUME\u0301.docx": b"copy"}, OriginStatus.UNCHANGED, ""),
+        ({"Résumé.docx": b"new"}, OriginStatus.CHANGED, "Résumé.docx"),
+        # An old copy must not hide a new one. A browser adds a number to the name of the new one.
+        ({"a/Résumé.docx": b"new", "b/Résumé.docx": b"copy"}, OriginStatus.CHANGED, "Résumé.docx"),
+        ({"Résumé (1).docx": b"new", "Résumé.docx": b"copy"}, OriginStatus.CHANGED, "(1).docx"),
+        ({"Résumé(12).docx": b"copy"}, OriginStatus.UNCHANGED, "Résumé(12).docx"),
+        ({"Résumé (2026).docx": b"copy"}, OriginStatus.NOT_FOUND, "no file `Résumé.docx`"),
+    ],
+)
+def test_a_downloaded_file_is_compared_with_a_folder(
+    files: dict[str, bytes], status: OriginStatus, message: str
+) -> None:
+    file = _save_downloaded("Résumé.docx")
+    for name, content in files.items():
+        path = Path("downloads", name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    before = set(Path().rglob("*"))
+    (result,) = run_status(StatusOptions((file,), files=Path("downloads"))).results
+    assert result.status is status
+    assert message in result.message
+    assert set(Path().rglob("*")) == before
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows ignores the mode of a folder")
+def test_a_folder_that_cannot_be_read_is_not_a_missing_file() -> None:
+    file = _save_downloaded("a.docx")
+    locked = Path("downloads/locked")
+    locked.mkdir(parents=True)
+    locked.chmod(0)
+    try:
+        (result,) = run_status(StatusOptions((file,), files=Path("downloads"))).results
+    finally:
+        locked.chmod(0o700)
+    assert result.status is OriginStatus.FAILED
+    assert "locked" in result.message
+
+
+def test_the_folder_for_downloaded_files_must_exist() -> None:
+    file = _save_downloaded("a.docx")
+    with pytest.raises(ConfigurationError, match="--files is not a folder: missing"):
+        run_status(StatusOptions((file,), files=Path("missing")))
+
+
+@pytest.mark.parametrize(
+    ("name", "status"),
+    [
+        ("../secret.docx", OriginStatus.NOT_FOUND),
+        ("secret.docx/../../secret.docx", OriginStatus.NOT_FOUND),
+        (None, OriginStatus.FAILED),
+    ],
+)
+def test_a_record_cannot_name_a_file_outside_the_folder(
+    name: str | None, status: OriginStatus
+) -> None:
+    Path("secret.docx").write_bytes(b"copy")
+    Path("downloads").mkdir()
+    file = _save_downloaded(name)
+    (result,) = run_status(StatusOptions((file,), files=Path("downloads"))).results
+    assert result.status is status
+
+
 @pytest.mark.parametrize("path", ["empty", "missing", "x" * 5000])
 def test_a_path_without_a_record_is_a_user_error(path: str) -> None:
     Path("empty").mkdir()
@@ -230,6 +312,8 @@ def test_status_command(
     markdown = runner.invoke(app, ["status", "a", "--format", "markdown", "--use-system-ca"])
     assert markdown.exit_code == exit_code
     assert f"| {statuses[0]} | `a` | Guide: {statuses[0]} |" in markdown.stdout
+    runner.invoke(app, ["status", "a", "--files", "downloads"])
+    assert seen.pop() == StatusOptions((Path("a"),), files=Path("downloads"))
     assert seen == [
         StatusOptions((Path("a"), Path("b"))),
         StatusOptions((Path("a"),), use_system_ca=True),

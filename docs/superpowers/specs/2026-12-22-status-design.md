@@ -1,6 +1,7 @@
 # Design: `docvendor status`
 
 Status: approved and built. Size: a small change. It builds on [`docvendor fetch`](2026-12-22-fetch-design.md).
+The option `--files` for downloaded files came later, see the [design of `ping`](2026-12-23-ping-and-migration-design.md).
 
 ## Why
 
@@ -52,13 +53,13 @@ UNCHANGED    migration/MIG-001/provenance.json    Deployment guide
 CHANGED      migration/MIG-002/provenance.json    Release steps: changed at source (revision 7 -> 9)
 INACTIVE     migration/MIG-003/provenance.json    Old runbook: the page is archived
 NOT_FOUND    migration/MIG-004/provenance.json    On-call: HTTP 404: page not found (deleted, moved or no access)
-NOT_CHECKED  migration/MIG-005/provenance.json    Release guideline: a downloaded file; compare it with the original by hand
+NOT_CHECKED  migration/MIG-005/provenance.json    Release guideline: a downloaded file; download it again, and name its folder with --files
 ```
 
 | Status | Meaning | Exit code |
 |---|---|---|
 | `UNCHANGED` | The original has the recorded revision. | `0` |
-| `NOT_CHECKED` | The document came from a downloaded file. | `0` |
+| `NOT_CHECKED` | The document came from a downloaded file, and `--files` is not set. | `0` |
 | `CHANGED` | The original has another revision. | `3` |
 | `INACTIVE` | Confluence says that the page is not current, for example archived or in the trash. | `3` |
 | `NOT_FOUND` | The server answered HTTP 404. It gives the same answer for no access. | `3` |

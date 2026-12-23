@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import shutil
 import tempfile
 import unicodedata
@@ -57,6 +58,13 @@ def is_file(path: Path) -> bool:
         return path.is_file()
     except OSError:
         return False
+
+
+def flat_name(stem: str, key: str) -> str:
+    """Return a short name that every system accepts. Another `key` gives another name."""
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", stem).strip("-") or "doc"
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:10]
+    return f"{slug[:40]}-{digest}"
 
 
 def read_utf8(path: Path) -> str:

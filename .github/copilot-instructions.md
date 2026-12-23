@@ -24,9 +24,10 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
   - `uv run docvendor --check --offline` (local drift only, without network and credentials)
   - `uv run docvendor --prune-files` (also delete the files of documents that left the manifest or moved)
   - `uv run docvendor init` (write a manifest to start from)
+  - `uv run docvendor ping` (try the sign-in of Confluence and Azure DevOps, without a manifest)
   - `uv run docvendor fetch <url> --out <dir>` (save one document with its origin and a conversion report)
   - `uv run docvendor fetch <file.docx|.pptx|.pdf> --source-url <url> --out <dir>` (the same for a downloaded file)
-  - `uv run docvendor status <file-or-dir>...` (check if the originals of fetched documents changed; exits `3`)
+  - `uv run docvendor status <file-or-dir>...` (check if the originals of fetched documents changed; exits `3`; `--files <folder>` compares downloaded files with new copies)
 
 ## Architecture (Inward Dependencies Only)
 
@@ -35,8 +36,8 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 1. `src/docvendor/domain/` — frozen dataclasses (`slots=True`; `SyncState` is the one mutable aggregate), pure rules (`decide()`), and `SyncError` hierarchy (`ConfigurationError`, `RemoteDocumentError`, `ExportError`). **Stdlib only (no `subprocess`); never imports `application/`.**
 2. `src/docvendor/application/` — `typing.Protocol` ports (`DocumentSource`, `DocumentProcessor`, `DocumentWriter`, `StateRepository`), `SyncService`, `manifest_ops`. **Imports `domain/` and stdlib only (no `subprocess`).**
 3. `src/docvendor/adapters/` — YAML manifest/state loaders, atomic filesystem & root-containment helpers, shared HTTP retries/TLS/origin helpers, Markdown hygiene/provenance/cross-link processors, `llms.txt` / `llms-full.txt` writer, and source adapters (`sources/confluence/`, `sources/azure_devops/`, `sources/local/`).
-4. `src/docvendor/bootstrap.py` — composition root (`SOURCE_FACTORIES`, `ExitStack`, `run_doctor`, `run_sync`, `run_fetch`, `run_status`), the input and overwrite rules of `fetch`, and the checks of `status`.
-5. `src/docvendor/cli.py` — Typer CLI, logging, Table/JSON/Markdown output, SIGTERM handling, exit codes (`0` ok, `1` any `FAILED` document — takes precedence over `3`, `2` `ConfigurationError`, failed `--doctor`, or `llms.txt` / `llms-full.txt` write failure after a sync (summary still printed), `3` `--check` found changes or drift, or `status` found a changed or missing original, `130` SIGINT/SIGTERM).
+4. `src/docvendor/bootstrap.py` — composition root (`SOURCE_FACTORIES`, `CONNECTION_CHECKS`, `ExitStack`, `run_doctor`, `run_sync`, `run_fetch`, `run_status`, `run_ping`), the input and overwrite rules of `fetch`, and the checks of `status`.
+5. `src/docvendor/cli.py` — Typer CLI, logging, Table/JSON/Markdown output, SIGTERM handling, exit codes (`0` ok, `1` any `FAILED` document or connection — takes precedence over `3`, `2` `ConfigurationError`, failed `--doctor`, or `llms.txt` / `llms-full.txt` write failure after a sync (summary still printed), `3` `--check` found changes or drift, or `status` found a changed or missing original, `130` SIGINT/SIGTERM).
 
 ## Sync Pipeline
 
@@ -47,15 +48,18 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 - Confluence checks metadata over the REST API (httpx) but exports through the `cme` CLI subprocess, so `--use-system-ca` covers httpx only. Azure DevOps uses the Git REST API for both. Local hashes source bytes plus referenced assets as its `revision`.
 - With `--concurrency > 1`, step 2 runs on a `ThreadPoolExecutor` sharing one source instance per kind; only the main thread commits state. Keep `fetch_remote`, `export`, and `process` free of shared mutable state.
 - `cme` copies an address without a host from the page, such as `/confluence/spaces/...`; `ConfluenceSource.export` adds the origin. `CONFLUENCE_BASE_URL` can contain a password: use `ConfluenceSource._public_origin`, never `netloc`, in messages and documents.
+- `AzureDevOpsSource.export` saves the images that a file shows (`azure_devops/images.py`), and `CrossLinkProcessor` must not change their links. An image that cannot be read fails the document, except HTTP 404. `RepoFileRef.document_id` names the folder of the images: it is short for Windows and contains the version.
 - `CrossLinkProcessor` resolves links against the full (unfiltered) manifest and the state loaded *before* the run, so `--only` runs still rewrite links to other synced docs.
 - `content_sha256` hashes post-processor output and records carry no processor version: changing processor output does not re-export unchanged docs; regenerate with `--force`.
 - `SyncRecord.assets_sha256` and `settings` are `None` in records of older versions, and `decide()` then does not compare them. Local edits come before a moved document, a missing file or attachment, and a changed setting (RULE-003).
 - `--offline` replaces every source by `RecordedSource`, which answers with the record itself.
 - `SyncService._delete_old_files` (`--prune-files`) deletes a file only when its hash and the hash of its attachments equal the record, and never a path that a synced document uses. It deletes no file of a removed document when a new document failed (it can be the same one with a new URL), and the run stops when a collection matches no file.
+- A source may set `StagedDocument.title`, the title that the document gives itself, for the record.
 - A source may add `StagedDocument.findings` for content that the conversion lost. The sync logs those of the kind `CHECK`; `fetch` writes them to its report.
 
 - `docvendor fetch` (`run_fetch`) runs the same `SyncService` for one entry, with `ProvenanceRepository` as its state and `AgentMarkdownProcessor` -> `ConversionReportProcessor`. It never replaces a result without `--force`. `swap_outputs` removes `provenance.json` first and moves it in last, because it marks a complete result. `confluence/page_checks.py` reports what a Confluence page loses; a check whose request fails becomes a finding.
-- `docvendor status` (`run_status`) compares `provenance.json` files with their sources through `fetch_remote` and `source_change()`, and writes nothing. The recorded URL is not trusted: it passes `_url_entry` and `validate` before a request. A problem with one document is a `FAILED` result. HTTP 404 raises `DocumentNotFoundError`, a `RemoteDocumentError`.
+- `docvendor status` (`run_status`) compares `provenance.json` files with their sources through `fetch_remote` and `source_change()`, and writes nothing. The recorded URL is not trusted: it passes `_url_entry` and `validate` before a request. A problem with one document is a `FAILED` result. HTTP 404 raises `DocumentNotFoundError`, a `RemoteDocumentError`. With `--files`, the recorded `input_file` is compared with the names in the folder and never opened as a path.
+- `docvendor ping` (`run_ping`) runs the checks in `CONNECTION_CHECKS` with the HTTP client of each source, not its factory, so it does not start `cme`. A server with public pages answers a wrong token with HTTP 200: the Confluence check refuses the user `anonymous`, and the Azure DevOps check lists the repositories.
 - `docvendor fetch <file.docx|.pptx|.pdf> --source-url <url>` uses `OfficeFileSource` (`local/office.py`). MarkItDown is the optional extra `docvendor[office]`: only `local/office_converter.py` and the modules that it imports may import `markitdown`, `pptx`, `pdfplumber` or `lxml`. `office_converter.py` sets `ORT_DISABLE_TELEMETRY` before it imports `markitdown`; keep that order. `word_repair.py` changes the Word XML before the conversion, `word_styles.py` reads what a paragraph gets from its style, and `conversion_report.missing_words` reports words that the result does not have.
 
 ## Engineering & Security Guardrails

@@ -1,5 +1,6 @@
 """Composition root: builds adapters, registers document sources and runs the use case."""
 
+import hashlib
 import logging
 import os
 import re
@@ -7,9 +8,10 @@ import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
+from functools import cached_property
 from importlib.metadata import version
 from pathlib import Path, PurePosixPath
-from typing import Protocol
+from typing import NamedTuple, Protocol
 from urllib.parse import SplitResult, parse_qsl, urlsplit
 
 from docvendor.adapters.conversion_report import ConversionReportProcessor
@@ -31,9 +33,13 @@ from docvendor.adapters.provenance_json import ProvenanceRepository
 from docvendor.adapters.sources.azure_devops.settings import azure_devops_org_url
 from docvendor.adapters.sources.azure_devops.source import (
     AzureDevOpsSource,
+    check_azure_devops_connection,
     create_azure_devops_source,
 )
-from docvendor.adapters.sources.confluence.source import create_confluence_source
+from docvendor.adapters.sources.confluence.source import (
+    check_confluence_connection,
+    create_confluence_source,
+)
 from docvendor.adapters.sources.local.office import OFFICE_SUFFIXES, OfficeFileSource
 from docvendor.adapters.sources.local.source import (
     LocalSource,
@@ -49,7 +55,7 @@ from docvendor.application.manifest_ops import (
     validate_entries,
 )
 from docvendor.application.ports import DocumentProcessor, DocumentSource
-from docvendor.application.sync_service import SyncService
+from docvendor.application.sync_service import SyncService, path_key
 from docvendor.domain.change_detection import source_change
 from docvendor.domain.errors import (
     ConfigurationError,
@@ -58,6 +64,7 @@ from docvendor.domain.errors import (
     RemoteDocumentError,
 )
 from docvendor.domain.models import (
+    ConnectionStatus,
     DoctorCheck,
     DoctorReport,
     DocumentEntry,
@@ -94,6 +101,19 @@ SOURCE_FACTORIES: dict[SourceKind, SourceFactory] = {
     SourceKind.CONFLUENCE: create_confluence_source,
     SourceKind.AZURE_DEVOPS: create_azure_devops_source,
     SourceKind.LOCAL: create_local_source,
+}
+
+
+class ConnectionCheck(Protocol):
+    """Sign in without reading a document. Return the result, or None without an address."""
+
+    def __call__(self, stack: ExitStack, *, use_system_ca: bool = False) -> str | None: ...
+
+
+# Register each source with a sign-in here, with the variable that holds its address.
+CONNECTION_CHECKS: dict[SourceKind, tuple[str, ConnectionCheck]] = {
+    SourceKind.AZURE_DEVOPS: ("AZURE_DEVOPS_ORG_URL", check_azure_devops_connection),
+    SourceKind.CONFLUENCE: ("CONFLUENCE_BASE_URL", check_confluence_connection),
 }
 
 
@@ -245,7 +265,7 @@ def _doctor_source_checks(
         detail = (
             "source files ready (run --dry-run to inspect changes)"
             if kind is SourceKind.LOCAL
-            else "configuration and tooling ready (run --dry-run to verify remote access)"
+            else "configuration and tooling ready (run 'docvendor ping' to try the sign-in)"
         )
         if (
             kind is SourceKind.CONFLUENCE
@@ -474,6 +494,8 @@ _FETCHED_ATTACHMENTS = PurePosixPath("attachments")
 _REPORT_FILE = "conversion-report.md"
 _PROVENANCE_FILE = "provenance.json"
 _TEMP_PREFIX = ".docvendor-"
+# "guide (1).docx" is a second download of "guide.docx", but "guide (2026).docx" is not.
+_BROWSER_NUMBER_RE = re.compile(r" ?\(\d{1,2}\)(?=\.[^.]+$)")
 # The last one marks a complete result (see swap_outputs).
 _FETCH_OUTPUTS = (
     _FETCHED_FILE.name,
@@ -726,6 +748,7 @@ def run_fetch(options: FetchOptions) -> FetchReport:
 @dataclass(frozen=True, slots=True)
 class StatusOptions:
     paths: tuple[Path, ...]  # provenance.json files, or folders to search for them
+    files: Path | None = None  # folder with new copies of the downloaded files
     use_system_ca: bool = False
 
 
@@ -774,21 +797,71 @@ def _provenance_files(path: Path) -> list[Path]:
     return files
 
 
-def _load_record(file: Path) -> tuple[str, SyncRecord] | str:
-    """Return the recorded URL and record, or what is wrong with the file."""
+class _Fetched(NamedTuple):
+    url: str
+    record: SyncRecord
+    input_file: str | None
+
+
+def _load_record(file: Path) -> _Fetched | str:
+    """Return the recorded document, or what is wrong with the file."""
+    repository = ProvenanceRepository(file)
     try:
-        records = ProvenanceRepository(file).load().records
+        records = repository.load().records
     except ConfigurationError as exc:
         return str(exc)
-    missing = "the file is missing, because a fetch did not finish; run it again with --force"
-    return next(iter(records.items()), missing)
+    if not records:
+        return "the file is missing, because a fetch did not finish; run it again with --force"
+    ((url, record),) = records.items()
+    return _Fetched(url, record, repository.input_file)
+
+
+class _DownloadedFiles:
+    """Finds new copies of downloaded files by name, also with the number that a browser adds.
+
+    The name in a record is not trusted, so it is compared with the files and never opened.
+    """
+
+    def __init__(self, folder: Path) -> None:
+        if not folder.is_dir():
+            raise ConfigurationError(f"--files is not a folder: {folder}")
+        self._folder = folder
+
+    @cached_property
+    def _by_name(self) -> dict[str, list[Path]]:
+        def _stop(error: OSError) -> None:
+            raise error
+
+        found: dict[str, list[Path]] = {}
+        for folder, _, names in self._folder.walk(on_error=_stop):
+            for path in map(folder.joinpath, names):
+                if not is_file(path):
+                    continue
+                for name in {path.name, _BROWSER_NUMBER_RE.sub("", path.name)}:
+                    found.setdefault(path_key(PurePosixPath(name)), []).append(path)
+        return found
+
+    def check(self, name: str | None, revision: str) -> tuple[OriginStatus, str]:
+        if name is None:
+            return OriginStatus.FAILED, "the record does not name the downloaded file"
+        try:
+            copies = sorted(self._by_name.get(path_key(PurePosixPath(name)), []))
+            changed = [
+                path for path in copies if hashlib.sha256(path.read_bytes()).hexdigest() != revision
+            ]
+        except OSError as exc:
+            return OriginStatus.FAILED, f"cannot read the downloaded files: {exc}"
+        if not copies:
+            return OriginStatus.NOT_FOUND, f"no file `{name}` in {self._folder}"
+        # An old copy with the recorded content must not hide a new download.
+        if changed:
+            return OriginStatus.CHANGED, f"other content: {', '.join(map(str, changed))}"
+        return OriginStatus.UNCHANGED, f"same content: {', '.join(map(str, copies))}"
 
 
 def _check_origin(
     url: str, record: SyncRecord, sources: Mapping[SourceKind, DocumentSource]
 ) -> tuple[OriginStatus, str]:
-    if record.source is SourceKind.LOCAL:
-        return OriginStatus.NOT_CHECKED, "a downloaded file; compare it with the original by hand"
     try:
         entry = _url_entry(url)
         if entry.source is not record.source:
@@ -812,9 +885,10 @@ def run_status(options: StatusOptions) -> StatusReport:
 
     Raises ConfigurationError for user errors. A problem with one document is in its result.
     """
+    downloaded = None if options.files is None else _DownloadedFiles(options.files)
     files = dict.fromkeys(file for path in options.paths for file in _provenance_files(path))
     loaded = {file: _load_record(file) for file in files}
-    kinds = {found[1].source for found in loaded.values() if not isinstance(found, str)}
+    kinds = {found.record.source for found in loaded.values() if not isinstance(found, str)}
     kinds.discard(SourceKind.LOCAL)
     if SourceKind.AZURE_DEVOPS in kinds:
         _require_own_organization()
@@ -829,7 +903,54 @@ def run_status(options: StatusOptions) -> StatusReport:
             if isinstance(found, str):
                 results.append(OriginResult(file, OriginStatus.FAILED, message=found))
                 continue
-            url, record = found
-            status, message = _check_origin(url, record, sources)
+            url, record, input_file = found
+            if record.source is not SourceKind.LOCAL:
+                status, message = _check_origin(url, record, sources)
+            elif downloaded is not None:
+                status, message = downloaded.check(input_file, record.revision)
+            else:
+                status = OriginStatus.NOT_CHECKED
+                message = "a downloaded file; download it again, and name its folder with --files"
             results.append(OriginResult(file, status, record.title, message))
     return StatusReport(tuple(results))
+
+
+@dataclass(frozen=True, slots=True)
+class PingResult:
+    connection: SourceKind
+    status: ConnectionStatus
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class PingReport:
+    results: tuple[PingResult, ...]
+
+    @property
+    def has_failures(self) -> bool:
+        return any(result.status is ConnectionStatus.FAILED for result in self.results)
+
+
+def run_ping(*, use_system_ca: bool = False) -> PingReport:
+    """Try each connection that has an address. It needs no manifest and reads no document.
+
+    Raises ConfigurationError when no connection has an address. A problem with one connection is
+    in its result.
+    """
+    results = []
+    with ExitStack() as stack:
+        for kind, (variable, check) in CONNECTION_CHECKS.items():
+            try:
+                message = check(stack, use_system_ca=use_system_ca)
+            except (ConfigurationError, RemoteDocumentError) as exc:
+                results.append(PingResult(kind, ConnectionStatus.FAILED, str(exc)))
+                continue
+            results.append(
+                PingResult(kind, ConnectionStatus.NOT_SET, f"{variable} has no value")
+                if message is None
+                else PingResult(kind, ConnectionStatus.OK, message)
+            )
+    if all(result.status is ConnectionStatus.NOT_SET for result in results):
+        variables = " or ".join(variable for variable, _ in CONNECTION_CHECKS.values())
+        raise ConfigurationError(f"No connection to check: set {variables}")
+    return PingReport(tuple(results))

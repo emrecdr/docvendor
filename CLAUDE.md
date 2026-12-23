@@ -26,9 +26,11 @@ uv run docvendor --check --format markdown # CI gate (exits 3 on upstream change
 uv run docvendor --check --offline         # local drift only, without network and credentials
 uv run docvendor --prune-files             # also delete the files of documents that left or moved
 uv run docvendor init                      # write a manifest to start from
+uv run docvendor ping                      # try the sign-in of Confluence and Azure DevOps, without a manifest
 uv run docvendor fetch <url> --out <dir>   # save one document with its origin and a conversion report
 uv run docvendor fetch <file.docx|.pptx|.pdf> --source-url <url> --out <dir>
 uv run docvendor status <file-or-dir>...   # check if the originals of fetched documents changed (exits 3)
+uv run docvendor status <dir> --files <folder> # also compare downloaded files with new copies in this folder
 
 # Full quality gate (run after code edits)
 uv run ruff format --check .
@@ -49,8 +51,8 @@ Inward-only dependencies are enforced by `tests/test_architecture.py` via AST in
 - `src/docvendor/domain/`: frozen dataclasses (`slots=True`; `SyncState` is the one mutable aggregate), `decide()` change detection, `SyncError` hierarchy (`ConfigurationError`, `RemoteDocumentError`, `ExportError`). Stdlib only (no `subprocess`); never imports `application/`.
 - `src/docvendor/application/`: `typing.Protocol` ports (`DocumentSource`, `DocumentProcessor`, `DocumentWriter`, `StateRepository`), `SyncService`, `manifest_ops`. Imports `domain/` and stdlib only (no `subprocess`).
 - `src/docvendor/adapters/`: YAML loaders, filesystem storage, HTTP helpers, Markdown processors/utilities, `llms.txt` / `llms-full.txt` writer, and source adapters (`sources/confluence/`, `sources/azure_devops/`, `sources/local/`).
-- `src/docvendor/bootstrap.py`: composition root (`SOURCE_FACTORIES`, `ExitStack`, `run_doctor`, `run_sync`, `run_fetch`, `run_status`), the input and overwrite rules of `fetch`, and the checks of `status`.
-- `src/docvendor/cli.py`: Typer CLI (the root command syncs, `init`, `fetch` and `status` are subcommands), logging, Table/JSON/Markdown output, SIGTERM unwind, exit codes (`0` ok, `1` any `FAILED` document — takes precedence over `3`, `2` `ConfigurationError`, failed `--doctor`, or `llms.txt` / `llms-full.txt` write failure after a sync (summary still printed), `3` `--check` found changes or drift, or `status` found a changed or missing original, `130` SIGINT/SIGTERM).
+- `src/docvendor/bootstrap.py`: composition root (`SOURCE_FACTORIES`, `CONNECTION_CHECKS`, `ExitStack`, `run_doctor`, `run_sync`, `run_fetch`, `run_status`, `run_ping`), the input and overwrite rules of `fetch`, and the checks of `status`.
+- `src/docvendor/cli.py`: Typer CLI (the root command syncs, `init`, `ping`, `fetch` and `status` are subcommands), logging, Table/JSON/Markdown output, SIGTERM unwind, exit codes (`0` ok, `1` any `FAILED` document or connection — takes precedence over `3`, `2` `ConfigurationError`, failed `--doctor`, or `llms.txt` / `llms-full.txt` write failure after a sync (summary still printed), `3` `--check` found changes or drift, or `status` found a changed or missing original, `130` SIGINT/SIGTERM).
 
 ### Sync pipeline (`bootstrap.run_sync` -> `SyncService`)
 
@@ -61,6 +63,7 @@ Inward-only dependencies are enforced by `tests/test_architecture.py` via AST in
 - Confluence checks metadata over the REST API (`confluence/api_client.py`, httpx, which also reads the details for `fetch`) but exports through the `cme` CLI subprocess (`cme_exporter.py`), so `--use-system-ca` covers httpx only. Azure DevOps uses the Git REST API for both (PAT or `az` CLI token). Local hashes source bytes plus referenced assets as its `revision`.
 - With `--concurrency > 1`, step 2 runs on a `ThreadPoolExecutor` sharing one source instance per kind; only the main thread commits state. Keep `fetch_remote`, `export`, and `process` free of shared mutable state.
 - `cme` copies an address without a host from the page, such as `/confluence/spaces/...`; `ConfluenceSource.export` adds the origin. `CONFLUENCE_BASE_URL` can contain a password: use `ConfluenceSource._public_origin`, never `netloc`, in messages and documents.
+- `AzureDevOpsSource.export` saves the images that a file shows (`azure_devops/images.py`), and `CrossLinkProcessor` must not change their links (`_LinkingDocument.saved_files`). An image that cannot be read fails the document, except HTTP 404: the revision stays the same, so no later run would add the image. `RepoFileRef.document_id` names the folder of the images, so it is short for Windows and contains the version.
 - `CrossLinkProcessor` resolves links against the full (unfiltered) manifest and the state loaded *before* the run, so `--only` runs still rewrite links to other synced docs.
 - `content_sha256` hashes post-processor output and records carry no processor version: changing processor output does not re-export unchanged docs; regenerate with `--force`.
 - `SyncRecord.assets_sha256` and `settings` (`Manifest.output_settings`) are `None` in records of older versions, and `decide()` then does not compare them. Local edits come before a moved document, a missing file or attachment, and a changed setting, because only a change at the source may replace an edit (RULE-003).
@@ -72,6 +75,7 @@ Inward-only dependencies are enforced by `tests/test_architecture.py` via AST in
 `docvendor fetch` runs the same `SyncService` with a manifest of one entry, `ProvenanceRepository` (`provenance.json`) as its state, and `AgentMarkdownProcessor` -> `ConversionReportProcessor` as processors. It builds the result in a temporary folder inside `--out`, then `swap_outputs` moves it in. `provenance.json` marks a complete result, so it is removed first and moved in last. After an error, `swap_outputs` puts the old files back. When that fails too, it keeps them in a folder in `--out` and names it in the error.
 
 - Without `--force`, `fetch` never replaces a result: unchanged is `SKIPPED`, everything else is a `ConfigurationError`. Another document in the folder stops it even with `--force`.
+- A source may set `StagedDocument.title`, the title that the document gives itself. The record then has it instead of `RemoteDocument.title`. Do not use the title property of an Office or PDF file: it is mostly a default.
 - A source may add `StagedDocument.findings`. The sync logs those of the kind `CHECK` and puts all of them in `DocumentResult.findings`; `fetch` writes them to its report. `confluence/page_checks.py` does this for Confluence: it reports every macro that is not in `_SAFE_MACROS`, and the words of the stored page that the result does not have. A check whose request fails becomes a finding, never an error.
 - `Manifest.conversion_details` is true only for `fetch`. The Confluence source then also reports attachments, comments and links to Confluence.
 - A downloaded file uses `OfficeFileSource` (`local/office.py`) with source `local`, not a `SOURCE_FACTORIES` entry. MarkItDown is the optional extra `docvendor[office]`: only `office_converter.py` and the modules that it imports may import `markitdown`, `pptx`, `pdfplumber` or `lxml`, and `office.py` imports it inside `export` (`tests/test_architecture.py` checks that docvendor starts without them).
@@ -83,17 +87,25 @@ Inward-only dependencies are enforced by `tests/test_architecture.py` via AST in
 `docvendor status` reads `provenance.json` files and compares each record with its source through `fetch_remote` and `source_change()`, which `decide()` uses too. It writes nothing.
 
 - A `provenance.json` can come from a pull request, so its URL is not trusted: it passes `_url_entry` and the `validate` of the source before a request. A problem with one document is a `FAILED` result, never an error for the whole run.
+- `--files` compares downloaded files by SHA-256. The recorded `input_file` is not trusted: `_DownloadedFiles` compares it with the names in the folder and never opens it as a path. One copy with other content means `CHANGED`, so an old download cannot hide a new one.
 - Titles come from outside: print them only through `_format_grid`, which removes line breaks and terminal codes, or as JSON.
 - `ensure_ok_response` raises `DocumentNotFoundError` for HTTP 404. It is a `RemoteDocumentError`, so the sync still reports `FAILED`.
 - `RemoteDocument.inactive_state` is set for a Confluence page that is archived or in the trash, for example. The sync then warns and names the state in the result, and `status` reports `INACTIVE`.
+
+### Connections (`bootstrap.run_ping`)
+
+`docvendor ping` runs the check of each source in `CONNECTION_CHECKS`. It uses the HTTP client of the source, not its factory, so it needs no manifest and does not start `cme`. A problem with one source is a `FAILED` row, never an error for the whole run.
+
+- A server with public pages answers a wrong token with HTTP 200. The Confluence check therefore reads the current user and refuses `anonymous`. The Azure DevOps check lists the repositories, because `connectionData` accepts a wrong token in a public organization.
+- `_clean_org_url` refuses a project in `AZURE_DEVOPS_ORG_URL` and removes a user name or password, so messages can show the address.
 
 ### Shared helpers
 
 Reuse existing shared helpers instead of duplicating logic:
 - `adapters/http.py`: `get_with_retries`, `ensure_ok_response`, `build_ssl_context`, `ssl_cert_file`, `effective_port`, `url_origin`, `REQUEST_TIMEOUT_SECONDS`
 - `adapters/validation.py`: `validate_http_url`, `is_unencrypted`, `warn_if_unencrypted`, `secret_value`, `format_validation_error`, `scrubbed_child_env`
-- `adapters/filesystem.py`: `atomic_write_bytes`, `ensure_within_root`, `swap_outputs`, `read_utf8` / `write_utf8` (staged files), `is_file` (treats OS-rejected names as missing)
-- `adapters/markdown_utils.py`: `LineKind`, `parse_frontmatter`, `frontmatter_end_index`, `iter_markdown_lines`, `mark_indented_code` (only where such a line can be skipped safely: definition lists are indented in the same way), `relative_link_path`, `split_destination` (target, and title or image size), `iter_link_targets`, `sub_links` (replaces links, also when a label has inline code), `is_table_delimiter`, `extract_first_h1`, `strip_html_comment_line`, `split_inline_code`, `escape_literal_text`, `LINK_TARGET_TITLE_RE`, `REF_DEF_RE`, `HTML_TARGET_RE`, `MARKDOWN_LINK_OR_IMAGE_RE`, `LINK_LABEL_PART` / `LINK_DESTINATION_PART` (building blocks for new link regexes), `THEMATIC_BREAK_RE`, `GENERATED_BANNER_PREFIX` (start of the provenance banner comment)
+- `adapters/filesystem.py`: `flat_name` (a short name for a file or folder that every system accepts), `atomic_write_bytes`, `ensure_within_root`, `swap_outputs`, `read_utf8` / `write_utf8` (staged files), `is_file` (treats OS-rejected names as missing)
+- `adapters/markdown_utils.py`: `LineKind`, `parse_frontmatter`, `frontmatter_end_index`, `iter_markdown_lines`, `mark_indented_code` (only where such a line can be skipped safely: definition lists are indented in the same way), `relative_link_path`, `split_destination` (target, and title or image size), `match_link_definition` (`[label]: target`, but not a footnote or text), `iter_link_targets`, `sub_links` (replaces links, also when a label has inline code), `is_table_delimiter`, `extract_first_h1`, `document_title` and `clean_inline_markdown` (plain text of a title or heading), `strip_html_comment_line`, `split_inline_code`, `escape_literal_text`, `LINK_TARGET_TITLE_RE`, `REF_DEF_RE`, `HTML_TARGET_RE`, `MARKDOWN_LINK_OR_IMAGE_RE`, `LINK_LABEL_PART` / `LINK_DESTINATION_PART` (building blocks for new link regexes), `THEMATIC_BREAK_RE`, `GENERATED_BANNER_PREFIX` (start of the provenance banner comment), `IMAGE_SUFFIXES`
 - `tests/fakes.py`: `FakeSource`, `InMemoryStateRepository`, `FakeDocumentWriter`, `make_remote`, `make_record`
 - `tests/office_files.py`: `make_docx`, `make_pptx`, `make_pdf` and their parts, for small files in memory
 
@@ -124,5 +136,5 @@ Reuse existing shared helpers instead of duplicating logic:
 
 1. Add a member to `SourceKind` in `src/docvendor/domain/models.py`.
 2. Create `src/docvendor/adapters/sources/<name>/` implementing `DocumentSource` (`validate`, `canonical_key`, `fetch_remote`, `export`) and factory matching `SourceFactory`: `(stack: ExitStack, manifest: Manifest, *, sources_root: Path | None = None, use_system_ca: bool = False) -> DocumentSource`. `export` must place assets under `staging_dir / assets_prefix` and link them with relative paths starting with `assets_prefix`. Set `RemoteDocument.content_addressed=True` when `revision` hashes exact content (Git/local) so `decide()` ignores `last_modified`.
-3. Register it in `SOURCE_FACTORIES` in `src/docvendor/bootstrap.py` (enforced by `tests/test_architecture.py`).
+3. Register it in `SOURCE_FACTORIES`, and a source with a sign-in also in `CONNECTION_CHECKS`, in `src/docvendor/bootstrap.py` (enforced by `tests/test_architecture.py`).
 4. Add offline tests under `tests/adapters/<name>/` and update `.env.example`, `sources.example.yaml`, and `README.md`.

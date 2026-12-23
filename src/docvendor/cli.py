@@ -22,16 +22,19 @@ from docvendor.adapters.manifest_yaml import write_starter_manifest
 from docvendor.bootstrap import (
     FetchOptions,
     FetchReport,
+    PingReport,
     RunOptions,
     StatusOptions,
     StatusReport,
     run_doctor,
     run_fetch,
+    run_ping,
     run_status,
     run_sync,
 )
 from docvendor.domain.errors import ConfigurationError
 from docvendor.domain.models import (
+    ConnectionStatus,
     DoctorReport,
     DocumentResult,
     Finding,
@@ -63,7 +66,8 @@ _STATUS_COLORS: dict[str, str] = {
     OriginStatus.INACTIVE.value: typer.colors.YELLOW,
     OriginStatus.NOT_FOUND.value: typer.colors.YELLOW,
     OriginStatus.NOT_CHECKED.value: typer.colors.BRIGHT_BLACK,
-    "OK": typer.colors.GREEN,
+    ConnectionStatus.OK.value: typer.colors.GREEN,
+    ConnectionStatus.NOT_SET.value: typer.colors.BRIGHT_BLACK,
     "FAIL": typer.colors.RED,
 }
 
@@ -297,6 +301,33 @@ def format_status_report(
             )
 
 
+def format_ping_report(
+    report: PingReport,
+    output_format: OutputFormat = OutputFormat.TABLE,
+    *,
+    color: bool = False,
+) -> str:
+    match output_format:
+        case OutputFormat.JSON:
+            connections = [
+                {
+                    "status": result.status.value,
+                    "connection": result.connection.value,
+                    "message": result.message,
+                }
+                for result in report.results
+            ]
+            return json.dumps({"connections": connections}, indent=2)
+        case OutputFormat.TABLE | OutputFormat.MARKDOWN as grid_format:
+            rows = [
+                (result.status.value, result.connection.value, result.message)
+                for result in report.results
+            ]
+            return "\n".join(
+                _format_grid("Connections", "Connection", rows, grid_format, color=color)
+            )
+
+
 def _use_color(output_format: OutputFormat) -> bool:
     return (
         sys.stdout.isatty()
@@ -415,7 +446,7 @@ def main(
         typer.Option(
             "--offline",
             help=(
-                "With --check: compare the files with metadata.yaml only. "
+                "With --check or --dry-run: compare the files with metadata.yaml only. "
                 "Needs no network and no credentials."
             ),
         ),
@@ -520,10 +551,26 @@ def init(
         "       Confluence Data Center: CONFLUENCE_BASE_URL, CONFLUENCE_AUTH_TYPE=datacenter,\n"
         "                               CONFLUENCE_PAT\n"
         "       Azure DevOps: run 'az login', or set AZURE_DEVOPS_PAT\n"
-        f"  3. docvendor{option} --doctor     (checks the settings)\n"
-        f"  4. docvendor{option} --dry-run    (shows what it would write)\n"
-        f"  5. docvendor{option}              (copies the documents)"
+        "  3. docvendor ping    (tries the connections; Azure DevOps needs AZURE_DEVOPS_ORG_URL)\n"
+        f"  4. docvendor{option} --doctor     (checks the settings)\n"
+        f"  5. docvendor{option} --dry-run    (shows what it would write)\n"
+        f"  6. docvendor{option}              (copies the documents)"
     )
+
+
+@app.command()
+def ping(
+    *,
+    use_system_ca: _SystemCaOption = False,
+    output_format: _FormatOption = OutputFormat.TABLE,
+    verbose: _VerboseOption = False,
+) -> None:
+    """Try the connections to Confluence and Azure DevOps. Reads no document, writes nothing."""
+    configure_logging(verbose=verbose)
+    with _exit_codes(output_format, interrupted="Interrupted"):
+        report = run_ping(use_system_ca=use_system_ca)
+    typer.echo(format_ping_report(report, output_format, color=_use_color(output_format)))
+    raise typer.Exit(EXIT_FAILURES if report.has_failures else EXIT_OK)
 
 
 @app.command()
@@ -562,6 +609,13 @@ def status(
         typer.Argument(help="Files with the origin (provenance.json), or folders with them."),
     ],
     *,
+    files: Annotated[
+        Path | None,
+        typer.Option(
+            "--files",
+            help="Folder with new downloads, to check documents that came from a downloaded file.",
+        ),
+    ] = None,
     use_system_ca: _SystemCaOption = False,
     output_format: _FormatOption = OutputFormat.TABLE,
     verbose: _VerboseOption = False,
@@ -569,7 +623,7 @@ def status(
     """Check if the originals of fetched documents changed or are gone. Writes nothing."""
     configure_logging(verbose=verbose)
     with _exit_codes(output_format, interrupted="Interrupted; run the same command again"):
-        report = run_status(StatusOptions(tuple(paths), use_system_ca=use_system_ca))
+        report = run_status(StatusOptions(tuple(paths), files, use_system_ca))
     typer.echo(format_status_report(report, output_format, color=_use_color(output_format)))
     if report.has_failures:
         raise typer.Exit(EXIT_FAILURES)

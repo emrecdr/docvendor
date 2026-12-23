@@ -32,3 +32,10 @@ Format:
 - What happened: the sync now compares attachments and settings, reports losses, checks without a network, and deletes old files on request. Both releases have the MIT licence.
 - What changed our mind: a test with public pages of real servers found broken links that the offline tests did not show. See decisions `2026-12-23-metadata-attachments-settings` and `2026-12-23-mit-licence`.
 - Where we stand now: a real sign-in, Confluence Cloud and linked pages of an Azure DevOps wiki are not tested yet.
+
+## 2026-12-23: ready for the first migration (v0.2.0)
+- Where we stood: nobody could try a sign-in without a manifest. A copy of an Azure DevOps file had no images.
+- What we set out to do: build the requests of the first migration that have a clear benefit now.
+- What happened: `docvendor ping`, titles from the document, images of Azure DevOps files, sensitivity labels, and `status --files`. The [design](../superpowers/specs/2026-12-23-ping-and-migration-design.md) says what waits.
+- What changed our mind: a public Azure DevOps organization accepts a wrong token for `connectionData`, so `ping` lists the repositories.
+- Where we stand now: a successful sign-in with a real account is not tested yet.

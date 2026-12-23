@@ -423,3 +423,18 @@ def test_local_source_copies_an_asset_whose_label_has_code(tmp_path: Path) -> No
     assert (staging / "assets/guide/tool.zip").read_bytes() == b"v1"
     (tmp_path / "src/tool.zip").write_bytes(b"v2")
     assert source.fetch_remote(entry).revision != remote.revision
+
+
+def test_a_footnote_is_no_link_definition(tmp_path: Path) -> None:
+    (tmp_path / "flow.png").write_bytes(b"flow")
+    text = "[^1]: flow.png is the old name.\n\n[^2]: ![Flow](flow.png)\n"
+    (tmp_path / "guide.md").write_text(text, encoding="utf-8")
+    entry = _entry("guide.md", "docs/guide.md")
+    source = LocalSource(tmp_path, tmp_path)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    prefix = PurePosixPath("assets/guide")
+    staged = source.export(entry, source.fetch_remote(entry), staging, prefix)
+    assert staged.markdown_file.read_text(encoding="utf-8") == (
+        "[^1]: flow.png is the old name.\n\n[^2]: ![Flow](assets/guide/flow.png)\n"
+    )

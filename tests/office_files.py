@@ -87,6 +87,11 @@ def paragraph(text: str, run_properties: str = "") -> str:
     return f'<w:p><w:r>{properties}<w:t xml:space="preserve">{text}</w:t></w:r></w:p>'
 
 
+def styled(style: str, text: str, properties: str = "") -> str:
+    found = f'<w:pPr><w:pStyle w:val="{style}"/>{properties}</w:pPr>'
+    return paragraph(text).replace("<w:p>", f"<w:p>{found}")
+
+
 def picture(attribute: str, alt: str = "Flow") -> str:
     return (
         f'<w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="Picture 1" descr="{alt}"/>'

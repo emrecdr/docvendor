@@ -28,7 +28,7 @@ Teams keep architecture docs, runbooks, and service guides scattered across Conf
 - **One declarative manifest:** Map remote Confluence pages, Azure DevOps Git Markdown files, and local `.md` files into predictable local `.md` paths in `sources.yaml`.
 - **Fast, zero-noise incremental syncs:** Checks lightweight remote metadata ("heartbeat") or content/asset SHA-256 hashes first and skips unchanged pages without re-exporting. `metadata.yaml` is only rewritten when something actually changes.
 - **Built for AI coding agents:** Strips Confluence chrome and noise (breadcrumbs, review comments, TOC/empty-anchor tags, `<font>`, `<mark>`, base64 image blobs, duplicate frontmatter properties, space-padded tables), normalizes Unicode whitespace and Azure DevOps macros (`[[_TOC_]]`, `::: mermaid`), rewrites internal cross-links to relative local `.md` paths, and optionally emits provenance frontmatter, `llms.txt`, and `llms-full.txt`.
-- **Safe by default:** Atomic file and asset installs, SHA-256 local-edit drift detection for documents and their attachments, origin/path-traversal guards, `--doctor` pre-flight validation, and `--check` CI gates, also without secrets (`--offline`).
+- **Safe by default:** Atomic file and asset installs, SHA-256 local-edit drift detection for documents and their attachments, origin/path-traversal guards, `docvendor ping` to try the sign-in first, `--doctor` pre-flight validation, and `--check` CI gates, also without secrets (`--offline`).
 - **No silent loss:** Each export of a Confluence page is compared with the stored page. The run names macros, merged cells and words that the Markdown file does not have.
 - **Traceable migrations:** `docvendor fetch` saves one Confluence page, Azure DevOps file, or downloaded Word, PowerPoint or PDF file, with its origin and a report of what the conversion lost. `docvendor status` later tells you if an original changed.
 - **Frictionless Azure DevOps auth:** Uses your existing Azure CLI login (`az login`) by default locally or workload identity federation (`AzureCLI@2`) in pipelines—no PAT required unless you want one.
@@ -67,7 +67,7 @@ Go from zero to synced local documentation in 5 steps.
 - **Option B — Run in any other repository (your own project):**
   ```bash
   # Install a release once as a global uv CLI tool:
-  uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.1.1"
+  uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.2.0"
   docvendor --version
 
   # Or from a local copy of this repository:
@@ -81,7 +81,7 @@ Go from zero to synced local documentation in 5 steps.
 
   To convert Word, PowerPoint and PDF files with `docvendor fetch`, install the optional packages too:
   ```bash
-  uv tool install --python 3.13 --exclude-newer "3 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.1.1"
+  uv tool install --python 3.13 --exclude-newer "3 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.2.0"
   ```
 
 ### 2. Configure credentials (for the source(s) you use)
@@ -90,6 +90,8 @@ Go from zero to synced local documentation in 5 steps.
 - **Confluence Data Center:** copy `.env.example` to `.env` and set `CONFLUENCE_BASE_URL`, `CONFLUENCE_AUTH_TYPE=datacenter`, and `CONFLUENCE_PAT` (create in Confluence **Profile → Personal Access Tokens**).
 - **Azure DevOps Git:** run `az login` once (**no `.env` file needed**); or set `AZURE_DEVOPS_PAT` in `.env` / CI with **`Code (Read)`** scope.
 - **Local Markdown files:** zero credentials required. Paths resolve relative to `sources.yaml` (or `LOCAL_DOCS_ROOT` when set).
+
+Then [try the connection](#try-the-connections) with `docvendor ping`. It needs no `sources.yaml` and reads no document.
 
 > **Note:** Sources initialize lazily from your active manifest entries—if your manifest only lists `azure_devops` URLs, no Confluence credentials are required (and vice versa).
 
@@ -134,8 +136,8 @@ Pre-flight doctor report
 STATUS    CHECK                DETAILS
 OK        manifest             2 entries valid
 OK        metadata             not created yet
-OK        source:azure_devops  configuration and tooling ready (run --dry-run to verify remote access)
-OK        source:confluence    configuration and tooling ready (run --dry-run to verify remote access)
+OK        source:azure_devops  configuration and tooling ready (run 'docvendor ping' to try the sign-in)
+OK        source:confluence    configuration and tooling ready (run 'docvendor ping' to try the sign-in)
 OK        entries              all URLs valid and unique
 ```
 
@@ -211,7 +213,7 @@ By default, Azure DevOps authenticates with your **Azure CLI** session (`az logi
 | -------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `AZURE_DEVOPS_AUTH_TYPE` | no       | `az_cli` (default) or `pat` (auto-selected when a PAT env var is set)                                              |
 | `AZURE_DEVOPS_PAT`       | no       | Optional Personal Access Token (`AZURE_DEVOPS_EXT_PAT` is also accepted)                                             |
-| `AZURE_DEVOPS_ORG_URL`   | no       | Organization/collection URL guard (required for custom/on-prem hosts, e.g. `https://tfs.corp/tfs/DefaultCollection`) |
+| `AZURE_DEVOPS_ORG_URL`   | no       | Address of your organization, without a project, e.g. `https://dev.azure.com/myorg`. Limits all URLs to it. Required for `fetch`, `ping` and your own servers, e.g. `https://tfs.corp/tfs/DefaultCollection` |
 | `AZURE_DEVOPS_TENANT`    | no       | Optional Entra ID tenant ID/domain passed to `az account get-access-token --tenant`                                  |
 
 **Supported Azure DevOps Git URLs:**
@@ -222,6 +224,8 @@ By default, Azure DevOps authenticates with your **Azure CLI** session (`az logi
 - Self-hosted Azure DevOps Server URLs matching `AZURE_DEVOPS_ORG_URL`
 
 Downloads are pinned to the inspected Git `objectId` via the Blobs API (`resolveLfs=true`).
+
+docvendor also saves the images that a file shows from the same repository, such as `![Flow](img/flow.png)` and `<img src="/.attachments/flow.png">`, in `<dest_dir>/<attachments_dir>/<document_id>/`. A missing image is reported and keeps its address in the repository. When an image cannot be read for another reason, the document is reported `FAILED` and keeps its previous copy. With `defaults.attachments_export: disabled`, the images link to the repository.
 
 ### Local Markdown Source (`source: local`)
 
@@ -276,13 +280,13 @@ documents:
 
 ### AI-Ready & Validation Features
 
-- **`defaults.attachments_export`**: `referenced` (default) downloads/stages attachments referenced by Confluence pages or local `.md` files under `<dest_dir>/<attachments_dir>/<document_id>/` (a Confluence page with an attachment that `cme` tried but failed to download is reported `FAILED`, keeps its previous synced copy, and is retried on the next run); `disabled` omits binary attachments for text-only agent repositories and replaces dead local attachment links/images with `[Image omitted: ...]` / `[Attachment omitted: ...]` placeholders.
+- **`defaults.attachments_export`**: `referenced` (default) downloads/stages attachments referenced by Confluence pages or local `.md` files, and the images of Azure DevOps files, under `<dest_dir>/<attachments_dir>/<document_id>/` (a Confluence page with an attachment that `cme` tried but failed to download is reported `FAILED`, keeps its previous synced copy, and is retried on the next run); `disabled` omits binary attachments for text-only agent repositories and replaces dead local attachment links/images with `[Image omitted: ...]` / `[Attachment omitted: ...]` placeholders (images of Azure DevOps files link to the repository).
 - **`defaults.provenance_frontmatter`**: when `true`, injects or merges lean YAML frontmatter (`title`, `source`, `source_url`, `revision`, `last_modified`) plus an `<!-- Generated by docvendor; edit upstream at <url> -->` HTML banner (`cme` emits page properties in a single Markdown table to avoid duplicate frontmatter).
 - **Changed settings**: `metadata.yaml` records the values of `attachments_export` and `provenance_frontmatter` for each document. After you change one of them, the next run exports the documents again. A document that you edited by hand stays as it is and is reported as `DRIFTED`.
 - **`defaults.max_doc_size_bytes`**: logs a context-budget warning (with estimated tokens) whenever a synced document exceeds the byte limit (`65536` default; `0` disables).
 - **`outputs.llms_txt` & `outputs.llms_full_txt`**: `llms_txt` generates an [`llms.txt`](https://llmstxt.org/) index containing titles, `%20`-safe relative links, source, modification date, approximate tokens, clean plain-text summary prose (skipping HTML containers and macros), and `##` headings (auto-grouped by subdirectory). `llms_full_txt` optionally bundles all synced Markdown bodies with clean `Document` / `Source` / `Upstream` / `Updated` headers into a single file for whole-corpus agent ingestion. Both only rewrite when content changes. Optional single-line `outputs.title` and `outputs.description` replace the generic `# Documentation Index` / `# Documentation Bundle` heading and `>` summary line so agents see whose documentation it is (the `llms.txt` format expects the project name as the H1).
 - **Markdown normalization (`AgentMarkdownProcessor`)**: normalizes line endings (including Unicode `\u2028`/`\u2029`) and Unicode spaces/invisible formatters while preserving frontmatter, fenced and indented code, hard line breaks, and ZWJ emojis; removes invisible Unicode tag characters, which can hide instructions for an AI agent, and warns about them and about characters that change the text direction; strips empty HTML anchors (`<a id="..."></a>`) and trailing `#` closing hashes; drops Azure DevOps `[[_TOC_]]` / `[[_TOSP_]]` directives; converts `::: mermaid` blocks into ```` ```mermaid ```` fences; converts Setext headings to ATX, compacts space-padded GFM pipe tables, standardizes `---` rules and `-` bullets, ensures single blank lines around top-level headings/fences, and warns on missing H1s or skipped heading levels.
-- **Cross-link rewriting (`CrossLinkProcessor`)**: Confluence exports preserve upstream page URLs across pages so both inline links and reference definitions (`[ref]: url`)—plus exact URLs, origin-scoped Confluence refs, full/repo-relative Azure DevOps links, and relative `source: local` Markdown links—resolve to relative local `.md` paths. Unsynced Confluence links stay valid upstream URLs, and relative links and images of an Azure DevOps file that point to an unsynced file become the address of that file in the repository. A link to a page of an Azure DevOps wiki gets the missing `.md`. Links in indented code change only when they point to a synced document. A link with a broken address stays as it is.
+- **Cross-link rewriting (`CrossLinkProcessor`)**: Confluence exports preserve upstream page URLs across pages so both inline links and reference definitions (`[ref]: url`)—plus exact URLs, origin-scoped Confluence refs, full/repo-relative Azure DevOps links, and relative `source: local` Markdown links—resolve to relative local `.md` paths. Unsynced Confluence links stay valid upstream URLs, and relative links of an Azure DevOps file that point to an unsynced file become the address of that file in the repository. Its images are saved. A link to a page of an Azure DevOps wiki gets the missing `.md`. Links in indented code change only when they point to a synced document. A link with a broken address stays as it is.
 - **Startup validation**: rejects mismatched origins/context paths, Cloud `/display/` links, untrusted non-hosted Azure DevOps URLs, self-overwriting local source/destination pairs, path traversal, case-insensitive duplicate destinations, and duplicate logical documents. The manifest also needs at least one `documents` or `collections` entry; every `destination` must end in `.md`; `url` must be a plain absolute `http`/`https` URL (not a pasted `[text](url)` link); `attachments_dir`, `outputs.llms_txt`, and `outputs.llms_full_txt` must be relative paths inside the project (`attachments_dir` without `{` / `}`), and the two outputs must differ from each other and from every destination; each `collections` item needs an explicit `source: local`. Destinations resolve relative to the directory containing `sources.yaml`.
 
 ### Using the Synced Docs with AI Coding Agents
@@ -331,13 +335,16 @@ Invoke the CLI as `uv run docvendor` or `uv run python -m docvendor`:
 | `--verbose`        | `False`                       | Enable debug logging (including source adapter details)                                                               |
 | `--version`        |                                 | Print the version and exit                                                                                            |
 
-`docvendor init [--sources PATH]` creates a manifest to start from. The other commands are [`fetch`](#fetch-one-document) and [`status`](#check-the-originals-later).
+`docvendor init [--sources PATH]` creates a manifest to start from. The other commands are [`ping`](#try-the-connections), [`fetch`](#fetch-one-document) and [`status`](#check-the-originals-later).
 
 Table output is colored on a terminal; set `NO_COLOR=1` to disable it. On a terminal, per-document progress lines go to stderr (not with `--format json`).
 
 ### Common Commands
 
 ```bash
+# Try the sign-in, without reading a document
+uv run docvendor ping
+
 # Pre-flight validation before syncing
 uv run docvendor --doctor
 
@@ -360,6 +367,31 @@ uv run docvendor --source azure_devops --only "docs/services/*.md"
 # Machine-readable JSON output for automation
 uv run docvendor --format json
 ```
+
+### Try the Connections
+
+`docvendor ping` signs in to Confluence and Azure DevOps with your settings. It needs no `sources.yaml`, reads no document and writes nothing:
+
+```text
+Connections
+STATUS    CONNECTION    DETAILS
+OK        azure_devops  signed in, repositories that you can read: 12
+FAILED    confluence    HTTP 401: authentication failed (check credentials)
+```
+
+| Status      | Meaning                                                                                         | Exit code |
+| ----------- | ----------------------------------------------------------------------------------------------- | --------- |
+| `OK`      | The server accepted your credentials                                                            | `0`     |
+| `NOT_SET` | `CONFLUENCE_BASE_URL` or `AZURE_DEVOPS_ORG_URL` has no value, so this source is not checked | `0`     |
+| `FAILED`  | A wrong or missing setting, a wrong address, a network problem, or refused credentials          | `1`     |
+
+- When no source has an address, the exit code is `2`. Azure DevOps needs `AZURE_DEVOPS_ORG_URL` here, also when your sync works without it.
+- Some servers with public pages accept a wrong token, and then answer as for a visitor. `ping` reports this as `FAILED`. `--dry-run` cannot see it.
+- `OK` does not mean that you can read each page or file. `--dry-run` shows that.
+- `cme`, which exports the Confluence pages, has its own connection. `ping` does not test it. With `--use-system-ca`, see [Corporate Proxies](#corporate-proxies--custom-cas).
+- The command accepts `--format`, `--use-system-ca` and `--verbose`.
+
+From Python, call `run_ping()` from `docvendor.bootstrap`.
 
 ### Lost Content
 
@@ -401,9 +433,11 @@ docvendor fetch "Release guideline.docx" --source-url "https://contoso.sharepoin
 | `source.md`            | The document as Markdown                                                                    |
 | `attachments/`         | The images of the document, and the files that a Confluence page uses                       |
 | `conversion-report.md` | What to check by hand, such as images that were not saved and links to other documents      |
-| `provenance.json`      | The URL, the revision, the time, the SHA-256 of `source.md` and the versions of the tools |
+| `provenance.json`      | The URL, the title, the revision, the time, the SHA-256 of `source.md` and the versions of the tools |
 
 `fetch` reads Confluence pages and Azure DevOps Git files, with the [credentials](#2-configure-credentials-for-the-sources-you-use) of the sync. For Azure DevOps, set `AZURE_DEVOPS_ORG_URL` first: `fetch` sends your token only to that organization.
+
+The title in `provenance.json` is the title of the Confluence page, the `title` or first heading of an Azure DevOps file, or the first line of a Word file when it is a heading. In all other cases it is the name of the file.
 
 For a Confluence page, the report also lists:
 
@@ -459,8 +493,8 @@ For a downloaded file, download it again first and use the same `--source-url`. 
 
 | File       | The report lists                                                                                                          |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------- |
-| Word       | Merged cells, tables inside a cell, hidden text, tracked changes, comments, page header and footer text, automatic numbers that are missing or different, formulas, charts, diagrams, embedded files, imported documents, audio and video files, images that were not saved |
-| PowerPoint | Merged cells, superscript and subscript text, hidden slides, speaker notes, comments, text of the slide master, charts, diagrams, embedded files, audio and video files, formulas |
+| Word       | The sensitivity label, merged cells, tables inside a cell, hidden text, tracked changes, comments, page header and footer text, automatic numbers that are missing or different, formulas, charts, diagrams, embedded files, imported documents, audio and video files, images that were not saved |
+| PowerPoint | The sensitivity label, merged cells, superscript and subscript text, hidden slides, speaker notes, comments, text of the slide master, charts, diagrams, embedded files, audio and video files, formulas |
 | PDF        | A fixed note, because headings, lists and images are not kept; pages without text; characters that cannot be read          |
 
 For Word and PowerPoint, the report also names words of the file that are missing in `source.md`. A PDF without text fails, because it is probably a scan. A file with a password fails too: save a copy without the password first.
@@ -472,6 +506,7 @@ After a migration, the original often stays online for some time. `docvendor sta
 ```bash
 docvendor status migration/                    # every provenance.json in this folder and below
 docvendor status migration/MIG-001.json        # one file, with any name
+docvendor status migration/ --files new-downloads/ # also compare downloaded files with new copies in this folder
 ```
 
 ```text
@@ -479,21 +514,22 @@ Status of the originals
 STATUS       FILE                               DETAILS
 UNCHANGED    migration/MIG-001/provenance.json  Deployment guide
 CHANGED      migration/MIG-002/provenance.json  Release steps: changed at source (revision 7 -> 9)
-NOT_CHECKED  migration/MIG-003/provenance.json  Release guideline: a downloaded file; compare it with the original by hand
+NOT_CHECKED  migration/MIG-003/provenance.json  Release guideline: a downloaded file; download it again, and name its folder with --files
 ```
 
 | Status          | Meaning                                                                                  | Exit code |
 | --------------- | ---------------------------------------------------------------------------------------- | --------- |
 | `UNCHANGED`   | The original has the recorded revision                                                   | `0`     |
-| `NOT_CHECKED` | The document came from a downloaded file, for example from SharePoint                    | `0`     |
+| `NOT_CHECKED` | The document came from a downloaded file, for example from SharePoint, and `--files` is not set | `0`     |
 | `CHANGED`     | The original has another revision; see [what changed](#see-what-changed-at-the-source)     | `3`     |
 | `INACTIVE`    | Confluence says that the page is not current, for example archived or in the trash       | `3`     |
-| `NOT_FOUND`   | The page or file was deleted or moved, or you have no access: the servers do not say which | `3`     |
+| `NOT_FOUND`   | The page or file was deleted or moved, or you have no access: the servers do not say which. With `--files`: the folder has no file with this name | `3`     |
 | `FAILED`      | The check did not work: network, login, a broken file, an unfinished `fetch`, or a URL on another server | `1`     |
 
 - A failed check (`1`) comes before a change (`3`). One problem does not hide the results of the other documents.
 - The command writes nothing. It accepts `--format`, `--use-system-ca` and `--verbose`, and needs the same settings as `fetch`.
 - A document stays `CHANGED` until you replace its `provenance.json` with the one of a new `fetch`.
+- `--files DIR` finds a downloaded file by its name, in the folder and its subfolders, and compares the SHA-256 with the file that you converted. It also finds `guide (1).docx`, the name that a browser gives to a second download. The folder can hold new downloads, or be a synced SharePoint library. The result names the files that it compared: when one of them has other content, the document is `CHANGED`, so an old copy cannot hide a new one. Use a new, empty folder for the downloads, because `status` cannot know that a file is an old download. SharePoint can write a changed property into the file, so a file can be `CHANGED` when its text is the same.
 - A change to only an image or a comment stays unnoticed. An Azure DevOps URL with a commit or a tag names a fixed version and shows no later change: fetch from the URL of the branch.
 
 From Python, call `run_status(StatusOptions((path,)))` from `docvendor.bootstrap`.
@@ -503,8 +539,8 @@ From Python, call `run_status(StatusOptions((path,)))` from `docvendor.bootstrap
 | Code    | Meaning                                                                                                             |
 | ------- | ------------------------------------------------------------------------------------------------------------------- |
 | `0`   | No document failed: all were created, updated, skipped, or drifted (`DRIFTED` changes the exit code only under `--check`), or `--doctor` passed |
-| `1`   | At least one document `FAILED` (also under `--dry-run` / `--check`, and in `status`); takes precedence over an index write failure (`2`) and over `3` |
-| `2`   | Configuration or pre-flight error (manifest, environment, metadata, missing `cme`/`az`, failed `--doctor`, or no entry matched `--source` / `--only`), `fetch` stopped instead of replacing a result, `status` found no `provenance.json`, or documents synced but `llms.txt`/`llms-full.txt` could not be written (the summary is still printed) |
+| `1`   | At least one document `FAILED` (also under `--dry-run` / `--check`, and in `status`), or a connection `FAILED` in `ping`; takes precedence over an index write failure (`2`) and over `3` |
+| `2`   | Configuration or pre-flight error (manifest, environment, metadata, missing `cme`/`az`, failed `--doctor`, or no entry matched `--source` / `--only`), `fetch` stopped instead of replacing a result, `status` found no `provenance.json`, `ping` found no address, or documents synced but `llms.txt`/`llms-full.txt` could not be written (the summary is still printed) |
 | `3`   | `--check` detected upstream changes or local file drift, or `status` found an original that changed or is gone    |
 | `130` | Interrupted with `Ctrl+C` / `SIGTERM` (already-completed documents are saved)                                   |
 
@@ -564,7 +600,7 @@ Ready-to-use workflow templates live in [examples/ci/](examples/ci/):
 Minimal CI steps:
 
 ```bash
-uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.1.1"
+uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.2.0"
 docvendor --check --offline --format markdown   # in checks of pull requests
 docvendor --format markdown                     # in scheduled sync jobs
 ```
@@ -626,8 +662,9 @@ Explicit `CME_EXPORT__*` and `CME_CONNECTION_CONFIG__*` variables in your proces
 | `'/display/' URLs are not supported on Confluence Cloud`   | Cloud URLs need numeric page IDs                                     | Copy the `/wiki/spaces/.../pages/<id>/...` URL instead                                      |
 | `Unsupported Confluence editor URL ('/pages/edit-v2/...')` | Pasted Confluence editor URL instead of view URL                     | Remove `edit-v2/` so the URL uses `/pages/<id>/...`                                       |
 | `Unsupported Confluence short link ('/x/...')`             | Pasted a short "Copy link" URL                                       | Open the link in a browser and copy the full `/pages/<id>/...` (or `?pageId=<id>`) URL     |
-| `HTTP 203` or `Azure CLI authentication failed`          | Expired/missing `az login` session or PAT                          | Run `az login` locally, or set `AZURE_DEVOPS_PAT`                                         |
+| `HTTP 203`, `Unexpected HTTP redirect (302)` or `Azure CLI authentication failed` | Expired/missing `az login` session or PAT                          | Run `az login` locally, or set `AZURE_DEVOPS_PAT`                                         |
 | `Untrusted Azure DevOps host`                              | Self-hosted Azure DevOps Server URL without `AZURE_DEVOPS_ORG_URL` | Set `AZURE_DEVOPS_ORG_URL` to your server collection URL                                    |
+| `must be the address of the organization`                  | `AZURE_DEVOPS_ORG_URL` contains a project                            | Remove the project: `https://dev.azure.com/myorg`                                           |
 | `Local source path cannot equal destination` / overlapping `collections` | `source: local` `path` or `collections` `source_dir` collides with destination | Write migrated docs to a non-overlapping path or move raw files under a separate folder / `LOCAL_DOCS_ROOT` |
 | Exit code `3` / `DRIFTED` status on `--check`          | Upstream changed, an entry was never synced, its files are missing or moved, a setting changed, or the local `.md` or an attachment was edited (`DRIFTED`) | Run `docvendor` and commit the result; for `DRIFTED`, inspect with `git diff`, then revert the file or run `docvendor --force --only <destination>` |
 | `cme cannot start (...)`                                  | `cme` is installed but does not run, for example after the project folder was renamed or moved | Delete `.venv` and run `uv sync`, or reinstall docvendor |
@@ -642,7 +679,7 @@ Explicit `CME_EXPORT__*` and `CME_CONNECTION_CONFIG__*` variables in your proces
 - Confluence does not change a page's version when only an attachment changes (for example a new version of an embedded image or PDF), so the sync treats the page as unchanged until its text is edited. Run `docvendor --force --only <destination>` to refresh it sooner.
 - Links between synced documents are rewritten only when a document is exported. After you add an entry to `sources.yaml`, documents that were already synced keep the upstream link to it until they change upstream; run `docvendor --force` (optionally with `--only`) to rewrite them. The same applies after an upgrade that changes Markdown processing: unchanged documents are not re-exported.
 - `--prune-metadata` cleans stale records in `metadata.yaml` only. Use [`--prune-files`](#delete-old-files) to delete the files too.
-- `azure_devops` downloads Markdown files only. Images of an Azure Repos file are not downloaded: their links point to the repository, so a reader needs access to it.
+- `azure_devops` saves a Markdown file and its images. A link to another file, such as a PDF, points to the repository, so a reader needs access to it. A new version of only an image does not change the revision of the document: run `docvendor --force --only <destination>` to get it. Documents that version 0.1.1 or older synced get their images at the next export, or with `--force`.
 - In a file of an Azure DevOps wiki, docvendor reads a page name such as `Node.js` as the name of a file. The address of a link to this page then has no `.md`.
 - When an image is itself a link, as in `[![logo](logo.png)](other/page.md)`, docvendor does not change the outer address.
 - `--check --offline` does not see a new file in a folder of `collections`, because it reads only `metadata.yaml`.
@@ -677,7 +714,7 @@ uv lock --check
 
 1. Add a member to `SourceKind` in [src/docvendor/domain/models.py](src/docvendor/domain/models.py).
 2. Create an adapter package under `src/docvendor/adapters/sources/<name>/` implementing the `DocumentSource` protocol (`validate`, `canonical_key`, `fetch_remote`, `export`) in [src/docvendor/application/ports.py](src/docvendor/application/ports.py) and a factory matching `SourceFactory`: `(stack: ExitStack, manifest: Manifest, *, sources_root: Path | None = None, use_system_ca: bool = False) -> DocumentSource`. `export` must place assets under `staging_dir / assets_prefix` and link them with relative paths starting with `assets_prefix`; set `RemoteDocument.content_addressed=True` when `revision` hashes exact content (Git/local) so change detection ignores `last_modified`.
-3. Register the factory in `SOURCE_FACTORIES` in [src/docvendor/bootstrap.py](src/docvendor/bootstrap.py) (enforced by [tests/test_architecture.py](tests/test_architecture.py)).
+3. Register the factory in `SOURCE_FACTORIES`, and for a source with a sign-in its check for `ping` in `CONNECTION_CHECKS`, in [src/docvendor/bootstrap.py](src/docvendor/bootstrap.py) (enforced by [tests/test_architecture.py](tests/test_architecture.py)).
 4. If the source reads secrets from environment variables, add their prefix to `_SECRET_ENV_PREFIXES` in [src/docvendor/adapters/validation.py](src/docvendor/adapters/validation.py) so `cme` / `az` subprocesses never see them; add any new third-party dependency to `INFRASTRUCTURE` in [tests/test_architecture.py](tests/test_architecture.py).
 5. Add offline unit tests under `tests/adapters/<name>/` and update `.env.example`, `sources.example.yaml`, and this README.
 6. Optionally implement `DocumentProcessor` and wire it in `bootstrap.py`.
@@ -696,7 +733,7 @@ Further design & planning docs:
 - [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)
 - [docs/IMPROVEMENTS_AND_HARDENING.md](docs/IMPROVEMENTS_AND_HARDENING.md)
 - [docs/ARCHITECTURE_AND_PRODUCT_AUDIT.md](docs/ARCHITECTURE_AND_PRODUCT_AUDIT.md)
-- [docs/superpowers/](docs/superpowers/) — the designs and plans of Windows support, `docvendor fetch` and `docvendor status`
+- [docs/superpowers/](docs/superpowers/) — the designs and plans of Windows support, `docvendor fetch`, `docvendor status` and `docvendor ping`
 - [docs/project-records/](docs/project-records/README.md) — why the project is the way it is: hard rules, decisions and rejected options
 
 ---

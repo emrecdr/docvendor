@@ -1,6 +1,7 @@
 """Azure DevOps settings read from environment variables (and an optional .env file)."""
 
 from typing import Literal, Self
+from urllib.parse import urlsplit
 
 from pydantic import (
     AliasChoices,
@@ -24,12 +25,23 @@ type AzureDevOpsAuthType = Literal["az_cli", "pat"]
 
 
 def _clean_org_url(value: str | None) -> str | None:
+    """Remove a user name or password too: they are not used, and messages show the address."""
     if value is None:
         return None
     url = value.strip().rstrip("/")
     if not url:
         return None
-    return validate_http_url(url)
+    parts = urlsplit(validate_http_url(url))
+    host = (parts.hostname or "").lower()
+    folders = [folder.lower() for folder in parts.path.split("/") if folder]
+    if (host == "dev.azure.com" and len(folders) != 1) or (
+        host.endswith(".visualstudio.com") and folders not in ([], ["defaultcollection"])
+    ):
+        raise ValueError(
+            "must be the address of the organization, such as https://dev.azure.com/myorg, "
+            "without a project"
+        )
+    return parts._replace(netloc=parts.netloc.rpartition("@")[2]).geturl()
 
 
 class _OrgUrlSettings(BaseSettings):

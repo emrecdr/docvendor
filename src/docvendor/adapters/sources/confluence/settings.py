@@ -51,6 +51,17 @@ class ConfluenceSettings(BaseSettings):
         return f"{self.base_url}/wiki" if self.auth_type == "cloud" else self.base_url
 
 
+class _BaseUrlSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="CONFLUENCE_", env_file=".env", extra="ignore")
+
+    base_url: str = ""
+
+
+def has_confluence_address() -> bool:
+    """True when CONFLUENCE_BASE_URL has a value, also a wrong one."""
+    return bool(_BaseUrlSettings().base_url.strip())
+
+
 def load_confluence_settings() -> ConfluenceSettings:
     """Read settings from the environment. Raise ConfigurationError without leaking secrets."""
     try:

@@ -16,7 +16,7 @@ from docvendor.adapters.http import (
     get_with_retries,
 )
 from docvendor.adapters.sources.azure_devops.url_parser import RepoFileRef
-from docvendor.domain.errors import ExportError, RemoteDocumentError
+from docvendor.domain.errors import DocumentNotFoundError, ExportError, RemoteDocumentError
 from docvendor.domain.models import RemoteDocument
 
 API_VERSION = "7.1"
@@ -40,6 +40,10 @@ class _GitCommitRef(BaseModel):
     commit_id: str | None = Field(default=None, alias="commitId")
     committer: _GitUserDate | None = None
     author: _GitUserDate | None = None
+
+
+class _RepositoryList(BaseModel):
+    value: list[object]
 
 
 class _GitItem(BaseModel):
@@ -126,22 +130,22 @@ class AzureDevOpsApiClient:
         self._sleep = sleep
         self._jitter = jitter
 
+    def count_repositories(self, org_url: str) -> int:
+        """Count the repositories that the account can read, in all projects.
+
+        It needs the permission of a sync, and refuses a wrong token also in a public organization.
+        """
+        url = f"{org_url}/_apis/git/repositories"
+        try:
+            found = self._get_model(_RepositoryList, url, {"api-version": API_VERSION})
+        except DocumentNotFoundError as exc:
+            raise RemoteDocumentError(
+                "HTTP 404: no organization at this address (check AZURE_DEVOPS_ORG_URL)"
+            ) from exc
+        return len(found.value)
+
     def get_item_metadata(self, ref: RepoFileRef) -> RemoteDocument:
-        url = _repo_endpoint(ref, "items")
-        response = self._get_ok(
-            url,
-            params=_item_params(ref),
-            headers={"Accept": "application/json"},
-            error_cls=RemoteDocumentError,
-        )
-        try:
-            data = response.json()
-        except ValueError as exc:
-            raise RemoteDocumentError(f"invalid JSON returned by {url}") from exc
-        try:
-            item = _GitItem.model_validate(data)
-        except ValidationError as exc:
-            raise RemoteDocumentError("unexpected response format from Azure DevOps") from exc
+        item = self._get_model(_GitItem, _repo_endpoint(ref, "items"), _item_params(ref))
         if item.git_object_type != "blob":
             raise RemoteDocumentError(
                 f"path '{ref.file_path}' is a {item.git_object_type}, expected a file"
@@ -164,6 +168,24 @@ class AzureDevOpsApiClient:
             error_cls=ExportError,
         )
         return response.content
+
+    def _get_model[ModelT: BaseModel](
+        self, model: type[ModelT], url: str, params: Mapping[str, str]
+    ) -> ModelT:
+        response = self._get_ok(
+            url,
+            params=params,
+            headers={"Accept": "application/json"},
+            error_cls=RemoteDocumentError,
+        )
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise RemoteDocumentError(f"invalid JSON returned by {url}") from exc
+        try:
+            return model.model_validate(data)
+        except ValidationError as exc:
+            raise RemoteDocumentError("unexpected response format from Azure DevOps") from exc
 
     def _get_ok(
         self,

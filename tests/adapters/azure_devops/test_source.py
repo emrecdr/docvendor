@@ -70,6 +70,7 @@ def test_fetch_remote_and_export(tmp_path: Path) -> None:
     assert staged.markdown_file == staging / "document.md"
     assert staged.markdown_file.read_bytes() == b"# Hello from Azure DevOps\n"
     assert staged.assets_dir is None
+    assert (remote.title, staged.title) == ("guide.md", "Hello from Azure DevOps")
 
 
 def test_export_raises_export_error_if_staging_fails(tmp_path: Path) -> None:

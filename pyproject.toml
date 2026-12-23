@@ -1,6 +1,6 @@
 [project]
 name = "docvendor"
-version = "0.1.1"
+version = "0.2.0"
 description = "Sync documentation from Confluence, Azure DevOps Git repositories, and local Markdown files into AI-ready local Markdown files."
 readme = "README.md"
 license = "MIT"

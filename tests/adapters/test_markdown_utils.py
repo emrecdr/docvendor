@@ -7,6 +7,7 @@ import pytest
 from docvendor.adapters.markdown_utils import (
     MARKDOWN_LINK_OR_IMAGE_RE,
     LineKind,
+    document_title,
     extract_first_h1,
     frontmatter_end_index,
     iter_markdown_lines,
@@ -170,3 +171,20 @@ def test_sub_links_skips_inline_code_but_not_a_label_with_code(line: str, expect
         return f"{match[1]}[{match[2]}](NEW)"
 
     assert sub_links(MARKDOWN_LINK_OR_IMAGE_RE, _replace, line) == expected
+
+
+@pytest.mark.parametrize(
+    ("markdown", "title"),
+    [
+        ("Text first.\n\n# Guide #\n\n# Second\n", "Guide"),
+        ("---\ntitle: ' From the  frontmatter '\n---\n# Guide\n", "From the frontmatter"),
+        ("---\ntitle: 2026\nowner: me\n---\n# Guide\n", "Guide"),
+        ("# **DOXY\\_ERROR** in [C\\# code](https://x.example)\n", "DOXY_ERROR in C# code"),
+        ('# <a name="top"></a>Use `*.md` in a \\<b> tag\n', "Use *.md in a <b> tag"),
+        ("```\n# not a heading\n```\n## Section\n", None),
+        ('# <a name="top"></a>\n', None),
+        ("", None),
+    ],
+)
+def test_document_title_is_plain_text(markdown: str, title: str | None) -> None:
+    assert document_title(markdown) == title

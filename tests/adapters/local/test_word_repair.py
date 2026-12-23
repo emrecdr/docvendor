@@ -5,7 +5,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from docvendor.adapters.sources.local.office_converter import convert_office_file
-from tests.office_files import make_docx, paragraph, picture, relationships, word_xml
+from tests.office_files import make_docx, paragraph, picture, relationships, styled, word_xml
 
 HIDDEN = "<w:vanish/>"
 
@@ -207,11 +207,6 @@ def _style(name: str, content: str = "", *, based_on: str = "", kind: str = "par
     )
 
 
-def _styled(style: str, text: str, properties: str = "") -> str:
-    found = f'<w:pPr><w:pStyle w:val="{style}"/>{properties}</w:pPr>'
-    return paragraph(text).replace("<w:p>", f"<w:p>{found}")
-
-
 def test_headings_of_a_company_template_are_kept(tmp_path: Path) -> None:
     styles = (
         _style("heading 2")
@@ -222,9 +217,9 @@ def test_headings_of_a_company_template_are_kept(tmp_path: Path) -> None:
         + _style("Loop", based_on="Loop")
     )
     names = ("Title", "CorpHeading", "CorpChapter", "TOCHeading", "Loop", "Unknown")
-    body = "".join(_styled(name, f"{name} text") for name in names)
-    body += _styled("Title", "").replace("<w:t ", "<w:br/><w:t ")
-    table = _table(_row("A"), _row(_cell(_styled("CorpHeading", "in a cell"))))
+    body = "".join(styled(name, f"{name} text") for name in names)
+    body += styled("Title", "").replace("<w:t ", "<w:br/><w:t ")
+    table = _table(_row("A"), _row(_cell(styled("CorpHeading", "in a cell"))))
     result = _convert(tmp_path, body + table, {"word/styles.xml": word_xml("styles", styles)})
     assert [line for line in result.split("\n") if line] == [
         "# Title text",
@@ -244,7 +239,7 @@ def test_text_that_a_style_hides_is_removed(tmp_path: Path) -> None:
     vanish = "<w:rPr><w:vanish/></w:rPr>"
     styles = _style("Guidance", vanish) + _style("Secret", vanish, kind="character")
     body = (
-        _styled("Guidance", "one")
+        styled("Guidance", "one")
         + paragraph("two", '<w:rStyle w:val="Secret"/>')
         + paragraph("three", '<w:rStyle w:val="Secret"/><w:vanish w:val="0"/>')
     )
@@ -371,13 +366,13 @@ IMAGE = "<w:p><w:r><w:drawing/></w:r></w:p>"
 
 def _item(text: str, number: int, style: str = "Normal") -> str:
     found = f'<w:numPr><w:ilvl w:val="0"/><w:numId w:val="{number}"/></w:numPr>'
-    return _styled(style, text, found)
+    return styled(style, text, found)
 
 
 @pytest.mark.parametrize(
     ("body", "count", "example"),
     [
-        (_item("Scope", 1, "heading1") + _styled("Numbered", "Roles"), 2, "Scope"),
+        (_item("Scope", 1, "heading1") + styled("Numbered", "Roles"), 2, "Scope"),
         (_item("one", 1) + paragraph("between") + _item("two", 1), 1, "two"),
         (_item("one", 1) + _item("two", 1) + paragraph("after"), 0, ""),
         (_item("one", 1) + paragraph("between") + _item("new list", 4), 0, ""),
@@ -393,7 +388,7 @@ def _item(text: str, number: int, style: str = "Normal") -> str:
         (_item("letter", 5), 1, "letter"),
         (_item("five", 6), 1, "five"),
         (_item("one", 7) + paragraph("between") + _item("two", 7), 1, "two"),
-        (_styled("Unlinked", "no number"), 1, "no number"),
+        (styled("Unlinked", "no number"), 1, "no number"),
         (_table(_row("No", "Name"), _row(_cell(_item("", 1)), "Ann")), 1, "Ann"),
     ],
 )

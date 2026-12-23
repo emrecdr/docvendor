@@ -26,6 +26,7 @@ from tests.office_files import (
     paragraph,
     picture,
     relationships,
+    styled,
 )
 
 PREFIX = PurePosixPath("attachments/deck")
@@ -87,12 +88,36 @@ def test_source_describes_the_file(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("name", "document_id"),
-    [("Résumé (v2).PDF", "resume-v2-pdf"), ("指南.docx", "docx"), (f"{'a' * 200}.pdf", "a" * 80)],
+    [("Résumé (v2).PDF", "resume-v2-pdf"), ("指南.docx", "docx"), (f"{'a' * 100}.pdf", "a" * 80)],
 )
 def test_document_id_is_a_safe_folder_name(tmp_path: Path, name: str, document_id: str) -> None:
     path = tmp_path / name
     path.write_bytes(b"content")
     assert OfficeFileSource(path).fetch_remote(ENTRY).document_id == document_id
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "title"),
+    [
+        (
+            "a.docx",
+            make_docx(styled("Heading1", "Release guideline") + paragraph("Text")),
+            "Release guideline",
+        ),
+        # A later heading is a chapter, such as "Introduction".
+        ("a.docx", make_docx(paragraph("Text") + styled("Heading1", "Introduction")), None),
+        # Its first heading is often not the title, and its title property is mostly a default.
+        ("a.pptx", make_pptx(), None),
+    ],
+)
+def test_title_of_a_word_file_is_its_first_line_when_that_is_a_heading(
+    tmp_path: Path, name: str, content: bytes, title: str | None
+) -> None:
+    path = tmp_path / name
+    path.write_bytes(content)
+    source = OfficeFileSource(path)
+    staged = source.export(ENTRY, source.fetch_remote(ENTRY), tmp_path, PREFIX)
+    assert staged.title == title
 
 
 def test_powerpoint(tmp_path: Path) -> None:
@@ -251,3 +276,93 @@ def test_converter_that_cannot_start(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setitem(sys.modules, "pdfplumber", None)
     with pytest.raises(ConfigurationError, match=r"pdfplumber.*docvendor\[office\]"):
         source.export(ENTRY, source.fetch_remote(ENTRY), tmp_path, PREFIX)
+
+
+LABEL_ID = "f42aa342-8706-4288-bd11-ebb85995028c"
+OLD_ID = "05e00237-919f-4fc7-9a8c-91282f710a99"
+
+
+def _custom_properties(properties: dict[str, str]) -> str:
+    items = "".join(
+        f'<property name="{name}"><vt:lpwstr>{value}</vt:lpwstr></property>'
+        for name, value in properties.items()
+    )
+    schema = "http://schemas.openxmlformats.org/officeDocument/2006"
+    return (
+        f'<Properties xmlns="{schema}/custom-properties" xmlns:vt="{schema}/docPropsVTypes">'
+        f"{items}</Properties>"
+    )
+
+
+def _label_info(label_id: str, *, enabled: str = "1", removed: str = "0") -> str:
+    return (
+        '<clbl:labelList xmlns:clbl="http://schemas.microsoft.com/office/2020/mipLabelMetadata">'
+        f'<clbl:label id="{{{label_id.upper()}}}" enabled="{enabled}" removed="{removed}"/>'
+        "</clbl:labelList>"
+    )
+
+
+NAMED = _custom_properties(
+    {
+        f"MSIP_Label_{LABEL_ID}_Enabled": "True",
+        f"MSIP_Label_{LABEL_ID}_Name": "Confidential",
+        f"MSIP_Label_{OLD_ID}_Enabled": "false",
+        f"MSIP_Label_{OLD_ID}_Name": "Public",
+        "Department": "IT",
+    }
+)
+
+
+def _label_findings(folder: Path, suffix: str, parts: dict[str, str]) -> list[str]:
+    data = make_docx(paragraph("Text")) if suffix == ".docx" else make_pptx()
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        content = {name: archive.read(name) for name in archive.namelist()}
+    _, findings = _convert(make_archive({**content, **parts}), suffix, folder)
+    return [text for text in findings if "ensitivity label" in text]
+
+
+@pytest.mark.parametrize("suffix", [".docx", ".pptx"])
+@pytest.mark.parametrize("part", ["docProps/custom.xml", "docMetadata/LabelInfo.xml"])
+def test_a_damaged_label_does_not_stop_the_conversion(
+    tmp_path: Path, suffix: str, part: str
+) -> None:
+    (finding,) = _label_findings(tmp_path, suffix, {part: "<a><b></a>"})
+    assert "cannot be read" in finding
+
+
+@pytest.mark.parametrize("suffix", [".docx", ".pptx"])
+@pytest.mark.parametrize(
+    ("parts", "label"),
+    [
+        ({"docProps/custom.xml": NAMED}, "`Confidential`"),
+        # LabelInfo.xml is newer. It has no names, and custom.xml can still have the name.
+        (
+            {"docMetadata/LabelInfo.xml": _label_info(LABEL_ID), "docProps/custom.xml": NAMED},
+            "`Confidential`",
+        ),
+        (
+            {"docMetadata/LabelInfo.xml": _label_info(LABEL_ID)},
+            f"`{LABEL_ID}` (the file has no name for it)",
+        ),
+        (
+            {
+                "docMetadata/LabelInfo.xml": _label_info(LABEL_ID, enabled="0", removed="1"),
+                "docProps/custom.xml": NAMED,
+            },
+            None,
+        ),
+        (
+            {"docMetadata/LabelInfo.xml": _label_info(LABEL_ID, enabled="true", removed="false")},
+            f"`{LABEL_ID}` (the file has no name for it)",
+        ),
+        ({"docMetadata/LabelInfo.xml": _label_info(LABEL_ID, removed="true")}, None),
+        ({"docProps/custom.xml": _custom_properties({"Department": "IT"})}, None),
+        ({}, None),
+    ],
+)
+def test_sensitivity_label_is_reported(
+    tmp_path: Path, suffix: str, parts: dict[str, str], label: str | None
+) -> None:
+    found = _label_findings(tmp_path, suffix, parts)
+    expected = f"Sensitivity label of the file: {label}. source.md does not have it."
+    assert found == ([] if label is None else [expected])

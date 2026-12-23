@@ -41,7 +41,7 @@ def utc_now() -> datetime:
     return datetime.now(UTC).replace(microsecond=0)
 
 
-def _path_key(path: PurePosixPath) -> str:
+def path_key(path: PurePosixPath) -> str:
     """Return the same key for paths that are one file on Windows or macOS."""
     return unicodedata.normalize("NFC", path.as_posix()).casefold()
 
@@ -159,7 +159,7 @@ class SyncService:
         for url, old in moved.items():
             if old.destination in in_use or not self._writer.exists(old.destination):
                 continue
-            if _path_key(old.destination) == _path_key(destinations[url]):
+            if path_key(old.destination) == path_key(destinations[url]):
                 logger.warning(
                     "Destination of %s changed only in its upper and lower case letters. On a "
                     "case-sensitive system, the old file %s was left in place: delete it there",
@@ -195,12 +195,12 @@ class SyncService:
             if url not in stale:
                 current = destinations[url] if url in moved else record.destination
                 in_use |= {current, manifest.assets_path(current, record.document_id)}
-        settled = set(map(_path_key, in_use))
+        settled = set(map(path_key, in_use))
 
         deleted: list[PurePosixPath] = []
         same_path = {}
         for url, old in moved.items():
-            if _path_key(old.destination) == _path_key(destinations[url]):
+            if path_key(old.destination) == path_key(destinations[url]):
                 same_path[url] = old
             else:
                 self._delete_files(manifest, old, settled, deleted, dry_run=dry_run)
@@ -252,11 +252,9 @@ class SyncService:
             return False
         assets = manifest.assets_path(old.destination, old.document_id)
         file_sha256 = self._file_sha256(old.destination)
-        has_file = _path_key(old.destination) not in settled and self._writer.exists(
-            old.destination
-        )
+        has_file = path_key(old.destination) not in settled and self._writer.exists(old.destination)
         assets_sha256 = self._writer.assets_sha256(assets)
-        has_assets = _path_key(assets) not in settled and assets_sha256 is not None
+        has_assets = path_key(assets) not in settled and assets_sha256 is not None
         file_edited = file_sha256 is None or file_sha256 != old.content_sha256
         if (has_file and file_edited) or (has_assets and assets_sha256 != old.assets_sha256):
             logger.warning(
@@ -272,7 +270,7 @@ class SyncService:
         except ExportError as exc:
             logger.warning("%s was not deleted: %s", old.destination, exc)
             return False
-        settled |= {_path_key(old.destination), _path_key(assets)}
+        settled |= {path_key(old.destination), path_key(assets)}
         if has_file:
             deleted.append(old.destination)
         return True
@@ -487,7 +485,7 @@ class SyncService:
         record = SyncRecord(
             source=entry.source,
             document_id=remote.document_id,
-            title=remote.title,
+            title=staged.title or remote.title,
             destination=entry.destination,
             revision=remote.revision,
             last_modified=remote.last_modified,

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from docvendor.bootstrap import SOURCE_FACTORIES
+from docvendor.bootstrap import CONNECTION_CHECKS, SOURCE_FACTORIES
 from docvendor.domain.models import SourceKind
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "docvendor"
@@ -67,6 +67,10 @@ def test_docvendor_starts_without_the_optional_packages() -> None:
 
 def test_every_source_kind_has_a_factory() -> None:
     assert set(SOURCE_FACTORIES) == set(SourceKind)
+
+
+def test_ping_checks_every_source_with_a_sign_in() -> None:
+    assert set(CONNECTION_CHECKS) == set(SourceKind) - {SourceKind.LOCAL}
 
 
 def test_text_files_are_written_with_lf_line_endings() -> None:

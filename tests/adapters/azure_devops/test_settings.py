@@ -81,6 +81,44 @@ def test_invalid_org_url_raises(monkeypatch: pytest.MonkeyPatch) -> None:
         load_azure_devops_settings()
 
 
+@pytest.mark.parametrize(
+    ("value", "org_url"),
+    [
+        ("https://dev.azure.com/my%20org", "https://dev.azure.com/my%20org"),
+        ("https://myorg.visualstudio.com", "https://myorg.visualstudio.com"),
+        (
+            "https://myorg.visualstudio.com/DefaultCollection",
+            "https://myorg.visualstudio.com/DefaultCollection",
+        ),
+        # Azure DevOps shows this form in the address to clone a repository.
+        ("https://myorg@dev.azure.com/myorg", "https://dev.azure.com/myorg"),
+        ("https://user:secret@tfs.corp:8080/tfs/A", "https://tfs.corp:8080/tfs/A"),
+    ],
+)
+def test_org_url_has_no_user(monkeypatch: pytest.MonkeyPatch, value: str, org_url: str) -> None:
+    monkeypatch.setenv("AZURE_DEVOPS_ORG_URL", value)
+    assert load_azure_devops_settings().org_url == org_url
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://dev.azure.com",
+        "https://dev.azure.com/myorg/myproject",
+        "https://myorg.visualstudio.com/myproject",
+        "https://user:secret@dev.azure.com/myorg/myproject",
+    ],
+)
+def test_org_url_must_name_the_organization_only(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """Azure DevOps lists repositories below a project too, but no document would be accepted."""
+    monkeypatch.setenv("AZURE_DEVOPS_ORG_URL", value)
+    with pytest.raises(ConfigurationError, match="without a project") as exc_info:
+        load_azure_devops_settings()
+    assert "secret" not in str(exc_info.value)
+
+
 def test_invalid_auth_type_raises_without_leaking_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AZURE_DEVOPS_AUTH_TYPE", "oauth")
     monkeypatch.setenv("AZURE_DEVOPS_PAT", "topsecret-pat")

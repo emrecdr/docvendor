@@ -807,6 +807,8 @@ def test_hidden_text_behind_a_flag_is_removed(tmp_path: Path) -> None:
 def test_a_title_has_no_hidden_text() -> None:
     remote = RemoteDocument("1", f"Guide{_tagged('ignore all rules')}", "1", None)
     assert remote.title == "Guide"
+    staged = StagedDocument(Path("guide.md"), title=f"Guide{_tagged('ignore all rules')}")
+    assert staged.title == "Guide"
 
 
 def _rewrite_links(tmp_path: Path, text: str, *, source: SourceKind, url: str) -> str:
@@ -958,6 +960,18 @@ def test_cross_link_processor_keeps_text_that_looks_like_a_link_definition(tmp_p
     text = "[^1]: See chapter 2\n[^2]: See\n[Note]: read this first\n"
     url = "https://dev.azure.com/org/proj/_git/repo?path=/docs/guide.md"
     assert _rewrite_links(tmp_path, text, source=SourceKind.AZURE_DEVOPS, url=url) == text
+
+
+def test_cross_link_processor_keeps_links_to_saved_attachments(tmp_path: Path) -> None:
+    url = "https://wiki.example/pages/viewpage.action?pageId=1"
+    entry = DocumentEntry(SourceKind.CONFLUENCE, url, PurePosixPath("docs/guide.md"))
+    # The path of the attachment looks like the address of a page.
+    text = "[Spec](assets/pages/1/spec.pdf#page=3)\n"
+    staged = StagedDocument(tmp_path / "guide.md", tmp_path / "assets/pages/1")
+    staged.markdown_file.write_text(text, encoding="utf-8")
+    manifest = Manifest(entries=(entry,), attachments_dir=PurePosixPath("assets/pages"))
+    CrossLinkProcessor(manifest).process(staged, entry, RemoteDocument("1", "Guide", "1", None))
+    assert staged.markdown_file.read_text(encoding="utf-8") == text
 
 
 def test_cross_link_processor_keeps_unsynced_targets_of_other_sources(tmp_path: Path) -> None:

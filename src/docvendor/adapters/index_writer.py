@@ -8,14 +8,12 @@ from pathlib import Path, PurePosixPath
 from docvendor.adapters.filesystem import atomic_write_bytes, ensure_within_root
 from docvendor.adapters.markdown_utils import (
     GENERATED_BANNER_PREFIX,
-    LINK_DESTINATION_PART,
-    LINK_LABEL_PART,
     REF_DEF_RE,
     THEMATIC_BREAK_RE,
     LineKind,
+    clean_inline_markdown,
     frontmatter_end_index,
     iter_markdown_lines,
-    split_inline_code,
     strip_html_comment_line,
 )
 from docvendor.domain.errors import ConfigurationError
@@ -23,55 +21,8 @@ from docvendor.domain.models import DocumentEntry, Manifest, SourceKind, SyncSta
 
 _H1_RE = re.compile(r"^#\s+(.+?)\s*$")
 _H2_RE = re.compile(r"^##\s+(.+?)\s*$")
-# Images first, so a linked image like "[![Build](badge.svg)](ci.html)" reduces to its alt text.
-_INLINE_IMAGE_RE = re.compile(rf"!\[({LINK_LABEL_PART}*)\]\({LINK_DESTINATION_PART}\)")
-_INLINE_LINK_RE = re.compile(rf"\[({LINK_LABEL_PART}+)\]\({LINK_DESTINATION_PART}\)")
-_REF_LINK_RE = re.compile(rf"\[({LINK_LABEL_PART}+)\]\[[^\]\n]*\]")
-_BOLD_STAR_RE = re.compile(r"\*\*(.+?)\*\*")
-_BOLD_UNDER_RE = re.compile(r"__(.+?)__")
-_STRIKE_RE = re.compile(r"~~(.+?)~~")
 _MAX_SECTIONS = 8
 _MAX_SUMMARY_LEN = 160
-
-
-def _clean_inline_markdown(text: str) -> str:
-    """Strip inline link/image wrappers and emphasis delimiters while keeping inline code intact."""
-    chunks = split_inline_code(text)
-    if not chunks:
-        return ""
-    if any(is_code for is_code, _ in chunks):
-        marker = "\x00"
-        while marker in text:
-            marker = f"{marker}x"
-        code_spans: list[str] = []
-        masked_parts: list[str] = []
-        for is_code, chunk in chunks:
-            if is_code:
-                masked_parts.append(f"{marker}{len(code_spans)}{marker}")
-                code_spans.append(chunk)
-            else:
-                masked_parts.append(chunk)
-        cleaned = "".join(masked_parts)
-    else:
-        marker = ""
-        code_spans = []
-        cleaned = text
-
-    cleaned = _INLINE_IMAGE_RE.sub(r"\1", cleaned)
-    cleaned = _INLINE_LINK_RE.sub(r"\1", cleaned)
-    cleaned = _REF_LINK_RE.sub(r"\1", cleaned)
-    cleaned = _BOLD_STAR_RE.sub(r"\1", cleaned)
-    cleaned = _BOLD_UNDER_RE.sub(r"\1", cleaned)
-    cleaned = _STRIKE_RE.sub(r"\1", cleaned)
-
-    if code_spans:
-        escaped = re.escape(marker)
-        cleaned = re.sub(
-            rf"{escaped}(\d+){escaped}",
-            lambda m: code_spans[int(m.group(1))],
-            cleaned,
-        )
-    return " ".join(cleaned.split())
 
 
 def extract_headings_and_summary(markdown_text: str) -> tuple[str | None, list[str], str | None]:
@@ -95,7 +46,7 @@ def extract_headings_and_summary(markdown_text: str) -> tuple[str | None, list[s
         if h1_title is None:
             h1_match = _H1_RE.match(stripped)
             if h1_match:
-                cleaned_h1 = _clean_inline_markdown(re.sub(r"\s+#+$", "", h1_match.group(1)))
+                cleaned_h1 = clean_inline_markdown(re.sub(r"\s+#+$", "", h1_match.group(1)))
                 if cleaned_h1:
                     h1_title = cleaned_h1
                 continue
@@ -103,7 +54,7 @@ def extract_headings_and_summary(markdown_text: str) -> tuple[str | None, list[s
         h2_match = _H2_RE.match(stripped)
         if h2_match:
             if len(h2_headings) < _MAX_SECTIONS:
-                cleaned_h2 = _clean_inline_markdown(re.sub(r"\s+#+$", "", h2_match.group(1)))
+                cleaned_h2 = clean_inline_markdown(re.sub(r"\s+#+$", "", h2_match.group(1)))
                 if cleaned_h2:
                     h2_headings.append(cleaned_h2)
             continue
@@ -115,7 +66,7 @@ def extract_headings_and_summary(markdown_text: str) -> tuple[str | None, list[s
             and REF_DEF_RE.match(stripped) is None
             and stripped.lower() not in {"[[_toc_]]", "[[_tosp_]]"}
         ):
-            clean_summary = _clean_inline_markdown(stripped)
+            clean_summary = clean_inline_markdown(stripped)
             if not clean_summary:
                 continue
             if len(clean_summary) > _MAX_SUMMARY_LEN:

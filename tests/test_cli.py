@@ -130,6 +130,7 @@ def test_missing_manifest_returns_exit_2_and_names_init() -> None:
 def test_init_writes_a_manifest_that_is_valid(tmp_path: Path) -> None:
     res = runner.invoke(app, ["init"])
     assert res.exit_code == 0, res.output
+    assert "docvendor ping" in res.stdout
     assert "docvendor --doctor" in res.stdout
     content = (tmp_path / "sources.yaml").read_bytes()
     assert b"\r" not in content
