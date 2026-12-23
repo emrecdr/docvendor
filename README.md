@@ -67,19 +67,21 @@ Go from zero to synced local documentation in 5 steps.
 - **Option B — Run in any other repository (your own project):**
   ```bash
   # Install a release once as a global uv CLI tool:
-  uv tool install --python 3.13 "git+https://github.com/emrecdr/docvendor@v0.1.0"
+  uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.1.1"
   docvendor --version
 
   # Or from a local copy of this repository:
-  uv tool install --python 3.13 /path/to/docvendor
+  uv tool install --python 3.13 --exclude-newer "3 days" /path/to/docvendor
 
   # Or run directly without global install:
   uv run --project /path/to/docvendor docvendor --sources ./sources.yaml --doctor
   ```
 
+  `--exclude-newer "3 days"` skips dependencies that are younger than three days, so that others can find a harmful version first. `uv` saves the option and uses it for upgrades too.
+
   To convert Word, PowerPoint and PDF files with `docvendor fetch`, install the optional packages too:
   ```bash
-  uv tool install --python 3.13 "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.1.0"
+  uv tool install --python 3.13 --exclude-newer "3 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.1.1"
   ```
 
 ### 2. Configure credentials (for the source(s) you use)
@@ -561,12 +563,13 @@ Ready-to-use workflow templates live in [examples/ci/](examples/ci/):
 Minimal CI steps:
 
 ```bash
-uv tool install --python 3.13 "git+https://github.com/emrecdr/docvendor@v0.1.0"
+uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.1.1"
 docvendor --check --offline --format markdown   # in checks of pull requests
 docvendor --format markdown                     # in scheduled sync jobs
 ```
 
 - Install a release tag, or a full commit hash when your rules need a version that nobody can move. A branch name would run new code without a review.
+- Keep `--exclude-newer "3 days"`. `uv tool install` does not read the lock file of docvendor. Without the option, it can install a dependency that is only minutes old.
 - Exit code `1` means that some documents failed. The others are complete, so both examples publish them first and fail in their last step.
 - `--check` without `--offline` also finds changes at the source. It needs the credentials, and a changed page then stops pull requests that have nothing to do with it.
 
@@ -641,7 +644,7 @@ Explicit `CME_EXPORT__*` and `CME_CONNECTION_CONFIG__*` variables in your proces
 - `azure_devops` downloads Markdown files only. Images of an Azure Repos file are not downloaded: their links point to the repository, so a reader needs access to it.
 - `--check --offline` does not see a new file in a folder of `collections`, because it reads only `metadata.yaml`.
 - An `http://` address sends your token without encryption. docvendor refuses it for Confluence Cloud and warns for Confluence Data Center and Azure DevOps Server.
-- On Confluence Data Center, `cme` usually writes links to other pages as `/display/SPACE/Title` URLs. Those links become local relative links only when the target page's entry is also configured with its `/display/SPACE/Title` URL; entries configured by page id (`?pageId=`) keep the upstream link.
+- A link to another Confluence Data Center page becomes a local link only when docvendor knows the address form that the page uses. Newer versions, such as 9.2, write the page id (`/spaces/SPACE/pages/<id>/Title`): configure the target with its page id (`?pageId=`), or run `docvendor --force` once after the first sync. Older versions write `/display/SPACE/Title`: configure the target with that URL. In all other cases, the link keeps the address in Confluence.
 - With `--concurrency` above 1, `SIGTERM` (for example a cancelled CI job) stops new work, but the process exits only after exports already running have finished (a `cme` export can take up to 10 minutes). Those documents are written without being recorded in `metadata.yaml`, so the next run checks them again (use `--force` if one shows as `DRIFTED`). `Ctrl+C` in a terminal also stops running `cme` exports, because the terminal signals the whole process group.
 
 ---

@@ -1,13 +1,21 @@
 """DocumentSource implementation for Confluence (Cloud and Data Center)."""
 
+import re
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
-from docvendor.adapters.filesystem import read_utf8
+from docvendor.adapters.filesystem import read_utf8, write_utf8
 from docvendor.adapters.http import url_origin
+from docvendor.adapters.markdown_utils import (
+    MARKDOWN_LINK_OR_IMAGE_RE,
+    LineKind,
+    iter_markdown_lines,
+    split_destination,
+    sub_links,
+)
 from docvendor.adapters.sources.confluence.api_client import (
     ConfluenceApiClient,
     create_http_client,
@@ -44,6 +52,27 @@ from docvendor.domain.models import (
 )
 
 
+def _add_origin(markdown: str, origin: str) -> str:
+    """Add `origin` to every link that starts with "/".
+
+    cme copies such an address from the page, for example "/confluence/spaces/...". Only a browser
+    knows its host: in a Markdown file, it leads nowhere.
+    """
+
+    def _replace(match: re.Match[str]) -> str:
+        bang, label, inner = match.groups()
+        parts = split_destination(inner)
+        if parts is None or not parts[0].startswith("/") or parts[0].startswith("//"):
+            return match[0]
+        target, rest = parts
+        return f"{bang}[{label}]({origin}{target.replace(' ', '%20')}{rest})"
+
+    return "".join(
+        sub_links(MARKDOWN_LINK_OR_IMAGE_RE, _replace, line) if kind is LineKind.TEXT else line
+        for kind, line in iter_markdown_lines(markdown.splitlines(keepends=True))
+    )
+
+
 class ConfluenceSource:
     """Heartbeat via REST API, export via cme."""
 
@@ -62,6 +91,9 @@ class ConfluenceSource:
         self._base_parts = urlsplit(settings.base_url)
         self._base_origin = url_origin(self._base_parts)
         self._base_path = self._base_parts.path.rstrip("/")
+        # For messages and documents: the address can contain a user name and a password.
+        host = self._base_parts.netloc.rpartition("@")[2]
+        self._public_origin = f"{self._base_parts.scheme}://{host}"
 
     def validate(self, entry: DocumentEntry) -> None:
         ref = parse_page_url(entry.url)  # raises ConfigurationError for unsupported URLs
@@ -69,7 +101,7 @@ class ConfluenceSource:
         if url_origin(entry_parts) != self._base_origin:
             raise ConfigurationError(
                 f"{entry.url} does not match configured CONFLUENCE_BASE_URL origin "
-                f"({self._base_parts.scheme}://{self._base_parts.netloc})"
+                f"({self._public_origin})"
             )
         if self._base_path and not entry_parts.path.startswith(f"{self._base_path}/"):
             raise ConfigurationError(
@@ -101,8 +133,10 @@ class ConfluenceSource:
         assets_prefix: PurePosixPath,
     ) -> StagedDocument:
         staged = self._exporter.export(entry.url, remote.document_id, staging_dir, assets_prefix)
+        markdown = _add_origin(read_utf8(staged.markdown_file), self._public_origin)
+        write_utf8(staged.markdown_file, markdown)
         findings = self._conversion_findings(
-            remote.document_id, read_utf8(staged.markdown_file), staging_dir, assets_prefix
+            remote.document_id, markdown, staging_dir, assets_prefix
         )
         return replace(staged, findings=findings)
 

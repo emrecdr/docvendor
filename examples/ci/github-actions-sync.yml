@@ -18,7 +18,7 @@ permissions:
 
 env:
   # A release of docvendor. Test a new one before you change this line.
-  DOCVENDOR: "git+https://github.com/emrecdr/docvendor@v0.1.0"
+  DOCVENDOR: "git+https://github.com/emrecdr/docvendor@v0.1.1"
 
 jobs:
   # Finds synced files that somebody edited by hand, and entries that were never synced.
@@ -32,7 +32,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install docvendor
-        run: uv tool install --python 3.13 "$DOCVENDOR"
+        run: uv tool install --python 3.13 --exclude-newer "3 days" "$DOCVENDOR"
 
       - name: Check the synced files
         run: |
@@ -50,7 +50,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install docvendor
-        run: uv tool install --python 3.13 "$DOCVENDOR"
+        run: uv tool install --python 3.13 --exclude-newer "3 days" "$DOCVENDOR"
 
       - name: Sync remote documentation
         id: sync

@@ -173,19 +173,31 @@ def test_validate_datacenter_context_path(tmp_path: Path) -> None:
         client.close()
 
 
+def test_an_error_does_not_show_the_password_in_the_base_url(tmp_path: Path) -> None:
+    src, client = _make_source(
+        tmp_path, "datacenter", base_url="https://me:secret@intranet.corp/confluence"
+    )
+    entry = DocumentEntry(
+        SourceKind.CONFLUENCE, "https://other.corp/display/ENG/Hello", PurePosixPath("docs/a.md")
+    )
+    with client, pytest.raises(ConfigurationError, match=r"\(https://intranet\.corp\)") as error:
+        src.validate(entry)
+    assert "secret" not in str(error.value)
+
+
 class _StubExporter(CmeExporter):
     """Writes fixed Markdown instead of running cme."""
+
+    markdown = (
+        "[Page](https://company.atlassian.net/wiki/spaces/A/pages/1) "
+        "[Jira](https://company.atlassian.net/browse/P-1)\n"
+    )
 
     def export(
         self, url: str, page_id: str, staging_dir: Path, assets_prefix: PurePosixPath
     ) -> StagedDocument:
         markdown_file = staging_dir / "123.md"
-        markdown_file.write_text(
-            "[Page](https://company.atlassian.net/wiki/spaces/A/pages/1) "
-            "[Jira](https://company.atlassian.net/browse/P-1)\n",
-            encoding="utf-8",
-            newline="\n",
-        )
+        markdown_file.write_text(self.markdown, encoding="utf-8", newline="\n")
         return StagedDocument(markdown_file)
 
 
@@ -219,6 +231,39 @@ def test_cloud_export_checks_the_stored_page_and_fetch_checks_more(
     macro = Finding(FindingKind.CHECK, "Macro `roadmap`: 1")
     kept_link = Finding(FindingKind.CHECK, f"Link still points to Confluence: `{link}`")
     assert staged.findings == ((macro, kept_link) if conversion_details else (macro,))
+
+
+def test_links_without_a_host_get_the_host_of_confluence(tmp_path: Path) -> None:
+    """Confluence Data Center writes "/confluence/spaces/..." when its address has a path."""
+    page = "/confluence/spaces/A/pages/1/B+(C)"
+    kept = (
+        "[Asset](assets/123/1.png) [Other host](//example.com/x) [Top](#top) `[Code](/x)`\n"
+        "```\n[Code](/x)\n```\n"
+    )
+    exporter = _StubExporter([], tmp_path)
+    exporter.markdown = f'[Page]({page}#part "Title") ![Icon](/confluence/i.png)\n{kept}'
+    base = "https://intranet.corp/confluence"
+    source, client = _make_source(
+        tmp_path,
+        "datacenter",
+        base_url="https://me:secret@intranet.corp/confluence",  # it must not reach the file
+        exporter=exporter,
+        conversion_details=True,
+    )
+    entry = DocumentEntry(
+        SourceKind.CONFLUENCE, f"{base}/pages/viewpage.action?pageId=123", PurePosixPath("a.md")
+    )
+    with client, respx.mock(base_url=base) as mock:
+        mock.get(url__startswith=f"{base}/rest/api/content/123").respond(
+            json={"body": {"storage": {"value": ""}}, "results": []}
+        )
+        staged = source.export(entry, make_remote("123"), tmp_path, PurePosixPath("assets/123"))
+    assert staged.markdown_file.read_text(encoding="utf-8") == (
+        f'[Page](https://intranet.corp{page}#part "Title") '
+        f"![Icon](https://intranet.corp/confluence/i.png)\n{kept}"
+    )
+    link = f"Link still points to Confluence: `https://intranet.corp{page}#part`"
+    assert Finding(FindingKind.CHECK, link) in staged.findings
 
 
 def test_an_export_reports_a_check_that_failed(tmp_path: Path) -> None:
