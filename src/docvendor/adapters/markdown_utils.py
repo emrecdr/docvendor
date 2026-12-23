@@ -238,6 +238,9 @@ def split_inline_code(line: str) -> list[tuple[bool, str]]:
     i = 0
     while i < len(runs):
         start, end = runs[i]
+        before = line[runs[i - 1][1] if i else 0 : start]
+        if (len(before) - len(before.rstrip("\\"))) % 2:
+            start += 1  # a backslash makes the first backtick plain text
         queue = by_len[end - start]
         while queue and queue[0] <= i:
             queue.popleft()

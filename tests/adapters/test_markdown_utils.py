@@ -15,6 +15,7 @@ from docvendor.adapters.markdown_utils import (
     iter_markdown_lines,
     mark_indented_code,
     parse_frontmatter,
+    split_inline_code,
     strip_html_comment_line,
     sub_links,
 )
@@ -235,7 +236,23 @@ def test_count_hidden_comments(text: str, count: int) -> None:
         ("Steps <!-- hidden --> to **do**<!-- hidden -->", "Steps to do"),
         ("Steps <!-- the end is in another line", "Steps"),
         ("Use `<!-- x -->` here", "Use `<!-- x -->` here"),
+        ("Not code: \\`<!-- hidden -->\\`", "Not code: \\`\\`"),
     ],
 )
 def test_clean_inline_markdown_removes_hidden_comments(text: str, expected: str) -> None:
     assert clean_inline_markdown(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("line", "code"),
+    [
+        ("a \\`b\\` c", []),
+        ("a \\\\`b` c", ["`b`"]),
+        ("a \\``b` c", ["`b`"]),
+        ("a `b\\` c", ["`b\\`"]),
+    ],
+)
+def test_an_escaped_backtick_starts_no_inline_code(line: str, code: list[str]) -> None:
+    chunks = split_inline_code(line)
+    assert [text for is_code, text in chunks if is_code] == code
+    assert "".join(text for _, text in chunks) == line
