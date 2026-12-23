@@ -80,6 +80,7 @@ def test_load_manifest_missing_file(tmp_path: Path) -> None:
     ("yaml_text", "expected_msg"),
     [
         ("documents: [\n", "Cannot read manifest"),
+        ("documents: !!bool maybe\n", "Cannot read manifest"),
         ("", "Invalid manifest"),
         (
             """

@@ -8,7 +8,7 @@ import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from docvendor.adapters.filesystem import atomic_write_bytes
-from docvendor.adapters.validation import format_validation_error
+from docvendor.adapters.validation import format_validation_error, load_yaml
 from docvendor.domain.errors import ConfigurationError
 from docvendor.domain.models import SourceKind, SyncRecord, SyncState
 
@@ -83,7 +83,7 @@ class YamlStateRepository:
         if not self._path.exists():
             return SyncState()
         try:
-            raw = yaml.safe_load(self._path.read_text(encoding="utf-8"))
+            raw = load_yaml(self._path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
             raise ConfigurationError(f"Cannot read metadata file {self._path}: {exc}") from exc
         if raw is None:

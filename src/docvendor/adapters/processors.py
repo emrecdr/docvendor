@@ -4,6 +4,7 @@ import html
 import logging
 import posixpath
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import PurePosixPath
@@ -20,6 +21,8 @@ from docvendor.adapters.markdown_utils import (
     REF_DEF_RE,
     THEMATIC_BREAK_RE,
     LineKind,
+    clean_inline_markdown,
+    count_hidden_comments,
     extract_first_h1,
     frontmatter_end_index,
     is_table_delimiter,
@@ -432,7 +435,9 @@ def lint_markdown_headings(text: str) -> list[str]:
             if level == 1:
                 has_h1 = True
             if prev_level is not None and level > prev_level + 1:
-                notes.append(f"heading level skipped (H{prev_level} -> H{level}: {clean_text})")
+                title = _DIRECTION_CHAR_RE.sub("", clean_inline_markdown(clean_text))
+                title = title.replace("<", "&lt;")  # the note goes into a Markdown report
+                notes.append(f"heading level skipped (H{prev_level} -> H{level}: {title})")
             prev_level = level
 
     if has_content and not has_h1:
@@ -498,7 +503,18 @@ def normalize_agent_markdown(text: str) -> tuple[str, int]:
 
 
 class AgentMarkdownProcessor:
-    """Deterministic cross-source Markdown normalization for token-efficient AI consumption."""
+    """Deterministic cross-source Markdown normalization for token-efficient AI consumption.
+
+    `on_warning` also gets each warning that the log gets.
+    """
+
+    def __init__(self, on_warning: Callable[[str], None] | None = None) -> None:
+        self._on_warning = on_warning
+
+    def _warn(self, text: str) -> None:
+        logger.warning("%s", text)
+        if self._on_warning is not None:
+            self._on_warning(text)
 
     def process(
         self,
@@ -509,31 +525,30 @@ class AgentMarkdownProcessor:
         text = read_utf8(staged.markdown_file)
         visible = without_tag_characters(text)
         if hidden_count := len(text) - len(visible):
-            logger.warning(
-                "Removed %d invisible tag character(s) from %s (%s); they can carry hidden "
-                "instructions for an AI agent, so check the original",
-                hidden_count,
-                entry.destination,
-                entry.url,
+            self._warn(
+                f"Removed {hidden_count} invisible tag character(s) from {entry.destination} "
+                f"({entry.url}); they can carry hidden instructions for an AI agent, "
+                "so check the original"
             )
         if direction_count := len(_DIRECTION_CHAR_RE.findall(visible)):
-            logger.warning(
-                "%s has %d character(s) that change the direction of text (%s); "
-                "outside right-to-left text they can hide what a line really says",
-                entry.destination,
-                direction_count,
-                entry.url,
+            self._warn(
+                f"{entry.destination} has {direction_count} character(s) that change the "
+                f"direction of text ({entry.url}); outside right-to-left text they can hide "
+                "what a line really says"
             )
         normalized, data_uri_count = normalize_agent_markdown(visible)
+        if comment_count := count_hidden_comments(normalized):
+            self._warn(
+                f"{entry.destination} has {comment_count} comment(s) that a reader does not see, "
+                f"but an AI agent does ({entry.url}); search for `<!--` in the file"
+            )
         if data_uri_count:
-            logger.warning(
-                "Found %d inline base64 image URI(s) in %s (%s); consider removing embedded images",
-                data_uri_count,
-                entry.destination,
-                entry.url,
+            self._warn(
+                f"Found {data_uri_count} inline base64 image URI(s) in {entry.destination} "
+                f"({entry.url}); consider removing embedded images"
             )
         for note in lint_markdown_headings(normalized):
-            logger.warning("Markdown structure note in %s: %s", entry.destination, note)
+            self._warn(f"Markdown structure note in {entry.destination}: {note}")
         # Always write: reading hides CRLF line endings, so an equal text can differ on disk.
         write_utf8(staged.markdown_file, normalized)
 

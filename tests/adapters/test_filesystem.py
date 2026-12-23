@@ -2,6 +2,7 @@
 
 import os
 import stat
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
@@ -218,6 +219,76 @@ def test_local_writer_restores_old_assets_when_directory_replace_fails(
     assert old_asset.read_bytes() == b"old-asset"
 
 
+def _lock_files(monkeypatch: pytest.MonkeyPatch, *, refusals: int) -> list[float]:
+    """Refuse the first moves to each path, as Windows does while a scanner reads it.
+
+    The list that it returns gets the seconds of each wait.
+    """
+    waits: list[float] = []
+    refused: Counter[Path] = Counter()
+    real_replace = Path.replace
+
+    def _replace(path: Path, target: Path) -> Path:
+        if refused[target] < refusals:
+            refused[target] += 1
+            raise PermissionError("file is open")
+        return real_replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", _replace)
+    monkeypatch.setattr("docvendor.adapters.filesystem.time.sleep", waits.append)
+    return waits
+
+
+def test_a_file_that_is_locked_for_a_moment_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "metadata.yaml"
+    target.write_bytes(b"old")
+    waits = _lock_files(monkeypatch, refusals=2)
+    atomic_write_bytes(target, b"new")
+    assert target.read_bytes() == b"new"
+    assert len(waits) == 2
+
+
+def test_a_file_that_stays_locked_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "metadata.yaml"
+    target.write_bytes(b"old")
+    waits = _lock_files(monkeypatch, refusals=100)
+    with pytest.raises(PermissionError):
+        atomic_write_bytes(target, b"new")
+    assert [path.name for path in tmp_path.iterdir()] == ["metadata.yaml"]
+    assert target.read_bytes() == b"old"
+    assert 0.5 <= sum(waits) <= 2  # a virus scanner needs a moment, a person does not wait
+
+
+def test_folders_that_are_locked_for_a_moment_are_moved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, staging, out, new_dir = (tmp_path / name for name in ("root", "staging", "out", "new"))
+    for folder, content in (
+        (root / "docs/assets/1", b"old"),
+        (staging / "assets/1", b"new"),
+        (out / "attachments", b"old"),
+        (new_dir / "attachments", b"new"),
+    ):
+        folder.mkdir(parents=True)
+        (folder / "a.png").write_bytes(content)
+    (staging / "1.md").write_text("# Doc", encoding="utf-8")
+    _lock_files(monkeypatch, refusals=1)
+
+    LocalDocumentWriter(root).install(
+        StagedDocument(staging / "1.md", staging / "assets/1"),
+        PurePosixPath("docs/a.md"),
+        PurePosixPath("docs/assets/1"),
+    )
+    swap_outputs(new_dir, out, ("attachments",))
+
+    assert (root / "docs/assets/1/a.png").read_bytes() == b"new"
+    assert (out / "attachments/a.png").read_bytes() == b"new"
+
+
 def test_local_writer_exists_rejects_escaping_symlink(
     tmp_path: Path,
     make_symlink: Callable[[Path, Path], None],
@@ -284,6 +355,7 @@ def test_swap_outputs_puts_the_old_result_back_after_an_error(
         return real_replace(self, target)
 
     monkeypatch.setattr(Path, "replace", _refuse)
+    monkeypatch.setattr("docvendor.adapters.filesystem._LOCK_WAITS_SECONDS", ())
     with pytest.raises(ExportError, match="file is open") as error:
         swap_outputs(new_dir, out, names)
 

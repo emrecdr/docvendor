@@ -30,11 +30,12 @@ SHAREPOINT_URL = "https://contoso.sharepoint.com/sites/home/Release%20guideline.
 
 
 class FakeRepo:
-    """Azure DevOps answers for one file; tests change `revision` or `blob_status`."""
+    """Azure DevOps answers for one file; tests change `revision`, `more` or `blob_status`."""
 
     def __init__(self, router: respx.MockRouter) -> None:
         self.router = router
         self.revision = "sha-1"
+        self.more = ""
         self.blob_status = 200
         router.get(f"{REPO_API}/items").mock(side_effect=self._item)
         router.get(url__startswith=f"{REPO_API}/blobs/").mock(side_effect=self._blob)
@@ -48,7 +49,7 @@ class FakeRepo:
 
     def _blob(self, request: httpx.Request) -> httpx.Response:
         revision = request.url.path.rpartition("/")[2]
-        content = f"# Guide {revision}\n\n![Flow](img/flow.png)\n"
+        content = f"# Guide {revision}\n\n![Flow](img/flow.png)\n{self.more}"
         return httpx.Response(self.blob_status, content=content.encode())
 
 
@@ -94,6 +95,22 @@ def test_fetch_writes_the_result(repo: FakeRepo, out: Path) -> None:
     assert "- [ ] Image is not saved: `img/flow.png`" in (out / "conversion-report.md").read_text(
         encoding="utf-8"
     )
+
+
+def test_the_report_has_the_warnings_of_the_cleanup(
+    repo: FakeRepo, out: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    repo.more = "\n### Ste\U000e0041ps\n"
+    report = run_fetch(FetchOptions(URL, out))
+
+    removed, skipped, image = [finding.text for finding in report.result.findings]
+    assert removed.startswith("Removed 1 invisible tag character(s) from source.md")
+    assert skipped.endswith("heading level skipped (H1 -> H3: Steps)")
+    assert image == "Image is not saved: `img/flow.png`"
+    assert report.result.message.startswith("3 point(s) to check")
+    text = (out / "conversion-report.md").read_text(encoding="utf-8")
+    assert f"- [ ] {removed}\n- [ ] {skipped}\n- [ ] {image}\n" in text
+    assert {removed, skipped} <= set(caplog.messages)
 
 
 def test_unchanged_document_is_skipped_and_hand_edits_stay(repo: FakeRepo, out: Path) -> None:
@@ -191,6 +208,7 @@ def test_a_blocked_file_keeps_the_old_result(
         return real_replace(self, target)
 
     monkeypatch.setattr(Path, "replace", _source_is_open)
+    monkeypatch.setattr("docvendor.adapters.filesystem._LOCK_WAITS_SECONDS", ())
     report = run_fetch(FetchOptions(URL, out, force=True))
     assert report.result.status is SyncStatus.FAILED
     assert "file is open" in report.result.message

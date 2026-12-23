@@ -42,6 +42,8 @@ _STATUS_MESSAGES = {
     403: "HTTP 403: permission denied",
     404: "HTTP 404: page not found (deleted, moved or no access)",
 }
+# A token with scopes works only at api.atlassian.com, and docvendor sends it to the site.
+_CLOUD_HINT = "; Confluence Cloud needs an API token without scopes"
 
 
 class _PageVersion(BaseModel):
@@ -136,6 +138,7 @@ class ConfluenceApiClient:
         self._max_retries = max_retries
         self._sleep = sleep
         self._jitter = jitter
+        self._sign_in_hint = _CLOUD_HINT if auth_type == "cloud" else ""
 
     def get_user_name(self) -> str:
         """Return who is signed in. Raise RemoteDocumentError when the server knows nobody."""
@@ -152,7 +155,7 @@ class ConfluenceApiClient:
         if user.kind == "anonymous":
             raise RemoteDocumentError(
                 "the server did not accept the credentials, and answers as for a visitor "
-                "without an account"
+                f"without an account{self._sign_in_hint}"
             )
         return user.name
 
@@ -256,7 +259,7 @@ class ConfluenceApiClient:
         )
         ensure_ok_response(
             response,
-            status_messages=_STATUS_MESSAGES,
+            status_messages=_STATUS_MESSAGES | {401: _STATUS_MESSAGES[401] + self._sign_in_hint},
             redirect_hint="check CONFLUENCE_BASE_URL or SSO configuration",
             error_cls=RemoteDocumentError,
         )

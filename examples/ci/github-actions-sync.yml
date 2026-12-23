@@ -1,6 +1,8 @@
 # Copy this file to .github/workflows/ of the repository that holds sources.yaml.
 # The sync job opens a pull request. Allow this once in the repository on GitHub:
 # Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests".
+# GitHub does not start the checks of this pull request by itself. Select "Approve workflows to run"
+# in it, or give the token of a GitHub App to the input `token` of create-pull-request.
 name: Documentation Sync
 
 on:

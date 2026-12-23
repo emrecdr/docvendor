@@ -678,7 +678,7 @@ def _fetch_into(
                     input_file=input_file,
                     tools={name: version(name) for name in ("docvendor", *converters)},
                 ),
-                processors=[AgentMarkdownProcessor(), report],
+                processors=[AgentMarkdownProcessor(report.add_check), report],
             )
             (result,) = service.run(manifest).results
             if result.status is SyncStatus.FAILED:

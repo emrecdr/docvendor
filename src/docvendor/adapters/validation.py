@@ -1,16 +1,43 @@
-"""Shared Pydantic error formatting, configuration validation, and secret-handling helpers."""
+"""Shared YAML reading, Pydantic error formatting, configuration validation, and secret handling."""
 
 import ipaddress
 import logging
 import os
 from urllib.parse import urlsplit
 
+import yaml
 from pydantic import SecretStr, ValidationError
 
 logger = logging.getLogger(__name__)
 
 # Env prefixes of the source settings that hold credentials; child processes never see them.
 _SECRET_ENV_PREFIXES = ("CONFLUENCE_", "AZURE_DEVOPS_")
+
+
+class _YamlLoader(yaml.SafeLoader):
+    """Reads a date that does not exist, such as 2024-02-30, as text. PyYAML stops there."""
+
+    def construct_date_or_text(self, node: yaml.ScalarNode) -> object:
+        try:
+            return self.construct_yaml_timestamp(node)
+        except ValueError:
+            return self.construct_scalar(node)
+
+
+_YamlLoader.add_constructor("tag:yaml.org,2002:timestamp", _YamlLoader.construct_date_or_text)
+
+
+def load_yaml(text: str) -> object:
+    """Read YAML. Raise only yaml.YAMLError, whatever is wrong with the text.
+
+    For a wrong value such as `!!bool maybe`, PyYAML raises the error of its own Python code.
+    """
+    try:
+        return yaml.load(text, Loader=_YamlLoader)  # noqa: S506 - it is a SafeLoader
+    except yaml.YAMLError:
+        raise
+    except Exception as exc:
+        raise yaml.YAMLError(f"a value is not valid ({type(exc).__name__}: {exc})") from exc
 
 
 def secret_value(value: SecretStr | None) -> str:

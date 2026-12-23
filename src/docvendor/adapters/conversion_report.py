@@ -79,6 +79,10 @@ class ConversionReportProcessor:
         self.findings: tuple[Finding, ...] = ()
         self.text = ""
 
+    def add_check(self, text: str) -> None:
+        """Take a point that a person must check from an earlier processor."""
+        self.findings += (Finding(FindingKind.CHECK, text),)
+
     def process(
         self,
         staged: StagedDocument,
@@ -99,6 +103,7 @@ class ConversionReportProcessor:
         )
         self.findings = (
             *staged.findings,
+            *self.findings,
             *(Finding(FindingKind.CHECK, text) for text in dict.fromkeys(problems) if text),
         )
         images = sum(is_image for is_image, _ in targets)

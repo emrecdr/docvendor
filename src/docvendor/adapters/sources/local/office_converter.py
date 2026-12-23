@@ -15,7 +15,7 @@ from markitdown import ArchiveLimits, DocumentConverter, MarkItDown, StreamInfo
 from markitdown.converters import DocxConverter, PdfConverter, PptxConverter
 
 from docvendor.adapters.conversion_report import missing_words
-from docvendor.adapters.markdown_utils import escape_literal_text
+from docvendor.adapters.markdown_utils import SLIDE_NUMBER_COMMENT, escape_literal_text
 from docvendor.adapters.sources.local import office_archive
 from docvendor.adapters.sources.local.powerpoint_checks import powerpoint_findings
 from docvendor.adapters.sources.local.word_repair import repair_word
@@ -40,7 +40,7 @@ _SHOWN_IN_BROWSERS = frozenset({".bmp", ".gif", ".jpg", ".png", ".svg", ".webp"}
 _DATA_URI_RE = re.compile(r"\]\(data:([^;,()\s]*);base64,([A-Za-z0-9+/=]*)")
 _LINK_TARGET_RE = re.compile(r"(?<!\\)\]\([^()\s]*")
 _NOTE_LINK_RE = re.compile(r"<sup>(\[\[\d+\]\]\(#(?:foot|end)note-\d+\))</sup>")
-_SLIDE_NUMBER_RE = re.compile(r"<!-- Slide number: \d+ -->")
+_SLIDE_NUMBER_RE = re.compile(SLIDE_NUMBER_COMMENT)
 _SLIDE_PICTURE_RE = re.compile(r"(!\[[^\[\]]*)(\]\([^()]*\))")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f]")
 _FORMULA_RE = re.compile(r"\$\$.+?\$\$|(?<!\$)\$(?![\s$])[^$\n]*(?<!\s)\$(?!\d)", re.DOTALL)

@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import unicodedata
 import uuid
 from collections.abc import Generator, Sequence
@@ -17,6 +18,7 @@ from docvendor.domain.models import StagedDocument
 FILE_MODE = 0o644
 # macOS and Windows write these when a person opens a folder.
 _SYSTEM_FILES = frozenset({".ds_store", "desktop.ini", "thumbs.db"})
+_LOCK_WAITS_SECONDS = (0.05, 0.15, 0.3, 0.5)
 _LONG_PATH_PREFIX = "\\\\?\\"
 _NETWORK_PREFIX = f"{_LONG_PATH_PREFIX}UNC\\"
 
@@ -83,6 +85,21 @@ def write_utf8(path: Path, text: str) -> None:
         raise ExportError(f"cannot write {path.name}: {exc}") from exc
 
 
+def _move(source: Path, target: Path) -> None:
+    """Move `source` to `target`, and try again for a moment when a file is in use.
+
+    Windows refuses the move while another program, such as a virus scanner, reads one of them.
+    """
+    for seconds in _LOCK_WAITS_SECONDS:
+        try:
+            source.replace(target)
+        except PermissionError:
+            time.sleep(seconds)
+        else:
+            return
+    source.replace(target)
+
+
 def atomic_write_bytes(path: Path, data: bytes) -> None:
     """Write `data` to `path` so that readers never see a partially written file."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -94,7 +111,7 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         tmp_path.chmod(FILE_MODE)  # mkstemp creates 0600 files
-        tmp_path.replace(path)
+        _move(tmp_path, path)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -116,13 +133,13 @@ def swap_outputs(new_dir: Path, out: Path, names: Sequence[str]) -> None:
         for source, target in moves:
             if source.exists(follow_symlinks=False):
                 done.append((source, target))  # before the move: Ctrl+C can arrive in between
-                source.replace(target)
+                _move(source, target)
     except BaseException as exc:
         hint = ""
         try:
             for source, target in reversed(done):
                 if target.exists(follow_symlinks=False):
-                    target.replace(source)
+                    _move(target, source)
         except OSError:
             hint = f"; the earlier files are in {old_dir}"
         else:
@@ -236,12 +253,12 @@ class LocalDocumentWriter:
                 old_assets = (
                     target_assets.parent / f".{target_assets.name}.old.{uuid.uuid4().hex[:8]}"
                 )
-                target_assets.replace(old_assets)
+                _move(target_assets, old_assets)
             try:
-                new_assets.replace(target_assets)
+                _move(new_assets, target_assets)
             except BaseException:
                 if old_assets is not None and old_assets.exists() and not target_assets.exists():
-                    old_assets.replace(target_assets)
+                    _move(old_assets, target_assets)
                 raise
         except BaseException:
             shutil.rmtree(new_assets, ignore_errors=True)

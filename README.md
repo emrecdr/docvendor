@@ -86,7 +86,7 @@ Go from zero to synced local documentation in 5 steps.
 
 ### 2. Configure credentials (for the source(s) you use)
 
-- **Confluence Cloud:** copy `.env.example` to `.env` (`cp .env.example .env`) and set `CONFLUENCE_BASE_URL`, `CONFLUENCE_AUTH_TYPE=cloud`, `CONFLUENCE_USERNAME`, and `CONFLUENCE_API_TOKEN` (create a token at [Atlassian API tokens](https://id.atlassian.com/manage-profile/security/api-tokens)).
+- **Confluence Cloud:** copy `.env.example` to `.env` (`cp .env.example .env`) and set `CONFLUENCE_BASE_URL`, `CONFLUENCE_AUTH_TYPE=cloud`, `CONFLUENCE_USERNAME`, and `CONFLUENCE_API_TOKEN` (create a token at [Atlassian API tokens](https://id.atlassian.com/manage-profile/security/api-tokens) with **Create API token**, not with **Create API token with scopes**: a token with scopes works only at another address, which docvendor does not support).
 - **Confluence Data Center:** copy `.env.example` to `.env` and set `CONFLUENCE_BASE_URL`, `CONFLUENCE_AUTH_TYPE=datacenter`, and `CONFLUENCE_PAT` (create in Confluence **Profile → Personal Access Tokens**).
 - **Azure DevOps Git:** run `az login` once (**no `.env` file needed**); or set `AZURE_DEVOPS_PAT` in `.env` / CI with **`Code (Read)`** scope.
 - **Local Markdown files:** zero credentials required. Paths resolve relative to `sources.yaml` (or `LOCAL_DOCS_ROOT` when set).
@@ -195,7 +195,7 @@ Settings load from environment variables or a local `.env` file in your working 
 | `CONFLUENCE_BASE_URL`  | yes        | Base instance URL, e.g. `https://company.atlassian.net` (Cloud) or `https://confluence.company.com[/context]` (Data Center) |
 | `CONFLUENCE_AUTH_TYPE` | yes        | `cloud` (Basic auth with email + API token) or `datacenter` (Bearer PAT)                                                    |
 | `CONFLUENCE_USERNAME`  | cloud      | Atlassian account email                                                                                                         |
-| `CONFLUENCE_API_TOKEN` | cloud      | Atlassian API token                                                                                                             |
+| `CONFLUENCE_API_TOKEN` | cloud      | Atlassian API token without scopes                                                                                              |
 | `CONFLUENCE_PAT`       | datacenter | Personal Access Token                                                                                                           |
 | `CME_CONFIG_PATH`      | no         | Path to a pre-existing `cme` `app_data.json` (otherwise a temporary `0600` config is created and deleted after the run); the `CONFLUENCE_*` credentials above are still required for metadata checks |
 
@@ -390,7 +390,7 @@ uv run docvendor --format json
 Connections
 STATUS    CONNECTION    DETAILS
 OK        azure_devops  signed in, repositories that you can read: 12
-FAILED    confluence    HTTP 401: authentication failed (check credentials)
+FAILED    confluence    HTTP 401: authentication failed (check credentials); Confluence Cloud needs an API token without scopes
 ```
 
 | Status      | Meaning                                                                                         | Exit code |
@@ -452,6 +452,8 @@ docvendor fetch "Release guideline.docx" --source-url "https://contoso.sharepoin
 `fetch` reads Confluence pages and Azure DevOps Git files, with the [credentials](#2-configure-credentials-for-the-sources-you-use) of the sync. For Azure DevOps, set `AZURE_DEVOPS_ORG_URL` first: `fetch` sends your token only to that organization.
 
 The title in `provenance.json` is the title of the Confluence page, the `title` or first heading of an Azure DevOps file, or the first line of a Word file when it is a heading. In all other cases it is the name of the file.
+
+For every document, the report lists what can mislead an AI agent: a missing main title, skipped heading levels, embedded base64 images, characters that can hide text, and HTML comments, which only an agent sees. `fetch` removes invisible tag characters. It keeps the comments, because they can be useful, and the headings, because a wrong guess would change the structure of the document.
 
 For a Confluence page, the report also lists:
 
@@ -609,7 +611,7 @@ An older version of docvendor stops with exit code `2` when it reads `assets_sha
 
 Ready-to-use workflow templates live in [examples/ci/](examples/ci/):
 
-- [examples/ci/github-actions-sync.yml](examples/ci/github-actions-sync.yml) — check of pull requests without secrets (`--check --offline`) + weekday scheduled PR creation
+- [examples/ci/github-actions-sync.yml](examples/ci/github-actions-sync.yml) — check of pull requests without secrets (`--check --offline`) + weekday scheduled PR creation. GitHub does not start the checks of that pull request by itself: select **Approve workflows to run** in it, or give the action the token of a GitHub App
 - [examples/ci/azure-pipelines.yml](examples/ci/azure-pipelines.yml) — scheduled sync using `AzureCLI@2` workload identity federation (zero Azure DevOps PATs) that pushes the result directly to `main`
 
 Minimal CI steps:
@@ -687,6 +689,8 @@ Explicit `CME_EXPORT__*` and `CME_CONNECTION_CONFIG__*` variables in your proces
 | `'/display/' URLs are not supported on Confluence Cloud`   | Cloud URLs need numeric page IDs                                     | Copy the `/wiki/spaces/.../pages/<id>/...` URL instead                                      |
 | `Unsupported Confluence editor URL ('/pages/edit-v2/...')` | Pasted Confluence editor URL instead of view URL                     | Remove `edit-v2/` so the URL uses `/pages/<id>/...`                                       |
 | `Unsupported Confluence short link ('/x/...')`             | Pasted a short "Copy link" URL                                       | Open the link in a browser and copy the full `/pages/<id>/...` (or `?pageId=<id>`) URL     |
+| `HTTP 401` from Confluence Cloud                           | A wrong or expired API token, or a token with scopes                 | Create an [API token](https://id.atlassian.com/manage-profile/security/api-tokens) without scopes |
+| `unexpected error ...` for one document                   | A fault of docvendor. The other documents are complete               | Run it again with `--verbose --only <destination>`, and report the details                    |
 | `HTTP 203`, `Unexpected HTTP redirect (302)` or `Azure CLI authentication failed` | Expired/missing `az login` session or PAT                          | Run `az login` locally, or set `AZURE_DEVOPS_PAT`                                         |
 | `Untrusted Azure DevOps host`                              | Self-hosted Azure DevOps Server URL without `AZURE_DEVOPS_ORG_URL` | Set `AZURE_DEVOPS_ORG_URL` to your server collection URL                                    |
 | `must be the address of the organization`                  | `AZURE_DEVOPS_ORG_URL` contains a project                            | Remove the project: `https://dev.azure.com/myorg`                                           |
@@ -727,7 +731,7 @@ uv run pytest --cov=docvendor --cov-report=term-missing --cov-fail-under=90
 uv lock --check
 ```
 
-[.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same checks on Linux and Windows for every push.
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same checks on Linux and Windows for every push. [.github/workflows/dependency-audit.yml](.github/workflows/dependency-audit.yml) looks for known vulnerabilities in the packages of `uv.lock`, each week and after each change of that file.
 
 ### Publish a Release
 

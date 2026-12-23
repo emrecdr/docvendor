@@ -11,8 +11,9 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from docvendor.application import progress
+from docvendor.application.ports import DocumentProcessor
 from docvendor.application.sync_service import SyncService
-from docvendor.domain.errors import ExportError, RemoteDocumentError
+from docvendor.domain.errors import ConfigurationError, ExportError, RemoteDocumentError
 from docvendor.domain.models import (
     AttachmentsExportMode,
     DocumentEntry,
@@ -23,6 +24,7 @@ from docvendor.domain.models import (
     RemoteDocument,
     SourceKind,
     StagedDocument,
+    SyncReport,
     SyncState,
     SyncStatus,
 )
@@ -38,6 +40,7 @@ from tests.fakes import (
 
 URL_A = "https://company.atlassian.net/wiki/spaces/ENG/pages/1/A"
 URL_B = "https://company.atlassian.net/wiki/spaces/ENG/pages/2/B"
+URL_C = "https://company.atlassian.net/wiki/spaces/ENG/pages/3/C"
 
 
 def make_manifest(*entries: tuple[str, str]) -> Manifest:
@@ -49,11 +52,17 @@ def make_manifest(*entries: tuple[str, str]) -> Manifest:
     )
 
 
-def make_service(tmp_path: Path, source: FakeSource, repo: InMemoryStateRepository) -> SyncService:
+def make_service(
+    tmp_path: Path,
+    source: FakeSource,
+    repo: InMemoryStateRepository,
+    *processors: DocumentProcessor,
+) -> SyncService:
     return SyncService(
         sources={SourceKind.CONFLUENCE: source},
         writer=FakeDocumentWriter(tmp_path),
         state_repository=repo,
+        processors=processors,
         clock=lambda: FIXED_NOW,
     )
 
@@ -375,13 +384,7 @@ def test_processors_run_before_install(tmp_path: Path) -> None:
 
     source = FakeSource({URL_A: make_remote(document_id="1", revision="1")})
     repo = InMemoryStateRepository()
-    service = SyncService(
-        sources={SourceKind.CONFLUENCE: source},
-        writer=FakeDocumentWriter(tmp_path),
-        state_repository=repo,
-        processors=(AppendProcessor(),),
-        clock=lambda: FIXED_NOW,
-    )
+    service = make_service(tmp_path, source, repo, AppendProcessor())
 
     service.run(make_manifest((URL_A, "docs/a.md")))
 
@@ -468,8 +471,7 @@ def test_sync_service_filtered_skips_stale_warnings_and_pruning(
 
 
 def test_concurrency_preserves_order_and_serializes_state(tmp_path: Path) -> None:
-    url_c = "https://company.atlassian.net/wiki/spaces/ENG/pages/3/C"
-    manifest = make_manifest((URL_A, "docs/a.md"), (URL_B, "docs/b.md"), (url_c, "docs/c.md"))
+    manifest = make_manifest((URL_A, "docs/a.md"), (URL_B, "docs/b.md"), (URL_C, "docs/c.md"))
     barrier = threading.Barrier(3, timeout=2.0)
 
     class ConcurrentSource(FakeSource):
@@ -499,7 +501,7 @@ def test_concurrency_preserves_order_and_serializes_state(tmp_path: Path) -> Non
         {
             URL_A: make_remote(document_id="1", revision="1"),
             URL_B: make_remote(document_id="2", revision="1"),
-            url_c: make_remote(document_id="3", revision="1"),
+            URL_C: make_remote(document_id="3", revision="1"),
         }
     )
     repo = LockingRepo()
@@ -529,6 +531,45 @@ def test_concurrency_below_one_raises(tmp_path: Path) -> None:
     source = FakeSource({URL_A: make_remote(document_id="1", revision="1")})
     with pytest.raises(ValueError, match="concurrency"):
         make_service(tmp_path, source, repo).run(make_manifest((URL_A, "docs/a.md")), concurrency=0)
+
+
+def _run_with_error(tmp_path: Path, error: Exception, concurrency: int) -> SyncReport:
+    """Sync three documents, and raise `error` for the second one."""
+
+    class BrokenProcessor:
+        def process(
+            self, staged: StagedDocument, entry: DocumentEntry, remote: RemoteDocument
+        ) -> None:
+            if entry.url == URL_B:
+                raise error
+
+    source = FakeSource({URL_A: make_remote("1"), URL_B: make_remote("2"), URL_C: make_remote("3")})
+    service = make_service(tmp_path, source, InMemoryStateRepository(), BrokenProcessor())
+    manifest = make_manifest((URL_A, "docs/a.md"), (URL_B, "docs/b.md"), (URL_C, "docs/c.md"))
+    return service.run(manifest, concurrency=concurrency)
+
+
+@pytest.mark.parametrize("concurrency", [1, 3])
+def test_an_unexpected_error_fails_only_its_document(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, concurrency: int
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    report = _run_with_error(tmp_path, KeyError("size"), concurrency)
+
+    created, failed = SyncStatus.CREATED, SyncStatus.FAILED
+    assert [result.status for result in report.results] == [created, failed, created]
+    assert report.results[1].message == "unexpected error KeyError: 'size'"
+    (error,) = [record for record in caplog.records if record.levelno == logging.ERROR]
+    assert URL_B in error.getMessage()
+    assert "--verbose" in error.getMessage()
+    (details,) = [record for record in caplog.records if record.exc_info]
+    assert details.levelno == logging.DEBUG
+
+
+@pytest.mark.parametrize("concurrency", [1, 3])
+def test_a_configuration_error_still_stops_the_run(tmp_path: Path, concurrency: int) -> None:
+    with pytest.raises(ConfigurationError, match="az login"):
+        _run_with_error(tmp_path, ConfigurationError("run az login"), concurrency)
 
 
 def _synced(tmp_path: Path, *entries: tuple[str, str]) -> tuple[FakeSource, SyncState, SyncService]:

@@ -121,6 +121,21 @@ def test_non_retryable_status_codes(status_code: int) -> None:
     assert sleeps == []
 
 
+@pytest.mark.parametrize(("auth_type", "has_hint"), [("cloud", True), ("datacenter", False)])
+@pytest.mark.parametrize(
+    "answer",
+    [httpx.Response(401), httpx.Response(200, json={"type": "anonymous", "displayName": "A"})],
+)
+def test_a_refused_sign_in_names_the_right_kind_of_token(
+    answer: httpx.Response, auth_type: AuthType, has_hint: bool
+) -> None:
+    with respx.mock(base_url=BASE) as mock:
+        mock.get(path__regex=r"/rest/api/user/current$").mock(return_value=answer)
+        with httpx.Client(base_url=BASE) as client, pytest.raises(RemoteDocumentError) as error:
+            ConfluenceApiClient(client, auth_type).get_user_name()
+    assert ("without scopes" in str(error.value)) is has_hint
+
+
 def test_retries_on_503_then_succeeds() -> None:
     sleeps: list[float] = []
     with respx.mock(base_url=BASE) as mock:

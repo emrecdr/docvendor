@@ -18,7 +18,7 @@ from docvendor.application.ports import (
     StateRepository,
 )
 from docvendor.domain.change_detection import Action, decide
-from docvendor.domain.errors import ExportError, RemoteDocumentError
+from docvendor.domain.errors import ConfigurationError, ExportError, RemoteDocumentError
 from docvendor.domain.models import (
     DocumentEntry,
     DocumentResult,
@@ -318,14 +318,24 @@ class SyncService:
             entry: DocumentEntry, record: SyncRecord | None
         ) -> tuple[DocumentResult, SyncRecord | None]:
             started = time.monotonic()
-            result, new_record = self._sync_entry(
-                entry,
-                record,
-                manifest,
-                written=written,
-                force=force,
-                dry_run=dry_run,
-            )
+            try:
+                result, new_record = self._sync_entry(
+                    entry,
+                    record,
+                    manifest,
+                    written=written,
+                    force=force,
+                    dry_run=dry_run,
+                )
+            except ConfigurationError:  # such as a missing sign-in: it stops every document
+                raise
+            except Exception as exc:
+                # A fault of docvendor. Name the document, and go on with the others.
+                message = f"unexpected error {type(exc).__name__}: {exc}"
+                logger.error("Cannot sync %s: %s (--verbose shows details)", entry.url, message)
+                logger.debug("Details of the unexpected error", exc_info=True)
+                result = DocumentResult(entry.url, entry.destination, SyncStatus.FAILED, message)
+                new_record = None
             elapsed = round(time.monotonic() - started, 3)
             return replace(result, elapsed_seconds=elapsed), new_record
 

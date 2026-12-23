@@ -24,6 +24,7 @@ INFRASTRUCTURE = (
     "truststore",
     "confluence_markdown_exporter",
     "lxml",
+    "markdown_it",
     "markitdown",
     "pdfplumber",
     "pptx",
@@ -92,3 +93,17 @@ def test_text_files_are_written_with_lf_line_endings() -> None:
         )
     ]
     assert violations == []
+
+
+def test_only_load_yaml_reads_yaml() -> None:
+    """PyYAML raises all kinds of errors for a wrong value, and only `load_yaml` knows them."""
+    readers = {
+        file.relative_to(PACKAGE_ROOT).as_posix()
+        for file in PACKAGE_ROOT.rglob("*.py")
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "yaml"
+        and "load" in node.attr
+    }
+    assert readers == {"adapters/validation.py"}

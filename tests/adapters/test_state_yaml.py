@@ -97,6 +97,8 @@ documents:
     ("content", "expected"),
     [
         ("documents: [\n", "Cannot read metadata file"),
+        ("version: !!int ''\n", "Cannot read metadata file"),
+        ("version: 1\nlast_run_at: 2026-02-30\n", "last_run_at"),
         ("version: 1\ndocuments: 5\n", "Invalid metadata file"),
         (
             """

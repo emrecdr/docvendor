@@ -7,6 +7,8 @@ import pytest
 from docvendor.adapters.markdown_utils import (
     MARKDOWN_LINK_OR_IMAGE_RE,
     LineKind,
+    clean_inline_markdown,
+    count_hidden_comments,
     document_title,
     extract_first_h1,
     frontmatter_end_index,
@@ -188,3 +190,52 @@ def test_sub_links_skips_inline_code_but_not_a_label_with_code(line: str, expect
 )
 def test_document_title_is_plain_text(markdown: str, title: str | None) -> None:
     assert document_title(markdown) == title
+
+
+@pytest.mark.parametrize(
+    "date", ["2024-02-30", "2024-25-12", "2024-01-01 25:00:00", "2024-01-01 10:00:00 +99:00"]
+)
+def test_frontmatter_keeps_a_date_that_does_not_exist_as_text(date: str) -> None:
+    lines = ["---", "title: Guide", f"date: {date}", "---", "# Body"]
+    assert parse_frontmatter(lines) == ({"title": "Guide", "date": date}, 4)
+
+
+@pytest.mark.parametrize("value", ["!!bool maybe", "!!int ''", "!!timestamp x", "[" * 1000])
+def test_frontmatter_with_an_impossible_value_is_no_frontmatter(value: str) -> None:
+    assert parse_frontmatter(["---", f"key: {value}", "---", "# Body"]) == ({}, 0)
+
+
+@pytest.mark.parametrize(
+    ("text", "count"),
+    [
+        ("# T\n\nVisible text.\n", 0),
+        ("# T\n\n<!-- one\n\n-->\n\nText <!-- two\nlines --> and <!-- three --> more\n", 3),
+        ("<!--\n```\nrun this\n```\n-->\n", 1),
+        ("# T\n\n<!-- no end\n\nHidden <!-- text -->", 1),
+        ("# T\n\n<!-- no end\n\nHidden text", 1),
+        ("Use `<!-- x -->` here.\n\n```html\n<!-- y -->\n```\n\nA \\<!-- z --> b\n", 0),
+        ("An escaped backslash \\\\<!-- x -->\n", 1),
+        ("- item\n\n  <!-- in a list -->\n", 1),
+        ("> " * 50 + "<!-- in many quotes -->\n", 1),
+        ("A \\`<!-- between escaped backticks -->\\` b\n", 1),
+        ("<div>\n`<!-- in HTML -->`\n</div>\n", 1),
+        ("Text\n\n    ```\n\n<!-- between lines of code -->\n\n    ```\n", 1),
+        ("---\ntitle: T\n---\n<!-- after the frontmatter -->\n", 1),
+        ("<!-- Slide number: 12 -->\n# T\n", 0),
+        ("<!-- Slide number: 12 and more -->\n# T\n", 1),
+    ],
+)
+def test_count_hidden_comments(text: str, count: int) -> None:
+    assert count_hidden_comments(text) == count
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Steps <!-- hidden --> to **do**<!-- hidden -->", "Steps to do"),
+        ("Steps <!-- the end is in another line", "Steps"),
+        ("Use `<!-- x -->` here", "Use `<!-- x -->` here"),
+    ],
+)
+def test_clean_inline_markdown_removes_hidden_comments(text: str, expected: str) -> None:
+    assert clean_inline_markdown(text) == expected

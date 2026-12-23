@@ -7,7 +7,7 @@ from typing import Literal, Self
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from docvendor.adapters.validation import format_validation_error, validate_http_url
+from docvendor.adapters.validation import format_validation_error, load_yaml, validate_http_url
 from docvendor.domain.errors import ConfigurationError
 from docvendor.domain.models import (
     AttachmentsExportMode,
@@ -243,7 +243,7 @@ def load_manifest(path: Path) -> Manifest:
             "(create one with 'docvendor init', or pass --sources <path>)"
         )
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = load_yaml(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise ConfigurationError(f"Cannot read manifest {path}: {exc}") from exc
     try:
