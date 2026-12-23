@@ -15,8 +15,8 @@ pool:
   vmImage: ubuntu-latest
 
 variables:
-  # Replace COMMIT with the full hash of the docvendor commit that you tested.
-  DOCVENDOR: "git+https://github.com/emrecdr/docvendor@COMMIT"
+  # A release of docvendor. Test a new one before you change this line.
+  DOCVENDOR: "git+https://github.com/emrecdr/docvendor@v0.1.0"
 
 steps:
   - checkout: self

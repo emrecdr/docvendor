@@ -17,6 +17,7 @@ Sync documentation from **Confluence** (Cloud & Data Center), **Azure DevOps Git
 - [CI/CD &amp; Corporate TLS](#cicd--corporate-tls)
 - [Troubleshooting &amp; Limitations](#troubleshooting--limitations)
 - [Development &amp; Extending](#development--extending)
+- [License](#license)
 
 ---
 
@@ -65,8 +66,8 @@ Go from zero to synced local documentation in 5 steps.
   Run commands below with `uv run docvendor ...`.
 - **Option B — Run in any other repository (your own project):**
   ```bash
-  # Install once as a global uv CLI tool. COMMIT is the full hash of the commit that you want:
-  uv tool install --python 3.13 "git+https://github.com/emrecdr/docvendor@COMMIT"
+  # Install a release once as a global uv CLI tool:
+  uv tool install --python 3.13 "git+https://github.com/emrecdr/docvendor@v0.1.0"
   docvendor --version
 
   # Or from a local copy of this repository:
@@ -78,7 +79,7 @@ Go from zero to synced local documentation in 5 steps.
 
   To convert Word, PowerPoint and PDF files with `docvendor fetch`, install the optional packages too:
   ```bash
-  uv tool install --python 3.13 "docvendor[office] @ git+https://github.com/emrecdr/docvendor@COMMIT"
+  uv tool install --python 3.13 "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.1.0"
   ```
 
 ### 2. Configure credentials (for the source(s) you use)
@@ -560,12 +561,12 @@ Ready-to-use workflow templates live in [examples/ci/](examples/ci/):
 Minimal CI steps:
 
 ```bash
-uv tool install --python 3.13 "git+https://github.com/emrecdr/docvendor@COMMIT"
+uv tool install --python 3.13 "git+https://github.com/emrecdr/docvendor@v0.1.0"
 docvendor --check --offline --format markdown   # in checks of pull requests
 docvendor --format markdown                     # in scheduled sync jobs
 ```
 
-- Replace `COMMIT` with a full commit hash. A branch name would run new code without a review.
+- Install a release tag, or a full commit hash when your rules need a version that nobody can move. A branch name would run new code without a review.
 - Exit code `1` means that some documents failed. The others are complete, so both examples publish them first and fail in their last step.
 - `--check` without `--offline` also finds changes at the source. It needs the credentials, and a changed page then stops pull requests that have nothing to do with it.
 
@@ -659,6 +660,13 @@ uv lock --check
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same checks on Linux and Windows for every push.
 
+### Publish a Release
+
+1. Change `version` in [pyproject.toml](pyproject.toml), and run `uv lock`.
+2. Change the version in the install commands of this README and of [examples/ci/](examples/ci/). [tests/test_release.py](tests/test_release.py) fails until they are equal.
+3. Merge to `main`, and wait until the CI passes.
+4. Run `gh release create v<version> --target main --title "docvendor <version>" --notes-file <file>`. Name changes that need an action, such as a new `metadata.yaml` field.
+
 ### Adding a New Source
 
 1. Add a member to `SourceKind` in [src/docvendor/domain/models.py](src/docvendor/domain/models.py).
@@ -684,3 +692,9 @@ Further design & planning docs:
 - [docs/ARCHITECTURE_AND_PRODUCT_AUDIT.md](docs/ARCHITECTURE_AND_PRODUCT_AUDIT.md)
 - [docs/superpowers/](docs/superpowers/) — the designs and plans of Windows support and `docvendor fetch`
 - [docs/project-records/](docs/project-records/README.md) — why the project is the way it is: hard rules, decisions and rejected options
+
+---
+
+## License
+
+[MIT](LICENSE). The packages that docvendor installs have their own licenses.
