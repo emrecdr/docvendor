@@ -281,6 +281,18 @@ def test_a_path_without_a_record_is_a_user_error(path: str) -> None:
         _check(Path("good"), Path(path))
 
 
+def test_a_folder_with_other_record_names_says_how_to_check_them() -> None:
+    record = _save(Path("migration/MIG-001.json"), "https://x.sharepoint.com/a", source="local")
+    with pytest.raises(ConfigurationError) as error:
+        _check(Path("migration"))
+    assert str(error.value) == (
+        "No provenance.json found in migration. A folder search finds only this file name. "
+        "Name a file with another name directly: "
+        f"docvendor status {Path('migration/<name>.json')}"
+    )
+    assert [result.status for result in _check(record)] == [OriginStatus.NOT_CHECKED]
+
+
 @pytest.mark.parametrize(
     ("statuses", "exit_code"),
     [

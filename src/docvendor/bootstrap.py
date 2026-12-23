@@ -793,7 +793,10 @@ def _provenance_files(path: Path) -> list[Path]:
         ):
             files.append(folder / _PROVENANCE_FILE)
     if not files:
-        raise ConfigurationError(f"No {_PROVENANCE_FILE} found: {path}")
+        raise ConfigurationError(
+            f"No {_PROVENANCE_FILE} found in {path}. A folder search finds only this file name. "
+            f"Name a file with another name directly: docvendor status {path / '<name>.json'}"
+        )
     return files
 
 
