@@ -4,6 +4,7 @@
 > **Primary Consumer:** Generated Markdown documents are primarily processed by **AI/LLM agents** (coding assistants, RAG pipelines, autonomous agents). All formatting, metadata, indexing, and priority verdicts below optimize for **clean semantic Markdown, token efficiency, freshness provenance, and agent navigability**.
 > **Validation Method:** Every issue below was confirmed by inspecting the exact source files and running read-only probes against the live codebase (`Python 3.13.15`, `httpx 0.29.0`, `confluence-markdown-exporter 5.9.0`, `az 2.90.0` + `azure-devops 1.0.11`) and official vendor documentation (Microsoft Learn, `httpx`, Atlassian, Antora, `llms.txt`).
 > **Status:** **Waves 1–5 (plus selected Wave 3 items `H-06`, `H-07`, `R-02`, `A-03` `docvendor` naming, `H-10` `truststore`, `U-03` `--doctor`) and architecture/cleanup refactorings are implemented and verified.** Remaining Wave 3 items (`⏳ Defer`) await concrete usage triggers, and `❌ Skip` items are intentionally omitted.
+> **Status (2026-12-23):** `docvendor init` (`U-03`), opt-in `--prune-files` (`F-06`) and repository addresses for relative Azure DevOps links and images (part of `F-03`) are implemented too. The [roadmap matrix](#7-prioritized-roadmap-matrix-with-practical-value-verdicts) and the [execution waves](#8-execution-waves-status) have the current status; the verdicts in sections 1 to 6 are those of the first audit.
 > **Evidence links:** each item's *Evidence / Location* links point to the code as it was when the issue was found, before its fix; their line numbers do not follow later changes. For current behaviour see [README.md](../README.md), and for later follow-ups see [ARCHITECTURE_AND_PRODUCT_AUDIT.md](ARCHITECTURE_AND_PRODUCT_AUDIT.md).
 
 ---
@@ -372,7 +373,7 @@ Legend: **⭐ HIGHEST VALUE** (top 12 picks delivering maximum ROI) · **✅ Do 
 | `R-03` | Local drift detection via `content_sha256` in `metadata.yaml` | **✅ Done (Wave 2)** | Prevents silently overwriting manual edits and flags local drift in CI | `domain/models.py`, `change_detection.py`, `adapters/state_yaml.py` |
 | `A-01` | Extract shared `adapters/http.py` (retry + jitter + HTTP-date `Retry-After`) & shared `secret_value` | **✅ Done (Wave 2)** | Eliminates duplicated retry/secret boilerplate across source adapters | `adapters/http.py`, `adapters/validation.py`, both `api_client.py` |
 | `U-02` | Fix stale Confluence-only help text & dynamic width + progress + `--format table\|json\|markdown` *(stdlib, no Rich dep)* | **✅ Done (Help/Width/Progress/--format)** | Dynamic table/JSON/Markdown reports + TTY `stderr` progress with zero extra deps | `cli.py`, `application/sync_service.py` |
-| `U-03` | `--only`, `--source`, `--check`, `--doctor` (`✅`); `init` subcommand (`⏳`) | **✅ Flags+--doctor / ⏳ init** | Fast filtered testing, CI PR freshness gates (exit `3`), and pre-flight validation | `cli.py`, `bootstrap.py` |
+| `U-03` | `--only`, `--source`, `--check`, `--doctor`, `init` subcommand | **✅ Done** | Fast filtered testing, CI PR freshness gates (exit `3`), and pre-flight validation | `cli.py`, `bootstrap.py` |
 | `U-04` | Turnkey CI template (`azure-pipelines.yml` with `AzureCLI@2` / GitHub Actions PR workflow) | **✅ Done (Wave 2)** | Ready-to-copy templates under `examples/ci/` (zero-PAT OIDC on ADO) | `examples/ci/` |
 | `F-05` | `CrossLinkProcessor` rewriting links between synced Confluence & Azure DevOps docs | **✅ Done (Wave 2)** | Lets AI agents traverse cross-links locally without auth failures | `adapters/processors.py` |
 | `H-06` | Include org/server identifier in Azure DevOps `document_id` to prevent cross-org collisions | **✅ Done (Wave 3)** | Prevents `assets/<document_id>/` collisions across orgs and on-prem servers | `azure_devops/url_parser.py` |
@@ -383,9 +384,9 @@ Legend: **⭐ HIGHEST VALUE** (top 12 picks delivering maximum ROI) · **✅ Do 
 ### 🟢 P2 — Future Growth & Explicit Skips (6 Options)
 | ID | Option | Verdict / Status | Real & Practical Value |
 |---|---|---|---|
-| `F-03` | Azure DevOps relative binary image downloading & link rewriting | **⏳ Deferred** | Skip for text/Mermaid-only LLM consumption; add only if docs embed required diagrams |
+| `F-03` | Azure DevOps relative binary image downloading (`⏳`) & link rewriting (`✅`: links point to the repository) | **✅ Links / ⏳ Images** | Skip the download for text/Mermaid-only LLM consumption; add only if docs embed required diagrams |
 | `F-04` | Dynamic `collections:` discovery (`source: local ✅ Wave 5`; Confluence trees/CQL & ADO `**/*.md` globs `⏳`) | **✅ Local / ⏳ Remote** | Local folder/glob discovery is live; remote Confluence/ADO expansion stays deferred until >25–30 remote URLs |
-| `F-06` | Azure DevOps Wiki, GitHub/GitLab adapters, opt-in `--prune-files` | **⏳ Deferred** | Add adapters only when an actual doc source is needed; `--prune-files` adds deletion risk |
+| `F-06` | Azure DevOps Wiki, GitHub/GitLab adapters (`⏳`), opt-in `--prune-files` (`✅`) | **✅ --prune-files / ⏳ Adapters** | Add adapters only when an actual doc source is needed; `--prune-files` deletes only files whose hash equals the record |
 | `A-03` | Source-neutral package and CLI name (`✅`) & `[confluence]` extra (`❌ Skip`) | **✅ Renamed / ❌ Extra** | Package, folder, and CLI command are all named `docvendor` |
 | `R-04` | Advisory OS process lockfile (`.docvendor.lock`) | **❌ Skipped** | Cross-platform `fcntl`/`msvcrt` lockfiles add edge cases CI exclusive locks already solve |
 | `A-04` | Formal `metadata.yaml` `v1 -> v2` migration hook | **❌ Skipped** | Pure YAGNI; optional fields with defaults evolve `version: 1` cleanly |
@@ -400,8 +401,8 @@ Legend: **⭐ HIGHEST VALUE** (top 12 picks delivering maximum ROI) · **✅ Do 
 2. **Wave 2 — Team Repo & CI Maturity — ✅ Completed:**
    - `H-04` (atomic asset swap), `H-10` (`SSL_CERT_FILE` → `cme` forward), `A-01` (shared `http.py` + `secret_value`), `R-03` (`content_sha256` drift detection), `AI-03` (`size_bytes`/token estimates + oversized-doc warnings), `U-02` (timing, TTY progress, `--format table|json|markdown`), `U-03` (`--only`, `--source`, `--check`), `U-04` (`examples/ci/`), and `F-05` (`CrossLinkProcessor`).
 3. **Wave 3 — Implemented Additions (`✅`) & Remaining Trigger-Based Backlog (`⏳`):**
-   - **Completed (`✅`):** `H-06` (org-scoped ADO `document_id`), `H-07` (startup duplicate logical document check), `R-02` (`--concurrency N`), `A-03` (source-neutral `docvendor` name), `H-10` (`truststore` + `--use-system-ca`), and `U-03` (`--doctor`).
-   - **Deferred (`⏳`):** `F-04` (remote Confluence/ADO collections; local `collections:` done in Wave 5), `F-03` (ADO images if needed), `F-06` (Wiki/GitHub adapters & `--prune-files`), and `U-03` (`init` subcommand).
+   - **Completed (`✅`):** `H-06` (org-scoped ADO `document_id`), `H-07` (startup duplicate logical document check), `R-02` (`--concurrency N`), `A-03` (source-neutral `docvendor` name), `H-10` (`truststore` + `--use-system-ca`), `U-03` (`--doctor`, `init`), `F-06` (`--prune-files`), and `F-03` (addresses of relative ADO links).
+   - **Deferred (`⏳`):** `F-04` (remote Confluence/ADO collections; local `collections:` done in Wave 5), `F-03` (download of ADO images if needed), and `F-06` (Wiki/GitHub adapters).
 4. **Explicitly Avoided (`❌ Skipped`):** `R-04` (OS lockfiles), `A-03` optional `cme` extra, and `A-04` schema migrator.
 5. **Wave 4 — Deep Audit Hardening & Product Polish — ✅ Completed:**
    - **Security & Parsing:** `ensure_within_root` source-doc symlink guard in `render_llms_txt`; origin-scoped Confluence lookups + `[ref]: url` rewriting in `CrossLinkProcessor`; strict YAML mapping validation in `parse_frontmatter` (stops leading `---` horizontal rules from swallowing content); full chained HTML comment stripping; and Confluence `edit-v2` actionable error hints + case-insensitive `?pageid=`.

@@ -5,6 +5,7 @@
 > **Baseline Verification Status:** `303` passing tests, `96.17%` branch coverage, `0` `ruff` / `pyrefly` errors, `0` `# type: ignore` or `Any` in `src/`, `0` AST duplicate definitions, `uv lock --check` green (`54` packages), and Clean/Hexagonal boundaries enforced by [test_architecture.py](../tests/test_architecture.py).
 > **Revision (2026-12-15):** A second validation pass re-checked every claim against the code, the installed `cme 5.9.0` source, live probes, and a re-run benchmark. It found **no critical bug**, corrected the claims listed in [Second Validation Pass](#second-validation-pass-2026-12-15), and re-ranked every item. IDs were renumbered to match the corrected priorities; the roadmap's **Was** column maps each new ID to its first-pass ID.
 > **Status (2026-12-17):** Options A and B are implemented: `P1-1`, `P1-2`, `P1-4` (doc note), `P1-5`, `P1-6`, `P1-7`, `P2-2`, and `P2-5` are ✅ Done. The libyaml step in `P1-3` was reverted after review because it changes the `metadata.yaml` format. Two optional extras were left out after validation (see `P1-5` and `P1-6`).
+> **Status (2026-12-23):** `P2-8` is ✅ Done, as the subcommand `docvendor init`; the root command still syncs. For `P2-3`, links to other Data Center pages now have the address of the server, but the first-run and reverse gaps are open. For `P2-11`, relative links and images now point to the repository; the images are still not downloaded. Line numbers in the links of this document are those at the time of the audit.
 
 ---
 
@@ -176,9 +177,10 @@
 * **Evidence / Location:** [manifest_yaml.py](../src/docvendor/adapters/manifest_yaml.py#L208-L212), [cli.py](../src/docvendor/cli.py#L179-L245), and [README.md](../README.md#L65-L73).
 * **Design Validation:** Adding a Typer subcommand (`@app.command("init")`) would turn the CLI into a subcommand group and break existing single-command invocations (`docvendor --doctor`, `docvendor --sources ...`). Using a boolean option **`--init`** (just like `--doctor`) preserves 100% backward compatibility.
 * **Proposed Solution:** Add `--init` on `main()` (refusing to overwrite an existing `--sources` file, writing a commented starter manifest, and printing next steps `docvendor --doctor` -> `docvendor --dry-run`), and update the missing-manifest hint in `manifest_yaml.py` to mention `--init`.
-* **Owner Decision:** The hardening plan deferred an `init` command (`U-03` in [IMPROVEMENTS_AND_HARDENING.md](IMPROVEMENTS_AND_HARDENING.md), lines 374 and 403) until there is a concrete need. Worth doing once teams install the tool with `uv tool install` in their own repositories.
+* **Owner Decision:** The hardening plan deferred an `init` command (`U-03` in [IMPROVEMENTS_AND_HARDENING.md](IMPROVEMENTS_AND_HARDENING.md)) until there is a concrete need. Worth doing once teams install the tool with `uv tool install` in their own repositories.
+* **Result (2026-12-23):** Implemented as a subcommand. A Typer callback with `invoke_without_command` keeps every call without a subcommand, so the compatibility problem above does not occur.
 * **Impact vs. Effort:** Medium onboarding impact (shared installs) / Low effort (~35 LOC).
-* **Priority:** **P2** · **Practical Verdict:** **⏳ Owner Decision**
+* **Priority:** **P2** · **Practical Verdict:** **✅ Done** (as `docvendor init`)
 
 ### `P2-9` — Optional `--doctor --online` Connectivity Probe
 * **Issue / Opportunity:** `--doctor` validates config/binaries offline; expired PATs or missing Confluence space read permissions surface only on `--dry-run`.
@@ -229,12 +231,12 @@ None. The second validation pass found no critical bug: the four former P0 items
 | --- | --- | --- | --- | --- | --- |
 | **P2-1** | `P0-3` | Swap `target_assets` before writing the `.md`, with rollback | [filesystem.py](../src/docvendor/adapters/filesystem.py#L126-L139) | **⏳ Optional** | Low / Very Low |
 | **P2-2** | `P1-4b` | Short-link (`/x/...`) error hint | [confluence/url_parser.py](../src/docvendor/adapters/sources/confluence/url_parser.py#L41-L56) | **✅ Done** | Low-Med / Very Low |
-| **P2-3** | `P1-6b` | Data Center `/display/` cross-links (first-run page-id links & reverse gap) | [bootstrap.py](../src/docvendor/bootstrap.py#L294-L329), [processors.py](../src/docvendor/adapters/processors.py#L619-L632), [README.md](../README.md#L455) | **⏳ Defer** (until Data Center pages are synced) | Medium (DC only) / Medium |
+| **P2-3** | `P1-6b` | Data Center `/display/` cross-links (first-run page-id links & reverse gap) | [bootstrap.py](../src/docvendor/bootstrap.py#L294-L329), [processors.py](../src/docvendor/adapters/processors.py#L619-L632), [README.md](../README.md#L455) | **⏳ Defer** (links have the address of the server since 0.1.1) | Medium (DC only) / Medium |
 | **P2-4** | `P2-1` | Cache `ssl_cert_file()` per run | [cme_exporter.py](../src/docvendor/adapters/sources/confluence/cme_exporter.py#L236) | **❌ Skip** | Negligible / Very Low |
 | **P2-5** | `P0-4` | Add `"confluence_markdown_exporter"` to `INFRASTRUCTURE` | [test_architecture.py](../tests/test_architecture.py#L13-L22), [pyproject.toml](../pyproject.toml#L11) | **✅ Done** | Low / Trivial |
 | **P2-6** | `P1-3` | Split `adapters/processors.py` into `adapters/processors/` | [processors.py](../src/docvendor/adapters/processors.py) | **⏳ Defer** (with next change inside it) | Medium / Low |
 | **P2-7** | `P2-5`, `P2-6` | Coupling watchpoints (`bootstrap.py` wiring, `CrossLinkProcessor` URL parsers) | [bootstrap.py](../src/docvendor/bootstrap.py#L190-L207) | **⏳ Defer Until Triggered** | — |
-| **P2-8** | `P1-1` | Non-breaking `docvendor --init` & missing-manifest hint | [cli.py](../src/docvendor/cli.py#L179), [manifest_yaml.py](../src/docvendor/adapters/manifest_yaml.py#L208-L212) | **⏳ Owner Decision** | Medium / Low |
+| **P2-8** | `P1-1` | Non-breaking `docvendor --init` & missing-manifest hint | [cli.py](../src/docvendor/cli.py#L179), [manifest_yaml.py](../src/docvendor/adapters/manifest_yaml.py#L208-L212) | **✅ Done** (as `docvendor init`) | Medium / Low |
 | **P2-9** | `P2-4b` | Optional `--doctor --online` probe | [bootstrap.py](../src/docvendor/bootstrap.py#L159-L163) | **⏳ Defer** | Low-Med / Medium |
 | **P2-10** | `P1-5` | Remote `collections:` for `source: azure_devops` Git folder globs | [manifest_yaml.py](../src/docvendor/adapters/manifest_yaml.py#L87-L102), [azure_devops/api_client.py](../src/docvendor/adapters/sources/azure_devops/api_client.py) | **⏳ Defer** (>25–30 remote URLs) | High when needed / Medium |
 | **P2-11** | `P2-2` | Azure DevOps relative binary images & `[Image omitted: ...]` (`F-03`) | [azure_devops/source.py](../src/docvendor/adapters/sources/azure_devops/source.py#L65-L80) | **⏳ Defer** | Medium / Medium |

@@ -46,11 +46,12 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 
 - Confluence checks metadata over the REST API (httpx) but exports through the `cme` CLI subprocess, so `--use-system-ca` covers httpx only. Azure DevOps uses the Git REST API for both. Local hashes source bytes plus referenced assets as its `revision`.
 - With `--concurrency > 1`, step 2 runs on a `ThreadPoolExecutor` sharing one source instance per kind; only the main thread commits state. Keep `fetch_remote`, `export`, and `process` free of shared mutable state.
+- `cme` copies an address without a host from the page, such as `/confluence/spaces/...`; `ConfluenceSource.export` adds the origin. `CONFLUENCE_BASE_URL` can contain a password: use `ConfluenceSource._public_origin`, never `netloc`, in messages and documents.
 - `CrossLinkProcessor` resolves links against the full (unfiltered) manifest and the state loaded *before* the run, so `--only` runs still rewrite links to other synced docs.
 - `content_sha256` hashes post-processor output and records carry no processor version: changing processor output does not re-export unchanged docs; regenerate with `--force`.
 - `SyncRecord.assets_sha256` and `settings` are `None` in records of older versions, and `decide()` then does not compare them. Local edits come before a moved document, a missing file or attachment, and a changed setting (RULE-003).
 - `--offline` replaces every source by `RecordedSource`, which answers with the record itself.
-- `SyncService._delete_old_files` (`--prune-files`) deletes a file only when its hash and the hash of its attachments equal the record, and never a path that a synced document uses. It deletes nothing when a new document failed (it can be a removed one with a new URL) or when a collection matches no file.
+- `SyncService._delete_old_files` (`--prune-files`) deletes a file only when its hash and the hash of its attachments equal the record, and never a path that a synced document uses. It deletes no file of a removed document when a new document failed (it can be the same one with a new URL), and the run stops when a collection matches no file.
 - A source may add `StagedDocument.findings` for content that the conversion lost. The sync logs those of the kind `CHECK`; `fetch` writes them to its report.
 
 - `docvendor fetch` (`run_fetch`) runs the same `SyncService` for one entry, with `ProvenanceRepository` as its state and `AgentMarkdownProcessor` -> `ConversionReportProcessor`. It never replaces a result without `--force`. `swap_outputs` removes `provenance.json` first and moves it in last, because it marks a complete result. `confluence/page_checks.py` reports what a Confluence page loses; a check whose request fails becomes a finding.
@@ -65,6 +66,7 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 - Support Windows, macOS and Linux: run `cme` only through `_run_cme` (forces UTF-8 output), write staged files with `write_utf8`, and pass `newline="\n"` to every other `write_text` call.
 - Do **not** modify `docs/gemini-code-1796981350689.md` (original immutable spec).
 - When CLI options, exit codes, or env vars change, update `README.md`, `.env.example`, and `sources.example.yaml` to match `src/docvendor/cli.py`, the source `settings.py` modules, and `adapters/http.py` (`SSL_CERT_FILE`).
+- `uv tool install` reads neither `uv.lock` nor `[tool.uv]` of this project. Every install command in `README.md` and `examples/ci/` therefore names the current release tag and `--exclude-newer "3 days"` (enforced by `tests/test_release.py`). The steps are in `README.md`, section "Publish a Release".
 - Before asking the user a question or requesting a decision, research, analyze, and validate the codebase first; present meaningful options with trade-offs and a clear, reasoned recommendation.
 
 ## Project records

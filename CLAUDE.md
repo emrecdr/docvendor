@@ -60,11 +60,12 @@ Inward-only dependencies are enforced by `tests/test_architecture.py` via AST in
 
 - Confluence checks metadata over the REST API (`confluence/api_client.py`, httpx, which also reads the details for `fetch`) but exports through the `cme` CLI subprocess (`cme_exporter.py`), so `--use-system-ca` covers httpx only. Azure DevOps uses the Git REST API for both (PAT or `az` CLI token). Local hashes source bytes plus referenced assets as its `revision`.
 - With `--concurrency > 1`, step 2 runs on a `ThreadPoolExecutor` sharing one source instance per kind; only the main thread commits state. Keep `fetch_remote`, `export`, and `process` free of shared mutable state.
+- `cme` copies an address without a host from the page, such as `/confluence/spaces/...`; `ConfluenceSource.export` adds the origin. `CONFLUENCE_BASE_URL` can contain a password: use `ConfluenceSource._public_origin`, never `netloc`, in messages and documents.
 - `CrossLinkProcessor` resolves links against the full (unfiltered) manifest and the state loaded *before* the run, so `--only` runs still rewrite links to other synced docs.
 - `content_sha256` hashes post-processor output and records carry no processor version: changing processor output does not re-export unchanged docs; regenerate with `--force`.
 - `SyncRecord.assets_sha256` and `settings` (`Manifest.output_settings`) are `None` in records of older versions, and `decide()` then does not compare them. Local edits come before a moved document, a missing file or attachment, and a changed setting, because only a change at the source may replace an edit (RULE-003).
 - `--offline` replaces every source by `RecordedSource`, which answers with the record itself, so only local changes are left. `collections` come from the records, because a pipeline may not have the folder.
-- `SyncService._delete_old_files` (`--prune-files`) runs after all documents, on the main thread. It deletes a file only when its hash and the hash of its attachments equal the record, and never a path that a synced document uses. It compares paths without case and Unicode form, because they are one file on Windows and macOS. "Not in the manifest" does not always mean "removed": a URL can change, and the folder of a collection can be empty by mistake (`_refuse_empty_collections`). In both cases it deletes no file of a removed document. An interrupted run names the old files of moved documents, because no record knows them any more.
+- `SyncService._delete_old_files` (`--prune-files`) runs after all documents, on the main thread. It deletes a file only when its hash and the hash of its attachments equal the record, and never a path that a synced document uses. It compares paths without case and Unicode form, because they are one file on Windows and macOS. "Not in the manifest" does not always mean "removed": a URL can change, and a collection can match no file by mistake (`_refuse_empty_collections` then stops the run). In both cases it deletes no file of a removed document. An interrupted run names the old files of moved documents, because no record knows them any more.
 
 ### One document (`bootstrap.run_fetch`)
 
@@ -116,6 +117,7 @@ Reuse existing shared helpers instead of duplicating logic:
 - If adding a third-party adapter dependency, update `INFRASTRUCTURE` in `tests/test_architecture.py`.
 - Do not edit `docs/gemini-code-1796981350689.md` (original immutable specification).
 - When CLI options, exit codes, or env vars change, update `README.md`, `.env.example`, and `sources.example.yaml` to match `cli.py`, the source `settings.py` modules, and `adapters/http.py` (`SSL_CERT_FILE`); keep links in `README.md` and `docs/` repository-relative.
+- `uv tool install` reads neither `uv.lock` nor `[tool.uv]` of this project. Every install command in `README.md` and `examples/ci/` therefore names the current release tag and `--exclude-newer "3 days"` (enforced by `tests/test_release.py`). The steps are in `README.md`, section "Publish a Release".
 - `.github/copilot-instructions.md` and the path-scoped `.github/instructions/*.md` mirror these rules for GitHub Copilot; update them when a rule here changes.
 
 ## Adding a New Source

@@ -1,7 +1,7 @@
 ---
 name: docvendor-workflow
-description: "Run, validate, troubleshoot, or dry-run documentation syncs using docvendor. Use when syncing Confluence, Azure DevOps, or local Markdown docs, running --doctor pre-flight checks, checking CI drift with --check, saving one document or a Word, PowerPoint or PDF file with fetch, or diagnosing sync failures."
-argument-hint: "[--doctor | --dry-run | --check | --only <glob> | --source <kind>]"
+description: "Run, validate, troubleshoot, or dry-run documentation syncs using docvendor. Use when syncing Confluence, Azure DevOps, or local Markdown docs, running --doctor pre-flight checks, checking CI drift with --check, deleting the files of removed documents with --prune-files, saving one document or a Word, PowerPoint or PDF file with fetch, checking saved documents with status, or diagnosing sync failures."
+argument-hint: "[--doctor | --dry-run | --check [--offline] | --prune-files | --only <glob> | --source <kind>]"
 user-invocable: true
 ---
 
@@ -10,7 +10,7 @@ user-invocable: true
 Follow this safe, ordered procedure when operating `docvendor`:
 
 1. **Inspect configuration safely:**
-   - Read `sources.yaml` (or `--sources` path) to verify entries and destination paths.
+   - Read `sources.yaml` (or `--sources` path) to verify entries and destination paths. If there is none, `uv run docvendor init` writes a short one.
    - Check whether `.env` or environment variables are configured without reading or printing secret values.
 2. **Run pre-flight checks first:**
    ```bash
@@ -21,13 +21,14 @@ Follow this safe, ordered procedure when operating `docvendor`:
    ```bash
    uv run docvendor --dry-run
    ```
-   Pass `--source <confluence|azure_devops|local>` or `--only "<glob>"` when targeting a subset.
+   Pass `--source <confluence|azure_devops|local>` or `--only "<glob>"` when targeting a subset. `--check --offline` finds only local edits and missing files, but it needs no credentials.
 4. **Execute sync when requested/confirmed:**
    ```bash
    uv run docvendor
    ```
-   Note: Never pass `--force` unless the user explicitly approves overwriting locally drifted files.
+   Note: Never pass `--force` unless the user explicitly approves overwriting locally drifted files. Never pass `--prune-files` before the user has seen the files that `--dry-run --prune-files` lists and has approved their deletion.
 5. **Report results clearly:**
+   - Name each document whose result has points to check in the conversion.
    - Summarize `CREATED`, `UPDATED`, `SKIPPED`, `DRIFTED`, and `FAILED` counts, exit code (`0`, `1`, `2`, `3`, `130`), and whether `metadata.yaml`, `llms.txt`, or `llms-full.txt` changed.
 
 ## Save One Document
@@ -41,3 +42,14 @@ uv run docvendor fetch <file.docx|.pptx|.pdf> --source-url <address of the origi
 
 - Read `conversion-report.md` in the folder, and give the user each point under "Check by hand".
 - Never pass `--force` unless the user explicitly approves: it replaces edits in `source.md`.
+
+## Check Saved Documents Later
+
+Use `status` to find out if the originals of fetched documents changed. It reads their `provenance.json` files and writes nothing:
+
+```bash
+uv run docvendor status <file-or-dir>...
+```
+
+- Exit code `3` means that an original changed, is gone or is not current any more. Exit code `1` means that a check failed.
+- Give the user each document that is not `UNCHANGED`. A downloaded file is always `NOT_CHECKED`: a person must compare it.

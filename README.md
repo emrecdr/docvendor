@@ -382,6 +382,7 @@ When you remove a document from `sources.yaml` or change its `destination`, the 
 - When a destination changes only in its upper and lower case letters, the old file stays, and a warning names it. On Windows and macOS it is the same file as the new one.
 - A document that an older version synced has no hash of its attachments. If it has attachments, they stay with a warning. Export the document once with `--force` before you remove it.
 - It deletes nothing with `--source` or `--only`, except the old files of the documents that match and moved.
+- It does not know which files other local entries read. If a synced file is also the `path` of another entry, keep its own entry in the manifest.
 - After a change of `attachments_dir`, delete the old attachment folders by hand. docvendor does not record the earlier name.
 
 ### Fetch One Document
@@ -642,6 +643,8 @@ Explicit `CME_EXPORT__*` and `CME_CONNECTION_CONFIG__*` variables in your proces
 - Links between synced documents are rewritten only when a document is exported. After you add an entry to `sources.yaml`, documents that were already synced keep the upstream link to it until they change upstream; run `docvendor --force` (optionally with `--only`) to rewrite them. The same applies after an upgrade that changes Markdown processing: unchanged documents are not re-exported.
 - `--prune-metadata` cleans stale records in `metadata.yaml` only. Use [`--prune-files`](#delete-old-files) to delete the files too.
 - `azure_devops` downloads Markdown files only. Images of an Azure Repos file are not downloaded: their links point to the repository, so a reader needs access to it.
+- In a file of an Azure DevOps wiki, docvendor reads a page name such as `Node.js` as the name of a file. The address of a link to this page then has no `.md`.
+- When an image is itself a link, as in `[![logo](logo.png)](other/page.md)`, docvendor does not change the outer address.
 - `--check --offline` does not see a new file in a folder of `collections`, because it reads only `metadata.yaml`.
 - An `http://` address sends your token without encryption. docvendor refuses it for Confluence Cloud and warns for Confluence Data Center and Azure DevOps Server.
 - A link to another Confluence Data Center page becomes a local link only when docvendor knows the address form that the page uses. Newer versions, such as 9.2, write the page id (`/spaces/SPACE/pages/<id>/Title`): configure the target with its page id (`?pageId=`), or run `docvendor --force` once after the first sync. Older versions write `/display/SPACE/Title`: configure the target with that URL. In all other cases, the link keeps the address in Confluence.
@@ -693,7 +696,7 @@ Further design & planning docs:
 - [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)
 - [docs/IMPROVEMENTS_AND_HARDENING.md](docs/IMPROVEMENTS_AND_HARDENING.md)
 - [docs/ARCHITECTURE_AND_PRODUCT_AUDIT.md](docs/ARCHITECTURE_AND_PRODUCT_AUDIT.md)
-- [docs/superpowers/](docs/superpowers/) — the designs and plans of Windows support and `docvendor fetch`
+- [docs/superpowers/](docs/superpowers/) — the designs and plans of Windows support, `docvendor fetch` and `docvendor status`
 - [docs/project-records/](docs/project-records/README.md) — why the project is the way it is: hard rules, decisions and rejected options
 
 ---

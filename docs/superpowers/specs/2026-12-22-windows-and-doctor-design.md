@@ -1,6 +1,6 @@
 # Design: Windows support and an honest `--doctor`
 
-Status: approved. The line ending fix was added while planning. Size: a small change.
+Status: approved and built. The line ending fix was added while planning. Size: a small change.
 
 ## Why
 

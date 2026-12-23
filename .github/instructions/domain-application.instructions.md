@@ -6,7 +6,7 @@ applyTo: "src/docvendor/domain/**/*.py,src/docvendor/application/**/*.py"
 
 # Domain & Application Guidelines
 
-- **Strict import boundary:** `domain/` must not import `docvendor.application`; neither layer may import `docvendor.adapters`, `docvendor.bootstrap`, `docvendor.cli`, or the `INFRASTRUCTURE` modules (`httpx`, `yaml`, `pydantic`, `pydantic_settings`, `typer`, `subprocess`, `truststore`, `confluence_markdown_exporter`). This is verified by `tests/test_architecture.py`.
+- **Strict import boundary:** `domain/` must not import `docvendor.application`; neither layer may import `docvendor.adapters`, `docvendor.bootstrap`, `docvendor.cli`, or a module of `INFRASTRUCTURE` in `tests/test_architecture.py`, for example `httpx`, `pydantic` or `subprocess`. That test verifies it.
 - **Immutable value objects:** Model domain values with `@dataclass(frozen=True, slots=True)` (`SyncState` is the one mutable aggregate). Expose immutable collections (`frozenset`, `tuple`) rather than mutable `set` or `list` attributes/properties.
 - **Invariants at construction:** Validate non-negative byte sizes (`>= 0`) and timezone-aware `datetime` values in `__post_init__`. Note: keep `RemoteDocument.document_id` traversal validation inside `SyncService._sync_entry` via `is_safe_relative_id` so unsafe remote payloads surface as `RemoteDocumentError` -> `SyncStatus.FAILED`.
 - **Protocols over inheritance:** Define external capabilities as small `typing.Protocol` interfaces in `application/ports.py` rather than base classes.

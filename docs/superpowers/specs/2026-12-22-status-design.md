@@ -1,6 +1,6 @@
 # Design: `docvendor status`
 
-Status: approved. Size: a small change. It builds on [`docvendor fetch`](2026-12-22-fetch-design.md).
+Status: approved and built. Size: a small change. It builds on [`docvendor fetch`](2026-12-22-fetch-design.md).
 
 ## Why
 

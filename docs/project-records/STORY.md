@@ -25,3 +25,10 @@ Format:
 - What happened: docvendor runs on Windows too. `docvendor fetch` reads Confluence, Azure DevOps, and Word, PowerPoint and PDF files.
 - What changed our mind: SharePoint gets no connector. See decision `2026-12-22-optional-markitdown`.
 - Where we stand now: it is tested with public documents and pages, not yet with a real migration.
+
+## 2026-12-23: the first releases (v0.1.0 and v0.1.1)
+- Where we stood: a sync did not see a deleted attachment, and it did not report what a conversion lost.
+- What we set out to do: prove that each copy equals its source, and give teams a version that they can install.
+- What happened: the sync now compares attachments and settings, reports losses, checks without a network, and deletes old files on request. Both releases have the MIT licence.
+- What changed our mind: a test with public pages of real servers found broken links that the offline tests did not show. See decisions `2026-12-23-metadata-attachments-settings` and `2026-12-23-mit-licence`.
+- Where we stand now: a real sign-in, Confluence Cloud and linked pages of an Azure DevOps wiki are not tested yet.
