@@ -1,5 +1,6 @@
 """Unit tests for Confluence environment settings."""
 
+import logging
 from pathlib import Path
 
 import pytest
@@ -98,3 +99,36 @@ def test_cme_config_path_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
     settings = load_confluence_settings()
     assert settings.cme_config_path == cfg
+
+
+def test_cloud_refuses_an_unencrypted_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CONFLUENCE_BASE_URL", "http://x.atlassian.net")
+    monkeypatch.setenv("CONFLUENCE_AUTH_TYPE", "cloud")
+    monkeypatch.setenv("CONFLUENCE_USERNAME", "user@example.com")
+    monkeypatch.setenv("CONFLUENCE_API_TOKEN", "my-token")
+
+    with pytest.raises(ConfigurationError, match="CONFLUENCE_BASE_URL must start with https://"):
+        load_confluence_settings()
+
+
+@pytest.mark.parametrize(
+    ("url", "warns"),
+    [
+        ("http://wiki.example.com", True),
+        ("https://wiki.example.com", False),
+        ("http://127.0.0.1:8090", False),
+        ("http://localhost:8090", False),
+        ("http://[::1]:8090", False),
+    ],
+)
+def test_datacenter_warns_about_an_unencrypted_address(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, url: str, warns: bool
+) -> None:
+    monkeypatch.setenv("CONFLUENCE_BASE_URL", url)
+    monkeypatch.setenv("CONFLUENCE_AUTH_TYPE", "datacenter")
+    monkeypatch.setenv("CONFLUENCE_PAT", "my-pat")
+
+    with caplog.at_level(logging.WARNING):
+        load_confluence_settings()
+
+    assert ("CONFLUENCE_BASE_URL has no encryption" in caplog.text) is warns

@@ -1,9 +1,13 @@
 """Shared Pydantic error formatting, configuration validation, and secret-handling helpers."""
 
+import ipaddress
+import logging
 import os
 from urllib.parse import urlsplit
 
 from pydantic import SecretStr, ValidationError
+
+logger = logging.getLogger(__name__)
 
 # Env prefixes of the source settings that hold credentials; child processes never see them.
 _SECRET_ENV_PREFIXES = ("CONFLUENCE_", "AZURE_DEVOPS_")
@@ -30,6 +34,27 @@ def validate_http_url(url: str) -> str:
     if not is_valid:
         raise ValueError("must be an absolute http(s) URL")
     return url
+
+
+def is_unencrypted(url: str) -> bool:
+    """True when a credential for the valid `url` would cross a network without encryption."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    try:
+        is_this_computer = ipaddress.ip_address(host).is_loopback
+    except ValueError:  # a name, not an address
+        is_this_computer = host == "localhost"
+    return parts.scheme == "http" and not is_this_computer
+
+
+def warn_if_unencrypted(setting: str, url: str) -> None:
+    """Warn only: a server inside a company network can have no https."""
+    if is_unencrypted(url):
+        logger.warning(
+            "%s has no encryption (http://), so others on the network can read the access token; "
+            "use https:// if the server supports it",
+            setting,
+        )
 
 
 def format_validation_error(exc: ValidationError) -> str:

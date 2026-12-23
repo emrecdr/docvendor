@@ -193,7 +193,9 @@ def test_word_findings(tmp_path: Path) -> None:
 def test_text_that_the_converter_drops_is_reported(tmp_path: Path) -> None:
     ruby = "<w:p><w:ruby><w:rubyBase><w:r><w:t>Tokyo Osaka</w:t></w:r></w:rubyBase></w:ruby></w:p>"
     result = _convert(tmp_path, paragraph("Text **a|b** snake_case") + ruby)
-    assert result.endswith("Words that are not in source.md: 2, for example `osaka`, `tokyo`")
+    assert result.endswith(
+        "Words that are not in the Markdown file: 2, for example `osaka`, `tokyo`"
+    )
 
 
 def _style(name: str, content: str = "", *, based_on: str = "", kind: str = "paragraph") -> str:
@@ -281,7 +283,7 @@ def test_footnotes_are_repaired_too(tmp_path: Path) -> None:
     assert report.split("\n") == [
         CHANGES.format(0, 1),
         "Hidden text is removed, passages: 2",
-        "Words that are not in source.md: 1, for example `tokyo`",
+        "Words that are not in the Markdown file: 1, for example `tokyo`",
     ]
 
 

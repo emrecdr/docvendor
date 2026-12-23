@@ -326,3 +326,61 @@ def test_an_interrupted_swap_loses_no_old_file(
     assert {path.name: path.read_text(encoding="utf-8") for path in out.iterdir()} == dict.fromkeys(
         names, "out"
     )
+
+
+def test_local_writer_assets_sha256_follows_names_and_content(tmp_path: Path) -> None:
+    writer = LocalDocumentWriter(tmp_path)
+    folder = PurePosixPath("docs/assets/1")
+    assert writer.assets_sha256(folder) is None
+    (tmp_path / folder / "sub").mkdir(parents=True)
+    assert writer.assets_sha256(folder) is None  # no file
+
+    (tmp_path / folder / "a.png").write_bytes(b"a")
+    (tmp_path / folder / "sub/b.png").write_bytes(b"b")
+    first = writer.assets_sha256(folder)
+    assert first is not None
+    for system_file in (".DS_Store", "Thumbs.db", "desktop.ini"):
+        (tmp_path / folder / system_file).write_bytes(b"x")
+    assert writer.assets_sha256(folder) == first
+
+    (tmp_path / folder / "a.png").write_bytes(b"edited")
+    edited = writer.assets_sha256(folder)
+    (tmp_path / folder / "a.png").rename(tmp_path / folder / "c.png")
+    renamed = writer.assets_sha256(folder)
+    (tmp_path / folder / "c.png").unlink()
+    assert len({first, edited, renamed, writer.assets_sha256(folder)}) == 4
+
+
+def test_local_writer_assets_sha256_of_an_unusable_folder_is_a_difference(
+    tmp_path: Path, make_symlink: Callable[[Path, Path], None]
+) -> None:
+    root = tmp_path / "root"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "a.png").write_bytes(b"a")
+    make_symlink(root / "assets", outside)
+    assert LocalDocumentWriter(root).assets_sha256(PurePosixPath("assets")) == "unreadable"
+
+
+def test_local_writer_remove(tmp_path: Path) -> None:
+    (tmp_path / "docs/assets/1").mkdir(parents=True)
+    (tmp_path / "docs/assets/1/a.png").write_bytes(b"a")
+    (tmp_path / "docs/a.md").write_bytes(b"a")
+    writer = LocalDocumentWriter(tmp_path)
+
+    for path in ("docs/a.md", "docs/assets/1", "docs/gone.md"):
+        writer.remove(PurePosixPath(path))
+
+    assert [path.name for path in (tmp_path / "docs").rglob("*")] == ["assets"]
+
+
+@pytest.mark.parametrize("path", ["../a.md", "..", "."])
+def test_local_writer_remove_never_leaves_the_root(tmp_path: Path, path: str) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    (tmp_path / "a.md").write_bytes(b"a")
+    with pytest.raises(ExportError, match="escapes target root"):
+        LocalDocumentWriter(root).remove(PurePosixPath(path))
+    assert (tmp_path / "a.md").is_file()
+    assert root.is_dir()

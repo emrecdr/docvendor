@@ -1,10 +1,13 @@
 """Document processors for AI-agent-friendly Markdown hygiene and provenance metadata."""
 
+import html
 import logging
 import posixpath
 import re
+from dataclasses import dataclass, replace
+from itertools import pairwise
 from pathlib import PurePosixPath
-from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
+from urllib.parse import SplitResult, quote, urlsplit, urlunsplit
 
 import yaml
 
@@ -12,9 +15,8 @@ from docvendor.adapters.filesystem import read_utf8, write_utf8
 from docvendor.adapters.http import url_origin
 from docvendor.adapters.markdown_utils import (
     GENERATED_BANNER_PREFIX,
-    LINK_DESTINATION_PART,
-    LINK_LABEL_PART,
-    LINK_TARGET_TITLE_RE,
+    HTML_TARGET_RE,
+    MARKDOWN_LINK_OR_IMAGE_RE,
     REF_DEF_RE,
     THEMATIC_BREAK_RE,
     LineKind,
@@ -22,9 +24,13 @@ from docvendor.adapters.markdown_utils import (
     frontmatter_end_index,
     is_table_delimiter,
     iter_markdown_lines,
+    mark_indented_code,
     parse_frontmatter,
+    relative_link_path,
+    split_destination,
     split_inline_code,
     strip_html_comment_line,
+    sub_links,
 )
 from docvendor.adapters.sources.azure_devops.url_parser import (
     RepoFileRef,
@@ -43,11 +49,13 @@ from docvendor.domain.models import (
     SourceKind,
     StagedDocument,
     SyncState,
+    without_tag_characters,
 )
 
 logger = logging.getLogger(__name__)
 
 _INVISIBLE_CHAR_TABLE = str.maketrans("", "", "\ufeff\u200b\u200c\u2060\u00ad")
+_DIRECTION_CHAR_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
 _UNICODE_SPACES = (
     "\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
     "\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
@@ -62,10 +70,12 @@ _EMPTY_ANCHOR_RE = re.compile(
 )
 _ATTR_NAME_RE = re.compile(r"(?:^|\s)([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=")
 _DATA_IMAGE_RE = re.compile(r"data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+")
-_LINK_RE = re.compile(rf"(?<!!)\[({LINK_LABEL_PART}+)\]\(({LINK_DESTINATION_PART})\)")
+_FRAGMENT_CHARS = "!$&'()*+,;=:@/?%~"  # RFC 3986, and "%" for what is encoded already
+_FILE_EXTENSION_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]*$")  # not the end of "Release-1.0"
 _ATX_HEADING_RE = re.compile(r"^(\s{0,3})(#{1,6})\s+(.+?)\s*$")
 _TOP_LEVEL_ATX_RE = re.compile(r"^#{1,6}\s+\S")
 _SETEXT_UNDERLINE_RE = re.compile(r"^\s{0,3}(={3,}|-{3,})\s*$")
+_LINK_TITLE_RE = re.compile(r"""(?:"[^"]*"|'[^']*'|\([^()]*\))?""")
 _ORDERED_LIST_RE = re.compile(r"^\s*\d+[.)]\s")
 _UNORDERED_LIST_RE = re.compile(r"^(\s*)[*+](\s+\S.*)$")
 
@@ -249,7 +259,7 @@ def _format_table_block(rows: list[str]) -> list[str]:
 
 def _format_text_blocks(body_lines: list[str]) -> list[tuple[LineKind, str]]:
     """Normalize Setext headings, HRs, list markers, ATX trailing hashes, and pipe tables."""
-    classified = list(iter_markdown_lines(body_lines))
+    classified = list(mark_indented_code(iter_markdown_lines(body_lines)))
     out: list[tuple[LineKind, str]] = []
     idx = 0
     total = len(classified)
@@ -335,9 +345,17 @@ def _assemble_spaced_body(formatted_lines: list[tuple[LineKind, str]]) -> list[s
     in_top_level_fence = False
     just_closed_top_level_fence = False
     prev_was_top_level_heading = False
+    prev_was_indented_code = False
 
     for kind, line in formatted_lines:
         match kind:
+            case LineKind.INDENTED_CODE:
+                if prev_was_indented_code:  # blank lines inside the block are code too
+                    body_out.extend([""] * (blank_run - 1))
+                body_out.append(line)
+                blank_run = 0
+                prev_was_top_level_heading = False
+                just_closed_top_level_fence = False
             case LineKind.FENCE_OPEN:
                 is_top = bool(line) and not line[0].isspace()
                 if (
@@ -380,6 +398,7 @@ def _assemble_spaced_body(formatted_lines: list[tuple[LineKind, str]]) -> list[s
                 blank_run = 0
                 prev_was_top_level_heading = is_top_heading
                 just_closed_top_level_fence = False
+        prev_was_indented_code = kind is LineKind.INDENTED_CODE
 
     while body_out and body_out[-1] == "":
         body_out.pop()
@@ -422,10 +441,20 @@ def lint_markdown_headings(text: str) -> list[str]:
     return notes
 
 
+def _is_hard_break(line: str, next_kind: LineKind, next_line: str) -> bool:
+    """True when two spaces at the end of `line` separate it from more text of its paragraph."""
+    return (
+        line.endswith("  ")
+        and next_kind is LineKind.TEXT
+        and bool(next_line.strip())
+        and not any(map(_ATX_HEADING_RE.match, (line, next_line)))
+    )
+
+
 def normalize_agent_markdown(text: str) -> tuple[str, int]:
     """Normalize line endings, whitespace, anchors, ADO macros, tables, headings, and fences.
 
-    Leading YAML frontmatter and fenced code block bodies are preserved verbatim.
+    Leading YAML frontmatter and code blocks are preserved verbatim.
     Returns ``(normalized_text, base64_image_count)``.
     """
     cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
@@ -438,12 +467,13 @@ def normalize_agent_markdown(text: str) -> tuple[str, int]:
     mermaid_normalized = _normalize_ado_mermaid_fences(all_lines[body_start:])
 
     char_cleaned_lines: list[str] = []
-    for kind, raw_line in iter_markdown_lines(mermaid_normalized):
+    classified = mark_indented_code(iter_markdown_lines([*mermaid_normalized, ""]))
+    for (kind, raw_line), (next_kind, next_line) in pairwise(classified):
         match kind:
             case LineKind.FENCE_OPEN:
                 line = raw_line.translate(_INVISIBLE_CHAR_TABLE).translate(_UNICODE_SPACE_TABLE)
                 char_cleaned_lines.append(line.rstrip(" \t"))
-            case LineKind.FENCE_BODY | LineKind.FENCE_CLOSE:
+            case LineKind.FENCE_BODY | LineKind.FENCE_CLOSE | LineKind.INDENTED_CODE:
                 char_cleaned_lines.append(raw_line)
             case LineKind.TEXT:
                 line = raw_line.translate(_INVISIBLE_CHAR_TABLE).translate(_UNICODE_SPACE_TABLE)
@@ -453,6 +483,8 @@ def normalize_agent_markdown(text: str) -> tuple[str, int]:
                 line = _strip_empty_anchors(line).rstrip(" \t")
                 if line == "" and had_content:
                     continue
+                if line and _is_hard_break(raw_line, next_kind, next_line):
+                    line += "  "
                 char_cleaned_lines.append(line)
 
     body_out = _assemble_spaced_body(_format_text_blocks(char_cleaned_lines))
@@ -475,7 +507,25 @@ class AgentMarkdownProcessor:
         entry: DocumentEntry,
         remote: RemoteDocument,  # noqa: ARG002
     ) -> None:
-        normalized, data_uri_count = normalize_agent_markdown(read_utf8(staged.markdown_file))
+        text = read_utf8(staged.markdown_file)
+        visible = without_tag_characters(text)
+        if hidden_count := len(text) - len(visible):
+            logger.warning(
+                "Removed %d invisible tag character(s) from %s (%s); they can carry hidden "
+                "instructions for an AI agent, so check the original",
+                hidden_count,
+                entry.destination,
+                entry.url,
+            )
+        if direction_count := len(_DIRECTION_CHAR_RE.findall(visible)):
+            logger.warning(
+                "%s has %d character(s) that change the direction of text (%s); "
+                "outside right-to-left text they can hide what a line really says",
+                entry.destination,
+                direction_count,
+                entry.url,
+            )
+        normalized, data_uri_count = normalize_agent_markdown(visible)
         if data_uri_count:
             logger.warning(
                 "Found %d inline base64 image URI(s) in %s (%s); consider removing embedded images",
@@ -537,7 +587,8 @@ class ProvenanceProcessor:
             _, _, remainder = stripped_body.partition("\n")
             stripped_body = remainder.lstrip("\n")
 
-        parts = [f"---\n{frontmatter}\n---", banner]
+        # YAML turns an escape such as "\\U000E0069" into the character itself.
+        parts = [f"---\n{without_tag_characters(frontmatter)}\n---", banner]
         if stripped_body:
             parts.append(stripped_body.rstrip("\n"))
         result = "\n\n".join(parts) + "\n"
@@ -581,8 +632,38 @@ def _ado_base_key(ref: RepoFileRef) -> tuple[str, str, str, str]:
     return (ref.org_url.lower(), ref.project.lower(), ref.repository.lower(), ref.file_path)
 
 
+@dataclass(frozen=True, slots=True)
+class _LinkingDocument:
+    """The document that holds a link: what a relative target is relative to."""
+
+    destination: PurePosixPath
+    confluence_origin: str | None = None
+    ado: RepoFileRef | None = None
+    local_path: str | None = None
+    in_code: bool = False  # `handlers[name](event)` is not a link to a file of the repository
+
+
+def _ado_relative_ref(source: RepoFileRef, target: str) -> RepoFileRef | None:
+    """Return the file of the same repository and version that the relative `target` names."""
+    path = relative_link_path(target)
+    if path is None or "\\" in path or "\x00" in path:
+        return None
+    candidate = posixpath.normpath(posixpath.join(posixpath.dirname(source.file_path), path))
+    if (
+        source.repository.lower().endswith(".wiki")
+        and candidate != "/"
+        and _FILE_EXTENSION_RE.search(candidate) is None
+    ):
+        candidate += ".md"  # a link to a page of a wiki leaves out the extension of its file
+    return replace(source, file_path=candidate)
+
+
 class CrossLinkProcessor:
-    """Rewrites links targeting other synced manifest docs into local relative Markdown links."""
+    """Rewrites links to other synced documents into local relative Markdown links.
+
+    A relative link in an Azure DevOps file works only in its repository. When its target is not
+    synced, the link gets the address of the target in the repository.
+    """
 
     def __init__(
         self,
@@ -641,17 +722,12 @@ class CrossLinkProcessor:
         return None
 
     def _resolve_destination(
-        self,
-        base_target: str,
-        *,
-        source_origin: str | None,
-        source_ado: RepoFileRef | None = None,
-        source_local: str | None = None,
+        self, base_target: str, document: _LinkingDocument
     ) -> PurePosixPath | None:
         if (dest := self._targets.get(("url", _normalize_url(base_target)))) is not None:
             return dest
         parts = urlsplit(base_target)
-        confluence_origin = _origin_key(parts) if parts.netloc else source_origin
+        confluence_origin = _origin_key(parts) if parts.netloc else document.confluence_origin
         if (
             confluence_origin is not None
             and (key := _confluence_key(base_target, confluence_origin)) is not None
@@ -660,152 +736,82 @@ class CrossLinkProcessor:
             return dest
         if (ref := _ado_ref(base_target, allowed_org_url=self._allowed_ado_org_url)) is not None:
             return self._resolve_ado_ref(ref)
-        if (
-            not parts.scheme
-            and not parts.netloc
-            and not base_target.startswith("//")
-            and not parts.query
-            and parts.path
-        ):
-            raw_path = unquote(parts.path)
-            if source_ado is not None:
-                candidate = (
-                    posixpath.normpath(raw_path)
-                    if raw_path.startswith("/")
-                    else posixpath.normpath(
-                        posixpath.join(posixpath.dirname(source_ado.file_path), raw_path)
-                    )
+        if document.ado is not None:
+            relative_ref = _ado_relative_ref(document.ado, base_target)
+            return self._resolve_ado_ref(relative_ref, relative=True) if relative_ref else None
+        raw_path = relative_link_path(base_target)
+        if document.local_path is not None and raw_path is not None:
+            candidate = (
+                posixpath.normpath(raw_path.lstrip("/"))
+                if raw_path.startswith("/")
+                else posixpath.normpath(
+                    posixpath.join(posixpath.dirname(document.local_path), raw_path)
                 )
-                if (
-                    candidate.startswith("/")
-                    and candidate != "/.."
-                    and not candidate.startswith("/../")
-                ):
-                    return self._resolve_ado_ref(
-                        RepoFileRef(
-                            org_url=source_ado.org_url,
-                            project=source_ado.project,
-                            repository=source_ado.repository,
-                            file_path=candidate,
-                            version_type=source_ado.version_type,
-                            version=source_ado.version,
-                        ),
-                        relative=True,
-                    )
-            if source_local is not None:
-                candidate = (
-                    posixpath.normpath(raw_path.lstrip("/"))
-                    if raw_path.startswith("/")
-                    else posixpath.normpath(
-                        posixpath.join(posixpath.dirname(source_local), raw_path)
-                    )
-                )
-                if (
-                    candidate not in {"", "."}
-                    and candidate != ".."
-                    and not candidate.startswith("../")
-                ):
-                    return self._targets.get(("local", candidate))
+            )
+            if candidate not in {"", "."} and candidate != ".." and not candidate.startswith("../"):
+                return self._targets.get(("local", candidate))
         return None
 
-    def _rewrite_target(
-        self,
-        raw_target: str,
-        source_dest: PurePosixPath,
-        *,
-        source_origin: str | None,
-        source_ado: RepoFileRef | None = None,
-        source_local: str | None = None,
-    ) -> str | None:
+    def _rewrite_target(self, raw_target: str, document: _LinkingDocument) -> str | None:
         base_target, has_hash, fragment = raw_target.partition("#")
         if not base_target:
             return None
         # A "<...>" destination may contain spaces; the rewritten bare destination cannot.
         fragment = fragment.replace(" ", "%20")
-        target_dest = self._resolve_destination(
-            base_target,
-            source_origin=source_origin,
-            source_ado=source_ado,
-            source_local=source_local,
-        )
-        if target_dest is None:
+        try:
+            target_dest = self._resolve_destination(base_target, document)
+        except ValueError:  # a broken IPv6 address or port: the link stays as it is
             return None
-        if target_dest == source_dest:
+        if target_dest is None:
+            if (
+                document.ado is None
+                or document.in_code
+                or not (ref := _ado_relative_ref(document.ado, base_target))
+            ):
+                return None
+            rewritten = ref.web_url
+        elif target_dest == document.destination:
             return f"#{fragment}" if has_hash else None
-        rel_path = posixpath.relpath(
-            target_dest.as_posix(), start=source_dest.parent.as_posix()
-        ).replace(" ", "%20")
-        return f"{rel_path}#{fragment}" if has_hash else rel_path
+        else:
+            rewritten = posixpath.relpath(
+                target_dest.as_posix(), start=document.destination.parent.as_posix()
+            ).replace(" ", "%20")
+        return f"{rewritten}#{fragment}" if has_hash else rewritten
 
-    def _rewrite_segment(
-        self,
-        segment: str,
-        source_dest: PurePosixPath,
-        *,
-        source_origin: str | None,
-        source_ado: RepoFileRef | None = None,
-        source_local: str | None = None,
-    ) -> str:
-        if "](" not in segment:
-            return segment
+    def _rewrite_links(self, line: str, document: _LinkingDocument) -> str:
+        def _replace_tag(match: re.Match[str]) -> str:
+            rewritten = self._rewrite_target(html.unescape(match["target"]), document)
+            if rewritten is None:
+                return match[0]
+            # An entity can name an invisible character or a line break.
+            path, has_hash, fragment = rewritten.partition("#")
+            address = f"{path}{has_hash}{quote(fragment, safe=_FRAGMENT_CHARS)}"
+            return match[0].removesuffix(match["target"]) + html.escape(address)
 
         def _replace(match: re.Match[str]) -> str:
-            label = match.group(1)
-            inner = match.group(2).strip()
-            target_match = LINK_TARGET_TITLE_RE.match(inner)
-            if not target_match:
-                return match.group(0)
-            raw_target = target_match.group("target")
-            title_suffix = target_match.group("title") or ""
-            rewritten = self._rewrite_target(
-                raw_target,
-                source_dest,
-                source_origin=source_origin,
-                source_ado=source_ado,
-                source_local=source_local,
-            )
-            if rewritten is None:
-                return match.group(0)
-            return f"[{label}]({rewritten}{title_suffix})"
+            bang, label, inner = match.groups()
+            if (bang and document.ado is None) or not (bang or label):
+                return match[0]
+            if (parts := split_destination(inner)) is None:
+                return match[0]
+            target, rest = parts
+            rewritten = self._rewrite_target(target, document)
+            return match[0] if rewritten is None else f"{bang}[{label}]({rewritten}{rest})"
 
-        return _LINK_RE.sub(_replace, segment)
+        if document.ado is not None:  # its images and HTML tags are not copied
+            line = sub_links(HTML_TARGET_RE, _replace_tag, line)
+        return sub_links(MARKDOWN_LINK_OR_IMAGE_RE, _replace, line)
 
-    def _rewrite_line(
-        self,
-        line: str,
-        source_dest: PurePosixPath,
-        *,
-        source_origin: str | None,
-        source_ado: RepoFileRef | None = None,
-        source_local: str | None = None,
-    ) -> str:
+    def _rewrite_line(self, line: str, document: _LinkingDocument) -> str:
         stripped_line = line.rstrip("\r\n")
         if ref_match := REF_DEF_RE.match(stripped_line):
             prefix, open_angle, raw_target, close_angle, suffix = ref_match.groups("")
-            if (
-                rewritten := self._rewrite_target(
-                    raw_target,
-                    source_dest,
-                    source_origin=source_origin,
-                    source_ado=source_ado,
-                    source_local=source_local,
-                )
-            ) is not None:
+            # "[^1]: See chapter 2" is a footnote, and "[Note]: read this" is text.
+            is_link = "[^" not in prefix and _LINK_TITLE_RE.fullmatch(suffix.strip()) is not None
+            if is_link and (rewritten := self._rewrite_target(raw_target, document)) is not None:
                 line_ending = line[len(stripped_line) :]
                 return f"{prefix}{open_angle}{rewritten}{close_angle}{suffix}{line_ending}"
-        parts = [
-            chunk
-            if is_code
-            else self._rewrite_segment(
-                chunk,
-                source_dest,
-                source_origin=source_origin,
-                source_ado=source_ado,
-                source_local=source_local,
-            )
-            for is_code, chunk in split_inline_code(line)
-        ]
-        return "".join(parts)
+        return self._rewrite_links(line, document)
 
     def process(
         self,
@@ -817,33 +823,32 @@ class CrossLinkProcessor:
         lines = text.splitlines(keepends=True)
         body_start = frontmatter_end_index(lines)
         out: list[str] = list(lines[:body_start])
-        source_origin = (
-            _origin_key(urlsplit(entry.url)) if entry.source is SourceKind.CONFLUENCE else None
+        document = _LinkingDocument(
+            entry.destination,
+            confluence_origin=(
+                _origin_key(urlsplit(entry.url)) if entry.source is SourceKind.CONFLUENCE else None
+            ),
+            ado=(
+                _ado_ref(entry.url, allowed_org_url=self._allowed_ado_org_url)
+                if entry.source is SourceKind.AZURE_DEVOPS
+                else None
+            ),
+            local_path=(
+                entry.url.removeprefix("local:")
+                if entry.source is SourceKind.LOCAL and entry.url.startswith("local:")
+                else None
+            ),
         )
-        source_ado = (
-            _ado_ref(entry.url, allowed_org_url=self._allowed_ado_org_url)
-            if entry.source is SourceKind.AZURE_DEVOPS
-            else None
+        # Indented code can also be text, for example in a definition list, so a link to a synced
+        # document changes there too.
+        documents = {
+            LineKind.TEXT: document,
+            LineKind.INDENTED_CODE: replace(document, in_code=True),
+        }
+        out.extend(
+            self._rewrite_line(line, documents[kind]) if kind in documents else line
+            for kind, line in mark_indented_code(iter_markdown_lines(lines[body_start:]))
         )
-        source_local = (
-            entry.url.removeprefix("local:")
-            if entry.source is SourceKind.LOCAL and entry.url.startswith("local:")
-            else None
-        )
-
-        for kind, line in iter_markdown_lines(lines[body_start:]):
-            if kind is LineKind.TEXT:
-                out.append(
-                    self._rewrite_line(
-                        line,
-                        entry.destination,
-                        source_origin=source_origin,
-                        source_ado=source_ado,
-                        source_local=source_local,
-                    )
-                )
-            else:
-                out.append(line)
 
         rewritten = "".join(out)
         if rewritten != text:

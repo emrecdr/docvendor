@@ -9,7 +9,6 @@ from collections.abc import Sequence
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from urllib.parse import unquote, urlsplit
 
 from docvendor.adapters.filesystem import ensure_within_root, is_file, write_utf8
 from docvendor.adapters.markdown_utils import (
@@ -19,7 +18,8 @@ from docvendor.adapters.markdown_utils import (
     LineKind,
     frontmatter_end_index,
     iter_markdown_lines,
-    split_inline_code,
+    relative_link_path,
+    sub_links,
 )
 from docvendor.adapters.sources.local.settings import load_local_settings
 from docvendor.domain.errors import (
@@ -36,6 +36,7 @@ from docvendor.domain.models import (
     RemoteDocument,
     SourceKind,
     StagedDocument,
+    SyncState,
 )
 
 logger = logging.getLogger(__name__)
@@ -87,6 +88,34 @@ def _local_document_id(rel_path: PurePosixPath) -> str:
     return f"{slug[:40]}-{digest}"
 
 
+def _collection_destination(collection: LocalCollection, rel_path: PurePosixPath) -> PurePosixPath:
+    return collection.destination_dir / rel_path.relative_to(collection.source_dir)
+
+
+def recorded_collection_entries(
+    collection: LocalCollection, state: SyncState
+) -> tuple[DocumentEntry, ...]:
+    """Expand a folder/glob rule from the files that earlier runs saved, without the folder."""
+    rel_paths = [
+        parse_local_uri(url)
+        for url, record in sorted(state.records.items())
+        if record.source is SourceKind.LOCAL
+    ]
+    return tuple(
+        DocumentEntry(
+            SourceKind.LOCAL,
+            f"{LOCAL_URI_PREFIX}{rel_path}",
+            _collection_destination(collection, rel_path),
+        )
+        for rel_path in rel_paths
+        if rel_path.is_relative_to(collection.source_dir)
+        # `Path.glob` ignores the case on Windows.
+        and rel_path.relative_to(collection.source_dir).full_match(
+            collection.glob, case_sensitive=False
+        )
+    )
+
+
 class LocalSource:
     """Tracks local Markdown files via content SHA-256 and copies referenced local assets."""
 
@@ -129,14 +158,8 @@ class LocalSource:
         error_cls: type[SyncError],
         check_root: bool = True,
     ) -> Path | None:
-        base_target, _, _ = raw_target.partition("#")
-        if not base_target:
-            return None
-        parts = urlsplit(base_target)
-        if parts.scheme or parts.netloc or base_target.startswith("//") or parts.query:
-            return None
-        decoded = unquote(parts.path)
-        if not decoded:
+        decoded = relative_link_path(raw_target.partition("#")[0])
+        if decoded is None:
             return None
         candidate = (
             self._source_root / decoded.lstrip("/")
@@ -245,12 +268,11 @@ class LocalSource:
 
             for match in matched:
                 rel_from_root = PurePosixPath(match.relative_to(self._source_root).as_posix())
-                rel_from_base = PurePosixPath(match.relative_to(base_dir).as_posix())
                 expanded.append(
                     DocumentEntry(
                         source=SourceKind.LOCAL,
                         url=f"{LOCAL_URI_PREFIX}{rel_from_root.as_posix()}",
-                        destination=col.destination_dir / rel_from_base,
+                        destination=_collection_destination(col, rel_from_root),
                     )
                 )
         return tuple(expanded)
@@ -306,37 +328,27 @@ class LocalSource:
         lines = text.splitlines(keepends=True)
         body_start = frontmatter_end_index(lines)
         found: set[Path] = set()
+
+        def _add(target: str, *, is_image: bool) -> None:
+            candidate = self._resolve_local_asset(
+                target, source_file, is_image=is_image, error_cls=RemoteDocumentError
+            )
+            if candidate is not None and is_file(candidate):
+                found.add(candidate)
+
+        def _collect(match: re.Match[str]) -> str:
+            bang, _, raw_inner = match.groups()
+            if target_match := LINK_TARGET_TITLE_RE.match(raw_inner.strip()):
+                _add(target_match["target"], is_image=bang == "!")
+            return match[0]
+
         for kind, line in iter_markdown_lines(lines[body_start:]):
             if kind is not LineKind.TEXT:
                 continue
             if ref_match := REF_DEF_RE.match(line.rstrip("\r\n")):
-                candidate = self._resolve_local_asset(
-                    ref_match.group("target"),
-                    source_file,
-                    is_image=False,
-                    error_cls=RemoteDocumentError,
-                )
-                if candidate is not None and is_file(candidate):
-                    found.add(candidate)
-                continue
-            if "](" not in line:
-                continue
-            for is_code, chunk in split_inline_code(line):
-                if is_code:
-                    continue
-                for match in MARKDOWN_LINK_OR_IMAGE_RE.finditer(chunk):
-                    bang, _, raw_inner = match.groups()
-                    target_match = LINK_TARGET_TITLE_RE.match(raw_inner.strip())
-                    if target_match is None:
-                        continue
-                    candidate = self._resolve_local_asset(
-                        target_match.group("target"),
-                        source_file,
-                        is_image=(bang == "!"),
-                        error_cls=RemoteDocumentError,
-                    )
-                    if candidate is not None and is_file(candidate):
-                        found.add(candidate)
+                _add(ref_match["target"], is_image=False)
+            else:
+                sub_links(MARKDOWN_LINK_OR_IMAGE_RE, _collect, line)
         return found
 
     def _stage_asset(
@@ -441,6 +453,17 @@ class LocalSource:
         copied_names: dict[Path, str] = {}
         used_names: dict[str, Path] = {}
 
+        def _rewrite(match: re.Match[str]) -> str:
+            return self._rewrite_asset_link(
+                match,
+                source_file=source_file,
+                entry_url=entry.url,
+                assets_dir=assets_dir,
+                assets_prefix=assets_prefix,
+                copied_names=copied_names,
+                used_names=used_names,
+            )
+
         for kind, line in iter_markdown_lines(lines[body_start:]):
             if kind is not LineKind.TEXT:
                 out.append(line)
@@ -461,28 +484,7 @@ class LocalSource:
                         f"{prefix}{open_angle}{new_target}{close_angle}{suffix}{line_ending}"
                     )
                     continue
-            if "](" not in line:
-                out.append(line)
-                continue
-            out.append(
-                "".join(
-                    chunk
-                    if is_code
-                    else MARKDOWN_LINK_OR_IMAGE_RE.sub(
-                        lambda m: self._rewrite_asset_link(
-                            m,
-                            source_file=source_file,
-                            entry_url=entry.url,
-                            assets_dir=assets_dir,
-                            assets_prefix=assets_prefix,
-                            copied_names=copied_names,
-                            used_names=used_names,
-                        ),
-                        chunk,
-                    )
-                    for is_code, chunk in split_inline_code(line)
-                )
-            )
+            out.append(sub_links(MARKDOWN_LINK_OR_IMAGE_RE, _rewrite, line))
 
         markdown_file = staging_dir / "document.md"
         write_utf8(markdown_file, "".join(out))

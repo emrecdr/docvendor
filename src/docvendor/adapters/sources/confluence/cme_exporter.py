@@ -23,7 +23,7 @@ from docvendor.adapters.markdown_utils import (
     LineKind,
     frontmatter_end_index,
     iter_markdown_lines,
-    split_inline_code,
+    sub_links,
 )
 from docvendor.adapters.sources.confluence.settings import ConfluenceSettings, secret_value
 from docvendor.adapters.validation import scrubbed_child_env
@@ -180,23 +180,31 @@ class _CmeLock(BaseModel):
         }
 
 
-def _check_attachments_downloaded(staging_dir: Path, assets_prefix: PurePosixPath) -> None:
-    """Raise ExportError when cme tried to download an attachment but did not save it.
+def _missing_attachments(staging_dir: Path, assets_prefix: PurePosixPath) -> list[str]:
+    """Return the attachments that cme tried to download but did not save.
 
-    cme logs a failed download as a warning, still links the file, and exits 0. Its lockfile
-    lists every attachment it attempted, so a listed file that is missing failed to download.
-    Without a readable lockfile (e.g. a future cme format) the check is skipped.
+    cme logs a failed download as a warning and still links the file. Its lockfile lists every
+    attachment it attempted, so a listed file that is missing failed to download.
     """
     lockfile = staging_dir / _CME_LOCKFILE_NAME
     try:
         lock = _CmeLock.model_validate_json(lockfile.read_bytes())
-    except (OSError, ValidationError) as exc:
-        logger.debug("Skipping attachment check; cannot read cme lockfile: %s", exc)
-        return
+    except (OSError, ValidationError) as exc:  # e.g. a future cme format
+        logger.warning(
+            "Cannot check if all attachments in %s were saved, because the lockfile of cme is "
+            "not readable (%s)",
+            assets_prefix,
+            type(exc).__name__,
+        )
+        return []
     prefix = f"{assets_prefix.as_posix().rstrip('/')}/"
     paths = {posixpath.normpath(raw.replace("\\", "/")) for raw in lock.attachment_paths()}
-    missing = sorted(p for p in paths if p.startswith(prefix) and not is_file(staging_dir / p))
-    if missing:
+    return sorted(p for p in paths if p.startswith(prefix) and not is_file(staging_dir / p))
+
+
+def _check_attachments_downloaded(staging_dir: Path, assets_prefix: PurePosixPath) -> None:
+    """Raise ExportError when cme tried to download an attachment but did not save it."""
+    if missing := _missing_attachments(staging_dir, assets_prefix):
         shown = ", ".join(missing[:5]) + (
             f" (+{len(missing) - 5} more)" if len(missing) > 5 else ""
         )
@@ -228,15 +236,8 @@ def _strip_disabled_attachment_links(text: str, assets_prefix: PurePosixPath) ->
         return f"[{kind} omitted: {label_clean}]" if label_clean else f"[{kind} omitted]"
 
     for kind, line in iter_markdown_lines(lines[body_start:]):
-        if kind is not LineKind.TEXT or "](" not in line:
-            out.append(line)
-            continue
-        out.append(
-            "".join(
-                chunk if is_code else MARKDOWN_LINK_OR_IMAGE_RE.sub(_replace, chunk)
-                for is_code, chunk in split_inline_code(line)
-            )
-        )
+        is_text = kind is LineKind.TEXT
+        out.append(sub_links(MARKDOWN_LINK_OR_IMAGE_RE, _replace, line) if is_text else line)
     return "".join(out)
 
 
@@ -301,10 +302,12 @@ class CmeExporter:
         if completed.stderr:
             logger.debug("cme stderr:\n%s", completed.stderr)
         output = completed.stderr or completed.stdout
-        if completed.returncode != 0:
-            raise ExportError(f"cme exited with code {completed.returncode}: {_tail(output)}")
-
         markdown_file = staging_dir / page_template
+        if completed.returncode != 0 and not (
+            # cme 5.10 and later exits 1 for a missing attachment, after it saved the page.
+            markdown_file.is_file() and _missing_attachments(staging_dir, assets_prefix)
+        ):
+            raise ExportError(f"cme exited with code {completed.returncode}: {_tail(output)}")
         if not markdown_file.is_file():
             raise ExportError(f"cme finished but did not create {page_template}: {_tail(output)}")
         assets_dir = staging_dir / assets_prefix

@@ -203,12 +203,44 @@ class _ManifestFile(BaseModel):
         return self
 
 
+_STARTER = """\
+# The documents that docvendor copies into this repository.
+# Paths are relative to this file. All options: https://github.com/emrecdr/docvendor#readme
+version: 1
+
+defaults:
+  provenance_frontmatter: true  # start each file with its source, so that nobody edits the copy
+
+documents:
+  # Confluence. Use the address of the page in the browser.
+  - url: "https://your-company.atlassian.net/wiki/spaces/ENG/pages/123456789/Architecture"
+    destination: "docs/architecture.md"
+
+  # A Markdown file in an Azure DevOps Git repository.
+  # - source: azure_devops
+  #   url: "https://dev.azure.com/your-org/project/_git/repo?path=/docs/guide.md&version=GBmain"
+  #   destination: "docs/guide.md"
+"""
+
+
+def write_starter_manifest(path: Path) -> None:
+    """Create a manifest to start from. Raise ConfigurationError when `path` exists."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("x", encoding="utf-8", newline="\n") as file:
+            file.write(_STARTER)
+    except FileExistsError as exc:
+        raise ConfigurationError(f"Cannot write {path}: it already exists") from exc
+    except OSError as exc:
+        raise ConfigurationError(f"Cannot write {path}: {exc}") from exc
+
+
 def load_manifest(path: Path) -> Manifest:
     """Load sources.yaml. Raise ConfigurationError with a readable message on any problem."""
     if not path.is_file():
         raise ConfigurationError(
             f"Manifest not found: {path} "
-            "(create one from sources.example.yaml or pass --sources <path>)"
+            "(create one with 'docvendor init', or pass --sources <path>)"
         )
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))

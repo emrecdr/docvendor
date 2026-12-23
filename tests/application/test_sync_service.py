@@ -13,7 +13,11 @@ import pytest
 from docvendor.application.sync_service import SyncService
 from docvendor.domain.errors import ExportError, RemoteDocumentError
 from docvendor.domain.models import (
+    AttachmentsExportMode,
     DocumentEntry,
+    DocumentResult,
+    Finding,
+    FindingKind,
     Manifest,
     RemoteDocument,
     SourceKind,
@@ -510,3 +514,364 @@ def test_concurrency_below_one_raises(tmp_path: Path) -> None:
     source = FakeSource({URL_A: make_remote(document_id="1", revision="1")})
     with pytest.raises(ValueError, match="concurrency"):
         make_service(tmp_path, source, repo).run(make_manifest((URL_A, "docs/a.md")), concurrency=0)
+
+
+def _synced(tmp_path: Path, *entries: tuple[str, str]) -> tuple[FakeSource, SyncState, SyncService]:
+    """Sync `entries` once, and return what a second run needs."""
+    ids = {URL_A: "1", URL_B: "2"}
+    source = FakeSource({url: make_remote(document_id=ids[url]) for url, _ in entries})
+    repo = InMemoryStateRepository()
+    service = make_service(tmp_path, source, repo)
+    service.run(make_manifest(*entries))
+    return source, repo.state, service
+
+
+def test_a_deleted_attachments_folder_is_restored(tmp_path: Path) -> None:
+    manifest = make_manifest((URL_A, "docs/a.md"))
+    *_, service = _synced(tmp_path, (URL_A, "docs/a.md"))
+    image = tmp_path / "docs/assets/1/img.png"
+    image.unlink()
+
+    check = service.run(manifest, dry_run=True)
+    assert check.has_drift_or_changes
+    assert "attachments missing" in check.results[0].message
+
+    service.run(manifest)
+    assert image.read_bytes() == b"png"
+    assert service.run(manifest).results[0].status is SyncStatus.SKIPPED
+
+
+def test_an_edited_attachment_is_reported_and_kept(tmp_path: Path) -> None:
+    *_, service = _synced(tmp_path, (URL_A, "docs/a.md"))
+    image = tmp_path / "docs/assets/1/img.png"
+    image.write_bytes(b"edited")
+
+    result = service.run(make_manifest((URL_A, "docs/a.md"))).results[0]
+
+    assert result.status is SyncStatus.DRIFTED
+    assert image.read_bytes() == b"edited"
+
+
+def test_a_changed_setting_exports_again(tmp_path: Path) -> None:
+    source, state, service = _synced(tmp_path, (URL_A, "docs/a.md"))
+    assert state.records[URL_A].settings == "attachments=referenced, provenance=off"
+    manifest = replace(make_manifest((URL_A, "docs/a.md")), provenance_frontmatter=True)
+
+    result = service.run(manifest).results[0]
+    assert result.status is SyncStatus.UPDATED
+    assert "settings changed" in result.message
+    assert service.run(manifest).results[0].status is SyncStatus.SKIPPED
+
+    no_attachments = replace(manifest, attachments_export=AttachmentsExportMode.DISABLED)
+    assert "settings changed" in service.run(no_attachments).results[0].message
+    assert len(source.exported_urls) == 3
+
+
+def test_what_the_conversion_lost_is_in_the_result(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    lost = Finding(FindingKind.CHECK, "Macro `roadmap`: 1")
+    changed = Finding(FindingKind.CHANGED, "Merged table cells: 2.")
+    source = FakeSource({URL_A: make_remote()}, findings=(lost, changed))
+    service = make_service(tmp_path, source, InMemoryStateRepository())
+
+    result = service.run(make_manifest((URL_A, "docs/a.md"))).results[0]
+
+    assert result.status is SyncStatus.CREATED
+    assert result.message == "not synced before; 1 point(s) to check in the conversion"
+    assert result.findings == (lost, changed)
+    assert "Check the conversion of docs/a.md: Macro `roadmap`: 1" in caplog.text
+    assert "Merged table cells" not in caplog.text
+
+
+def _files(root: Path) -> set[str]:
+    return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
+
+
+def test_prune_files_deletes_what_a_removed_document_left(tmp_path: Path) -> None:
+    _, state, service = _synced(tmp_path, (URL_A, "docs/a.md"), (URL_B, "docs/b.md"))
+    manifest = make_manifest((URL_A, "docs/a.md"))
+
+    dry = service.run(manifest, prune_files=True, dry_run=True)
+    assert dry.deleted_files == (PurePosixPath("docs/b.md"),)
+    assert URL_B in state.records
+    assert {"docs/b.md", "docs/assets/2/img.png"} <= _files(tmp_path)
+
+    report = service.run(manifest, prune_files=True)
+    assert report.deleted_files == (PurePosixPath("docs/b.md"),)
+    assert report.pruned
+    assert URL_B not in state.records
+    assert _files(tmp_path) == {"docs/a.md", "docs/assets/1/img.png"}
+
+
+@pytest.mark.parametrize("edited", ["docs/b.md", "docs/assets/2/img.png"])
+def test_prune_files_keeps_an_edited_document_and_its_record(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, edited: str
+) -> None:
+    _, state, service = _synced(tmp_path, (URL_A, "docs/a.md"), (URL_B, "docs/b.md"))
+    (tmp_path / edited).write_bytes(b"my edit")
+
+    report = service.run(make_manifest((URL_A, "docs/a.md")), prune_files=True)
+
+    assert report.deleted_files == ()
+    assert URL_B in state.records  # the next run reports it again
+    assert {"docs/b.md", "docs/assets/2/img.png"} <= _files(tmp_path)
+    assert "docs/b.md was not deleted" in caplog.text
+
+
+def test_prune_files_deletes_the_old_file_of_a_moved_document(tmp_path: Path) -> None:
+    *_, service = _synced(tmp_path, (URL_A, "docs/a.md"))
+    moved = make_manifest((URL_A, "new/a.md"))
+
+    dry = service.run(moved, prune_files=True, dry_run=True)
+    assert dry.deleted_files == (PurePosixPath("docs/a.md"),)
+    assert _files(tmp_path) == {"docs/a.md", "docs/assets/1/img.png"}
+
+    assert service.run(moved, prune_files=True).deleted_files == dry.deleted_files
+    assert _files(tmp_path) == {"new/a.md", "new/assets/1/img.png"}
+
+
+def test_prune_files_keeps_attachments_that_the_moved_document_still_uses(tmp_path: Path) -> None:
+    *_, service = _synced(tmp_path, (URL_A, "docs/a.md"))
+    service.run(make_manifest((URL_A, "docs/renamed.md")), prune_files=True)
+    assert _files(tmp_path) == {"docs/renamed.md", "docs/assets/1/img.png"}
+
+
+def test_prune_files_never_deletes_a_file_that_another_document_uses_now(tmp_path: Path) -> None:
+    *_, service = _synced(tmp_path, (URL_A, "docs/a.md"), (URL_B, "docs/b.md"))
+    swapped = make_manifest((URL_A, "docs/b.md"), (URL_B, "docs/a.md"))
+    assert service.run(swapped, prune_files=True).deleted_files == ()
+    assert {"docs/a.md", "docs/b.md"} <= _files(tmp_path)
+
+
+def test_prune_files_after_a_change_of_case_keeps_the_file(tmp_path: Path) -> None:
+    """On Windows and macOS, `docs/A.md` and `docs/a.md` are the same file."""
+    *_, service = _synced(tmp_path, (URL_A, "docs/A.md"))
+    assert service.run(make_manifest((URL_A, "docs/a.md")), prune_files=True).deleted_files == ()
+
+
+def test_a_failed_move_deletes_nothing(tmp_path: Path) -> None:
+    source, _, service = _synced(tmp_path, (URL_A, "docs/a.md"))
+    source.export_error = ExportError("boom")
+    assert service.run(make_manifest((URL_A, "new/a.md")), prune_files=True).deleted_files == ()
+    assert "docs/a.md" in _files(tmp_path)
+
+
+def test_a_preview_names_no_old_file_of_a_document_that_fails(tmp_path: Path) -> None:
+    source, _, service = _synced(tmp_path, (URL_A, "docs/a.md"))
+    source.remotes[URL_A] = RemoteDocumentError("HTTP 500")
+    moved = make_manifest((URL_A, "new/a.md"))
+    assert service.run(moved, prune_files=True, dry_run=True).deleted_files == ()
+    assert service.run(moved, prune_files=True).deleted_files == ()
+
+
+@pytest.mark.parametrize("destination", ["docs/a.md", "new/a.md"])
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_document_with_a_new_url_that_fails_keeps_its_files(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, destination: str, dry_run: bool
+) -> None:
+    source, state, service = _synced(tmp_path, (URL_A, "docs/a.md"))
+    source.remotes[URL_B] = RemoteDocumentError("HTTP 500")
+
+    report = service.run(make_manifest((URL_B, destination)), prune_files=True, dry_run=dry_run)
+
+    assert report.deleted_files == ()
+    assert _files(tmp_path) == {"docs/a.md", "docs/assets/1/img.png"}
+    assert URL_A in state.records
+    assert "can be the same document with a new URL" in caplog.text
+
+
+def test_an_interrupted_run_names_the_old_file_of_a_moved_document(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    *_, service = _synced(tmp_path, (URL_A, "docs/a.md"), (URL_B, "docs/b.md"))
+
+    def _stop(_result: DocumentResult, _done: int, _total: int) -> None:
+        raise KeyboardInterrupt
+
+    moved = make_manifest((URL_A, "new/a.md"), (URL_B, "new/b.md"))
+    with pytest.raises(KeyboardInterrupt):
+        service.run(moved, prune_files=True, on_document_done=_stop)
+    assert "old file docs/a.md was left in place" in caplog.text
+    assert "docs/b.md" not in caplog.text  # its record still knows the old file
+
+
+@pytest.mark.parametrize(
+    ("document_id", "destination"), [("../../src", "docs/b.md"), ("2", "docs/../docs/b.md")]
+)
+def test_prune_files_refuses_a_record_that_points_elsewhere(
+    tmp_path: Path, document_id: str, destination: str
+) -> None:
+    """`metadata.yaml` can come from a pull request."""
+    _, state, service = _synced(tmp_path, (URL_A, "docs/a.md"), (URL_B, "docs/b.md"))
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/img.png").write_bytes(b"png")
+    crafted = replace(
+        state.records[URL_B], document_id=document_id, destination=PurePosixPath(destination)
+    )
+    state.upsert(URL_B, crafted)
+
+    report = service.run(make_manifest((URL_A, "docs/a.md")), prune_files=True)
+
+    assert report.deleted_files == ()
+    assert {"src/img.png", "docs/b.md"} <= _files(tmp_path)
+
+
+def test_a_move_in_the_same_folder_keeps_an_edited_attachment(tmp_path: Path) -> None:
+    source, _, service = _synced(tmp_path, (URL_A, "docs/a.md"))
+    (tmp_path / "docs/assets/1/img.png").write_bytes(b"my edit")
+    moved = make_manifest((URL_A, "docs/b.md"))
+
+    kept = service.run(moved, prune_files=True)
+    assert kept.results[0].status is SyncStatus.DRIFTED
+    assert kept.deleted_files == ()
+    assert _files(tmp_path) == {"docs/a.md", "docs/assets/1/img.png"}
+    assert (tmp_path / "docs/assets/1/img.png").read_bytes() == b"my edit"
+
+    source.remotes[URL_A] = make_remote(document_id="1", revision="6")
+    changed = service.run(moved, prune_files=True).results[0]
+    assert "local edits will be overwritten" in changed.message
+
+
+def test_a_move_back_to_a_folder_with_old_attachments_is_not_an_edit(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _, _, service = _synced(tmp_path, (URL_A, "docs/a.md"))
+    service.run(make_manifest((URL_A, "new/a.md")))
+    (tmp_path / "docs/assets/1/img.png").write_bytes(b"unknown")
+    result = service.run(make_manifest((URL_A, "docs/a.md"))).results[0]
+    assert result.status is SyncStatus.UPDATED
+    assert "Existing attachments in docs/assets/1 will be overwritten" in caplog.text
+
+
+def test_a_new_url_warns_before_it_overwrites_an_edited_attachment(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    source, _, service = _synced(tmp_path, (URL_A, "docs/a.md"))
+    source.remotes[URL_B] = make_remote(document_id="1")
+    service.run(make_manifest((URL_B, "docs/a.md")), dry_run=True)
+    assert "will be overwritten" not in caplog.text
+
+    (tmp_path / "docs/assets/1/img.png").write_bytes(b"my edit")
+    service.run(make_manifest((URL_B, "docs/a.md")))
+    assert "Existing attachments in docs/assets/1 will be overwritten" in caplog.text
+
+
+def test_prune_metadata_with_prune_files_keeps_the_record_of_a_file_that_stays(
+    tmp_path: Path,
+) -> None:
+    _, state, service = _synced(tmp_path, (URL_A, "docs/a.md"), (URL_B, "docs/b.md"))
+    (tmp_path / "docs/b.md").write_bytes(b"my edit")
+    report = service.run(make_manifest((URL_A, "docs/a.md")), prune=True, prune_files=True)
+    assert report.stale_urls == (URL_B,)
+    assert URL_B in state.records
+
+
+@pytest.mark.parametrize("manifest_entry", [(URL_B, "docs/b.md"), (URL_A, "new/a.md")])
+def test_two_records_for_one_file_are_cleaned_up_together(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, manifest_entry: tuple[str, str]
+) -> None:
+    """A document got a new URL and new content, and the record of the old URL is still there."""
+    old_url = f"{URL_A}-old"
+    source = FakeSource(
+        {
+            old_url: make_remote(document_id="1"),
+            URL_A: make_remote(document_id="1", revision="6"),
+            URL_B: make_remote(document_id="2"),
+        }
+    )
+    repo = InMemoryStateRepository()
+    service = make_service(tmp_path, source, repo)
+    service.run(make_manifest((old_url, "docs/a.md")))
+    record = repo.state.records[old_url]
+    service.run(make_manifest((URL_A, "docs/a.md")))
+    outdated = replace(
+        record, content_sha256="old", last_synced_at=record.last_synced_at - timedelta(days=1)
+    )
+    repo.state.upsert(old_url, outdated)
+    caplog.clear()
+
+    manifest = make_manifest(manifest_entry)
+    dry = service.run(manifest, prune_files=True, dry_run=True)
+    assert dry.deleted_files == (PurePosixPath("docs/a.md"),)
+    assert service.run(manifest, prune_files=True).deleted_files == dry.deleted_files
+    assert "was not deleted" not in caplog.text
+    assert set(repo.state.records) == {manifest_entry[0]}
+
+
+def test_an_interrupted_clean_up_names_the_old_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def _stop(_self: object, _path: PurePosixPath) -> None:
+        raise KeyboardInterrupt
+
+    *_, service = _synced(tmp_path, (URL_A, "docs/a.md"))
+    monkeypatch.setattr(FakeDocumentWriter, "remove", _stop)
+    with pytest.raises(KeyboardInterrupt):
+        service.run(make_manifest((URL_A, "new/a.md")), prune_files=True)
+    assert "old file docs/a.md was left in place" in caplog.text
+
+
+def test_an_edited_old_file_of_a_moved_document_is_kept_with_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    *_, service = _synced(tmp_path, (URL_A, "docs/a.md"))
+    (tmp_path / "docs/a.md").write_bytes(b"my edit")
+    report = service.run(make_manifest((URL_A, "new/a.md")), prune_files=True)
+    assert report.deleted_files == ()
+    assert (tmp_path / "docs/a.md").read_bytes() == b"my edit"
+    assert "docs/a.md was not deleted" in caplog.text
+
+
+def test_a_file_that_cannot_be_deleted_keeps_its_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def _locked(_self: object, path: PurePosixPath) -> None:
+        raise ExportError(f"cannot delete {path}: locked")
+
+    _, state, service = _synced(tmp_path, (URL_A, "docs/a.md"), (URL_B, "docs/b.md"))
+    monkeypatch.setattr(FakeDocumentWriter, "remove", _locked)
+    report = service.run(make_manifest((URL_A, "docs/a.md")), prune_files=True)
+    assert report.deleted_files == ()
+    assert report.stale_urls == (URL_B,)
+    assert URL_B in state.records
+    assert "locked" in caplog.text
+
+
+def test_a_file_that_cannot_be_read_keeps_its_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, state, service = _synced(tmp_path, (URL_A, "docs/a.md"), (URL_B, "docs/b.md"))
+    monkeypatch.setattr(FakeDocumentWriter, "read_bytes", lambda _self, _path: None)
+    service.run(make_manifest((URL_A, "docs/a.md")), prune_files=True)
+    assert "docs/b.md" in _files(tmp_path)
+    assert URL_B in state.records
+
+
+def test_a_moved_document_does_not_warn_about_a_file_that_is_gone(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    *_, service = _synced(tmp_path, (URL_A, "docs/a.md"))
+    (tmp_path / "docs/a.md").unlink()
+    service.run(make_manifest((URL_A, "new/a.md")))
+    assert "left in place" not in caplog.text
+
+
+@pytest.mark.parametrize("prune_files", [True, False])
+def test_a_change_of_case_warns_about_the_old_file(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, prune_files: bool
+) -> None:
+    """On Linux, `docs/A.md` stays as a second file. On Windows and macOS, it is the only one."""
+    *_, service = _synced(tmp_path, (URL_A, "docs/A.md"))
+    service.run(make_manifest((URL_A, "docs/a.md")), prune_files=prune_files)
+    assert "old file docs/A.md was left in place" in caplog.text
+    assert "case-sensitive" in caplog.text
+
+
+def test_a_moved_document_without_prune_files_warns(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    *_, service = _synced(tmp_path, (URL_A, "docs/a.md"))
+    service.run(make_manifest((URL_A, "new/a.md")))
+    assert "docs/a.md" in _files(tmp_path)
+    assert "old file docs/a.md was left in place" in caplog.text

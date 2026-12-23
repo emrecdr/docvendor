@@ -11,12 +11,14 @@ import threading
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from enum import StrEnum
+from importlib.metadata import version
 from pathlib import Path
 from types import FrameType
 from typing import Annotated, Literal
 
 import typer
 
+from docvendor.adapters.manifest_yaml import write_starter_manifest
 from docvendor.bootstrap import (
     FetchOptions,
     FetchReport,
@@ -32,6 +34,7 @@ from docvendor.domain.errors import ConfigurationError
 from docvendor.domain.models import (
     DoctorReport,
     DocumentResult,
+    Finding,
     FindingKind,
     OriginStatus,
     SourceKind,
@@ -102,6 +105,15 @@ def configure_logging(*, verbose: bool) -> None:
         logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
+def _finding_texts(findings: Sequence[Finding]) -> dict[str, list[str]]:
+    """Return the findings under the keys that the JSON of a sync and of `fetch` share."""
+    keys = {"check_by_hand": FindingKind.CHECK, "changed": FindingKind.CHANGED}
+    return {
+        key: [finding.text for finding in findings if finding.kind is kind]
+        for key, kind in keys.items()
+    }
+
+
 def _format_json(report: SyncReport) -> str:
     payload = {
         "dry_run": report.dry_run,
@@ -109,6 +121,7 @@ def _format_json(report: SyncReport) -> str:
         "totals": {status.value.lower(): report.count(status) for status in SyncStatus},
         "stale_urls": list(report.stale_urls),
         "pruned": report.pruned,
+        "deleted_files": [path.as_posix() for path in report.deleted_files],
         "index_error": report.index_error,
         "results": [
             {
@@ -117,6 +130,7 @@ def _format_json(report: SyncReport) -> str:
                 "url": result.url,
                 "message": result.message,
                 "elapsed_seconds": result.elapsed_seconds,
+                **_finding_texts(result.findings),
             }
             for result in report.results
         ],
@@ -183,8 +197,21 @@ def format_report(
             if report.stale_urls:
                 action = "removed" if report.pruned else "found (use --prune-metadata to remove)"
                 lines.append(f"{gap}Stale metadata entries {action}: {len(report.stale_urls)}")
+            if report.deleted_files:
+                deleted = ", ".join(path.as_posix() for path in report.deleted_files)
+                action = "Old files to delete" if report.dry_run else "Deleted old files"
+                lines.append(f"{gap}{action}: {_one_line(deleted)}")
             if report.index_error is not None:
                 lines.append(f"{gap}Index not updated: {report.index_error}")
+            # The table output needs no list: the log above it names each point.
+            points = [
+                f"- `{result.destination}`: {_one_line(finding.text)}"
+                for result in report.results
+                for finding in result.findings
+                if finding.kind is FindingKind.CHECK
+            ]
+            if points and grid_format is OutputFormat.MARKDOWN:
+                lines.extend(["", "#### Check by hand", "", *points])
             return "\n".join(lines)
 
 
@@ -221,18 +248,13 @@ def format_fetch_report(
     result = report.result
     match output_format:
         case OutputFormat.JSON:
-            texts = {
-                kind: [finding.text for finding in report.findings if finding.kind is kind]
-                for kind in FindingKind
-            }
             return json.dumps(
                 {
                     "status": result.status.value,
                     "url": result.url,
                     "output_dir": report.output_dir.as_posix(),
                     "message": result.message,
-                    "check_by_hand": texts[FindingKind.CHECK],
-                    "changed": texts[FindingKind.CHANGED],
+                    **_finding_texts(result.findings),
                 },
                 indent=2,
             )
@@ -324,6 +346,12 @@ def _refuse_options_before(ctx: typer.Context, subcommand: str) -> None:
             ctx.fail(f"{param.opts[0]} must come after '{subcommand}'")
 
 
+def _print_version(value: bool) -> None:
+    if value:
+        typer.echo(f"docvendor {version('docvendor')}")
+        raise typer.Exit(EXIT_OK)
+
+
 @app.callback(invoke_without_command=True)
 def main(
     ctx: typer.Context,
@@ -382,13 +410,39 @@ def main(
     force: Annotated[
         bool, typer.Option("--force", help="Re-export every document, ignoring change detection.")
     ] = False,
+    offline: Annotated[
+        bool,
+        typer.Option(
+            "--offline",
+            help=(
+                "With --check: compare the files with metadata.yaml only. "
+                "Needs no network and no credentials."
+            ),
+        ),
+    ] = False,
     prune_metadata: Annotated[
         bool, typer.Option("--prune-metadata", help="Remove metadata entries not in the manifest.")
+    ] = False,
+    prune_files: Annotated[
+        bool,
+        typer.Option(
+            "--prune-files",
+            help=(
+                "Delete the files of documents that left the manifest or moved, with their "
+                "metadata entries. Files that someone edited are kept."
+            ),
+        ),
     ] = False,
     output_format: _FormatOption = OutputFormat.TABLE,
     verbose: Annotated[
         bool,
         typer.Option("--verbose", help="Enable debug logging (including source adapter details)."),
+    ] = False,
+    show_version: Annotated[  # noqa: ARG001 - the callback uses it
+        bool,
+        typer.Option(
+            "--version", callback=_print_version, is_eager=True, help="Print the version and exit."
+        ),
     ] = False,
 ) -> None:
     """Sync documentation sources listed in the manifest into local Markdown files."""
@@ -416,6 +470,8 @@ def main(
         dry_run=dry_run or check,
         force=force,
         prune_metadata=prune_metadata,
+        prune_files=prune_files,
+        offline=offline,
         source_filter=source,
         only_patterns=tuple(only or ()),
         concurrency=concurrency,
@@ -426,6 +482,8 @@ def main(
     use_color = _use_color(output_format)
     interrupted = "Interrupted; documents completed so far were saved"
     with _exit_codes(output_format, interrupted=interrupted):
+        if offline and (doctor or not options.dry_run):
+            raise ConfigurationError("--offline works only with --check or --dry-run")
         if doctor:
             doctor_report = run_doctor(options)
             typer.echo(format_doctor_report(doctor_report, output_format, color=use_color))
@@ -439,6 +497,33 @@ def main(
     if check and report.has_drift_or_changes:
         raise typer.Exit(EXIT_DRIFT_OR_CHANGES)
     raise typer.Exit(EXIT_OK)
+
+
+@app.command()
+def init(
+    *,
+    sources: Annotated[
+        Path, typer.Option("--sources", help="Path of the new manifest.")
+    ] = DEFAULT_SOURCES,
+) -> None:
+    """Create a manifest to start from. Never replaces a file."""
+    configure_logging(verbose=False)
+    with _exit_codes(OutputFormat.TABLE, interrupted="Interrupted"):
+        write_starter_manifest(sources)
+    option = "" if sources == DEFAULT_SOURCES else f" --sources {sources}"
+    typer.echo(
+        f"Created {sources}. Next:\n"
+        "  1. Replace the example address with the address of your page.\n"
+        "  2. Set the credentials as environment variables, or in a .env file that Git ignores:\n"
+        "       Confluence Cloud: CONFLUENCE_BASE_URL, CONFLUENCE_AUTH_TYPE=cloud,\n"
+        "                         CONFLUENCE_USERNAME, CONFLUENCE_API_TOKEN\n"
+        "       Confluence Data Center: CONFLUENCE_BASE_URL, CONFLUENCE_AUTH_TYPE=datacenter,\n"
+        "                               CONFLUENCE_PAT\n"
+        "       Azure DevOps: run 'az login', or set AZURE_DEVOPS_PAT\n"
+        f"  3. docvendor{option} --doctor     (checks the settings)\n"
+        f"  4. docvendor{option} --dry-run    (shows what it would write)\n"
+        f"  5. docvendor{option}              (copies the documents)"
+    )
 
 
 @app.command()

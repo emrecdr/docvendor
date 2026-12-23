@@ -4,7 +4,7 @@ import logging
 import os
 import re
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from importlib.metadata import version
@@ -35,7 +35,12 @@ from docvendor.adapters.sources.azure_devops.source import (
 )
 from docvendor.adapters.sources.confluence.source import create_confluence_source
 from docvendor.adapters.sources.local.office import OFFICE_SUFFIXES, OfficeFileSource
-from docvendor.adapters.sources.local.source import LocalSource, create_local_source
+from docvendor.adapters.sources.local.source import (
+    LocalSource,
+    create_local_source,
+    recorded_collection_entries,
+)
+from docvendor.adapters.sources.recorded import RecordedSource
 from docvendor.adapters.state_yaml import YamlStateRepository
 from docvendor.adapters.validation import validate_http_url
 from docvendor.application.manifest_ops import (
@@ -57,13 +62,14 @@ from docvendor.domain.models import (
     DoctorReport,
     DocumentEntry,
     DocumentResult,
-    Finding,
     FindingKind,
+    LocalCollection,
     Manifest,
     OriginStatus,
     SourceKind,
     SyncRecord,
     SyncReport,
+    SyncState,
     SyncStatus,
 )
 
@@ -98,6 +104,8 @@ class RunOptions:
     dry_run: bool = False
     force: bool = False
     prune_metadata: bool = False
+    prune_files: bool = False
+    offline: bool = False  # compare the files with metadata.yaml only; needs dry_run
     source_filter: SourceKind | None = None
     only_patterns: tuple[str, ...] = ()
     concurrency: int = 1
@@ -130,6 +138,59 @@ def _expand_collections_if_enabled(
     )
     expanded = local_source.expand_collections(manifest.collections)
     return merge_manifest_entries(manifest, expanded), local_source
+
+
+def _expand_collections_from_records(manifest: Manifest, state: SyncState) -> Manifest:
+    """Replace the collections by the files that earlier runs saved for them.
+
+    A pipeline does not always have the folder that a collection copies from.
+    """
+    recorded: list[DocumentEntry] = []
+    for collection in manifest.collections:
+        matched = recorded_collection_entries(collection, state)
+        if not matched:
+            logger.warning("Local collection %s has no synced file", collection.source_dir)
+        recorded.extend(matched)
+
+    # An outdated record can name a file that belongs to another document now. The newest one wins.
+    recorded.sort(key=lambda entry: state.records[entry.url].last_synced_at, reverse=True)
+    urls = manifest.urls
+    used = {entry.destination.as_posix().lower() for entry in manifest.entries}
+    entries: list[DocumentEntry] = []
+    for entry in recorded:
+        key = entry.destination.as_posix().lower()
+        if entry.url not in urls and key not in used:
+            used.add(key)
+            entries.append(entry)
+    return merge_manifest_entries(manifest, sorted(entries, key=lambda entry: entry.url))
+
+
+def _refuse_empty_collections(
+    collections: Sequence[LocalCollection],
+    source: LocalSource,
+    state: SyncState,
+    stale: Sequence[str],
+) -> None:
+    """Stop before `--prune-files` deletes every copy because of a mistake.
+
+    The folder can be empty, for example a Git submodule that is not checked out, or a new `glob`
+    can have a typing error.
+    """
+    for collection in collections:
+        if source.expand_collections([collection]):
+            continue
+        copies = {entry.url for entry in recorded_collection_entries(collection, state)} | {
+            url
+            for url, record in state.records.items()
+            if record.source is SourceKind.LOCAL
+            and record.destination.is_relative_to(collection.destination_dir)
+        }
+        if copies.intersection(stale):
+            raise ConfigurationError(
+                f"Local collection {collection.source_dir} matches no file, and --prune-files "
+                "would delete every file that earlier runs synced from it. Check the folder and "
+                "the glob, or remove the collection from the manifest"
+            )
 
 
 def _build_sources(
@@ -317,26 +378,40 @@ def run_sync(options: RunOptions) -> SyncReport:
     sources_root, metadata_file = _resolve_metadata_path(options)
     state_repository = YamlStateRepository(metadata_file)
     initial_state = state_repository.load()
+    collections = manifest.collections
 
     with ExitStack() as stack:
-        manifest, preloaded_local = _expand_collections_if_enabled(
-            stack,
-            manifest,
-            sources_root=sources_root,
-            source_filter=options.source_filter,
-            use_system_ca=options.use_system_ca,
-        )
+        preloaded_local: LocalSource | None = None
+        if options.offline:
+            logger.info("Offline: changes at the source are not checked")
+            manifest = _expand_collections_from_records(manifest, initial_state)
+        else:
+            manifest, preloaded_local = _expand_collections_if_enabled(
+                stack,
+                manifest,
+                sources_root=sources_root,
+                source_filter=options.source_filter,
+                use_system_ca=options.use_system_ca,
+            )
         active_manifest, is_filtered = filter_manifest(
             manifest,
             source_filter=options.source_filter,
             only_patterns=options.only_patterns,
         )
-        sources = _build_sources(
-            stack,
-            active_manifest,
-            sources_root=sources_root,
-            use_system_ca=options.use_system_ca,
-            preloaded_local=preloaded_local,
+        # A filtered run does not delete the files of removed documents.
+        if options.prune_files and preloaded_local is not None and not is_filtered:
+            stale = initial_state.stale_urls(manifest.urls)
+            _refuse_empty_collections(collections, preloaded_local, initial_state, stale)
+        sources = (
+            dict.fromkeys(active_manifest.source_kinds, RecordedSource(initial_state))
+            if options.offline
+            else _build_sources(
+                stack,
+                active_manifest,
+                sources_root=sources_root,
+                use_system_ca=options.use_system_ca,
+                preloaded_local=preloaded_local,
+            )
         )
         validate_entries(active_manifest, sources)
         ado_source = sources.get(SourceKind.AZURE_DEVOPS)
@@ -366,6 +441,7 @@ def run_sync(options: RunOptions) -> SyncReport:
             force=options.force,
             dry_run=options.dry_run,
             prune=options.prune_metadata,
+            prune_files=options.prune_files,
             filtered=is_filtered,
             concurrency=options.concurrency,
             on_document_done=options.on_document_done,
@@ -428,7 +504,6 @@ class FetchOptions:
 class FetchReport:
     result: DocumentResult
     output_dir: Path
-    findings: tuple[Finding, ...] = ()
 
 
 def _refuse_access_keys(parts: SplitResult, name: str) -> None:
@@ -609,8 +684,9 @@ def _fetch_into(
         result,
         status=SyncStatus.UPDATED if replaces else SyncStatus.CREATED,
         message=f"{checks} point(s) to check, see {out / _REPORT_FILE}",
+        findings=report.findings,
     )
-    return FetchReport(result, out, report.findings)
+    return FetchReport(result, out)
 
 
 def run_fetch(options: FetchOptions) -> FetchReport:

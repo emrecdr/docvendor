@@ -61,6 +61,17 @@ class DocumentWriter(Protocol):
         """Return existing local file bytes for drift checks, or None if unavailable."""
         ...
 
+    def assets_sha256(self, assets_destination: PurePosixPath) -> str | None:
+        """Return one hash for all files in the folder, or None when it has no file.
+
+        For a folder that cannot be read, return a text that is not equal to any hash.
+        """
+        ...
+
+    def remove(self, path: PurePosixPath) -> None:
+        """Delete a file, or a folder with its content. Raise ExportError on failure."""
+        ...
+
     def staging(self) -> AbstractContextManager[Path]:
         """Context manager giving a fresh temporary directory, removed afterwards."""
         ...

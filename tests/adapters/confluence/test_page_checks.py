@@ -63,7 +63,7 @@ def test_words_of_the_page_that_are_lost_are_reported() -> None:
     kept += "`Widget`s [ticket](https://example.com)s\ncareful\n"
     assert lost_text_findings(storage, f"{kept}[the > link](https://example.com)\n") == ()
     assert _texts(lost_text_findings(storage, f"{kept}[Page not accessible (ID: 4)]\n")) == [
-        "Words that are not in source.md: 2, for example `link`, `the`"
+        "Words that are not in the Markdown file: 2, for example `link`, `the`"
     ]
 
 

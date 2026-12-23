@@ -107,3 +107,13 @@ def test_azure_devops_org_url_reads_dotenv_and_env(
 
     monkeypatch.setenv("AZURE_DEVOPS_ORG_URL", "not-a-url")
     assert azure_devops_org_url() is None
+
+
+def test_warns_about_an_unencrypted_server(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("AZURE_DEVOPS_PAT", "my-pat")
+    monkeypatch.setenv("AZURE_DEVOPS_ORG_URL", "http://tfs.example.com/tfs/Collection")
+    load_azure_devops_settings()
+    assert "AZURE_DEVOPS_ORG_URL has no encryption" in caplog.text
+    assert "my-pat" not in caplog.text

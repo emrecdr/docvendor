@@ -2,14 +2,20 @@
 
 import re
 from collections import defaultdict, deque
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from enum import StrEnum
+from urllib.parse import unquote, urlsplit
 
 import yaml
 
 # Any indent: fences nested in list items are often indented 4+ spaces.
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 _H1_RE = re.compile(r"^#\s+(.+?)\s*$")
+_ATX_RE = re.compile(r"^#{1,6}(?:\s|$)")
+_LIST_MARKER_RE = re.compile(r"^(?:[-*+]|\d{1,9}[.)])(?:\s+|$)")
+# A tab, a note or a collapsible note of MkDocs. Its content is indented like code.
+_MKDOCS_BLOCK_RE = re.compile(r"""(?:===[!+]* +["']|!!! ?[\w-]|\?\?\?\+? ?["\w-])""")
+_CODE_INDENT = 4
 _BACKTICK_RUN_RE = re.compile(r"`+")
 # A link destination is either CommonMark's "<...>" form, which may contain spaces, or a bare
 # run without whitespace; the conditional groups give both forms the same `target` group.
@@ -17,6 +23,7 @@ LINK_TARGET_TITLE_RE = re.compile(
     r"^(?P<open><)?(?P<target>(?(open)[^<>\n]+|[^\s<>]+))(?(open)>)"
     r"""(?P<title>\s+(?:"[^"]*"|'[^']*'))?\s*$"""
 )
+_IMAGE_SIZE_RE = re.compile(r"\s=\S+$")
 REF_DEF_RE = re.compile(
     r"^(?P<prefix>\s{0,3}\[[^\]\n]+\]:\s*)(?P<open><)?"
     r"(?P<target>(?(open)[^<>\n]+|[^\s<>]+))(?P<close>(?(open)>))(?P<suffix>.*)$"
@@ -33,7 +40,7 @@ MARKDOWN_LINK_OR_IMAGE_RE = re.compile(
 THEMATIC_BREAK_RE = re.compile(r"^\s{0,3}([-*_])(?:\s*\1){2,}\s*$")
 _TABLE_DELIM_MULTI_RE = re.compile(r"^\s{0,3}\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$")
 _TABLE_DELIM_SINGLE_RE = re.compile(r"^\s{0,3}\|\s*:?-{3,}:?\s*\|\s*$")
-_HTML_TARGET_RE = re.compile(
+HTML_TARGET_RE = re.compile(
     r"""<(?P<tag>img|a)\b[^<>]*?\s(?:src|href)\s*=\s*"""
     r"""(?P<quote>["'])?(?P<target>(?(quote)[^"'<>]+|[^\s"'<>]+))""",
     re.IGNORECASE,
@@ -45,9 +52,10 @@ _LITERAL_RE = re.compile(r"(?<!\\)(\\*)<(?=[A-Za-z/!?]|\Z)|(?<=\])\(")
 
 
 class LineKind(StrEnum):
-    """Classification of a Markdown line relative to fenced code blocks."""
+    """Classification of a Markdown line relative to code blocks."""
 
     TEXT = "text"
+    INDENTED_CODE = "indented_code"
     FENCE_OPEN = "fence_open"
     FENCE_BODY = "fence_body"
     FENCE_CLOSE = "fence_close"
@@ -114,7 +122,10 @@ def frontmatter_end_index(lines: Sequence[str]) -> int:
 
 
 def iter_markdown_lines(lines: Iterable[str]) -> Iterator[tuple[LineKind, str]]:
-    """Yield ``(LineKind, line)`` tracking backtick/tilde code-fence state."""
+    """Yield ``(LineKind, line)`` tracking backtick/tilde code-fence state.
+
+    Indented code is TEXT here: see `mark_indented_code`.
+    """
     fence_char: str | None = None
     fence_len = 0
 
@@ -138,6 +149,36 @@ def iter_markdown_lines(lines: Iterable[str]) -> Iterator[tuple[LineKind, str]]:
             yield LineKind.FENCE_CLOSE, line
         else:
             yield LineKind.FENCE_BODY, line
+
+
+def mark_indented_code(lines: Iterable[tuple[LineKind, str]]) -> Iterator[tuple[LineKind, str]]:
+    """Give indented code its own kind, also inside list items (CommonMark 4.4, 5.2).
+
+    Some extensions of Markdown indent text in the same way, for example definition lists. So use
+    this only where such a line can be skipped safely.
+    """
+    item_indents = [0]  # where the text of the page and of each open list item starts
+    in_paragraph = False
+    for kind, line in lines:
+        content = line.strip()
+        if kind is not LineKind.TEXT or not content:
+            in_paragraph = False
+            yield kind, line
+            continue
+        spaced = line.expandtabs(_CODE_INDENT)
+        indent = len(spaced) - len(spaced.lstrip(" "))
+        while indent < item_indents[-1]:
+            item_indents.pop()
+        if indent >= item_indents[-1] + _CODE_INDENT:
+            yield (LineKind.TEXT if in_paragraph else LineKind.INDENTED_CODE), line
+            continue
+        is_break = THEMATIC_BREAK_RE.match(content) is not None
+        if _MKDOCS_BLOCK_RE.match(content):
+            item_indents.append(indent + _CODE_INDENT)
+        elif not is_break and (marker := _LIST_MARKER_RE.match(content)):
+            item_indents.append(indent + max(2, marker.end()))
+        in_paragraph = not is_break and _ATX_RE.match(content) is None
+        yield LineKind.TEXT, line
 
 
 def is_table_delimiter(line: str) -> bool:
@@ -182,6 +223,54 @@ def split_inline_code(line: str) -> list[tuple[bool, str]]:
     return chunks
 
 
+def sub_links(pattern: re.Pattern[str], replace: Callable[[re.Match[str]], str], line: str) -> str:
+    """Replace the links of `line` outside inline code. The label of a link can contain code.
+
+    The last group of `pattern` is the destination. `replace` sees each piece of code as a NUL
+    character. It must keep the label as it is.
+    """
+    if "](" not in line and "<" not in line:  # every pattern for links needs one of them
+        return line
+    kept: list[str] = []  # the text behind each NUL character, in order
+    masked: list[str] = []
+    for is_code, chunk in split_inline_code(line):
+        kept.extend([chunk] if is_code else ["\0"] * chunk.count("\0"))
+        masked.append("\0" if is_code else chunk)
+
+    def _replace(match: re.Match[str]) -> str:
+        return match[0] if "\0" in match[match.re.groups] else replace(match)
+
+    result = pattern.sub(_replace, "".join(masked))
+    restored = iter(kept)
+    return re.sub("\0", lambda _: next(restored), result)
+
+
+def split_destination(destination: str) -> tuple[str, str] | None:
+    """Split the text between the parentheses of a link into its target and the rest.
+
+    The rest is a title, or the size of an image in Azure DevOps, as in "(flow.png =300x200)".
+    Return None when it is not a valid destination.
+    """
+    text = destination.strip()
+    size = ""
+    parsed = LINK_TARGET_TITLE_RE.match(text)
+    if parsed is None and (found := _IMAGE_SIZE_RE.search(text)):
+        size = found[0]
+        parsed = LINK_TARGET_TITLE_RE.match(text[: found.start()])
+    return None if parsed is None else (parsed["target"], (parsed["title"] or "") + size)
+
+
+def relative_link_path(target: str) -> str | None:
+    """Return the decoded path of `target`, or None when it is not a plain relative link."""
+    try:
+        parts = urlsplit(target)
+    except ValueError:  # for example a broken IPv6 address
+        return None
+    if parts.scheme or parts.netloc or target.startswith("//") or parts.query or not parts.path:
+        return None
+    return unquote(parts.path)
+
+
 def extract_first_h1(lines: Iterable[str]) -> str | None:
     """Return the first Markdown H1 heading outside code fences and HTML comments."""
     in_html_comment = False
@@ -209,12 +298,10 @@ def _inline_targets(line: str) -> Iterator[tuple[bool, str]]:
     # An image can be inside a link: the first pass finds the image, the second pass the link.
     for text in (line, MARKDOWN_LINK_OR_IMAGE_RE.sub("image", line)):
         for match in MARKDOWN_LINK_OR_IMAGE_RE.finditer(text):
-            destination = match[3].strip()
-            if parsed := LINK_TARGET_TITLE_RE.match(destination):
-                yield match[1] == "!", parsed["target"]
-            elif destination:
-                # Azure DevOps allows a size after the path, as in "(flow.png =300x200)".
-                yield match[1] == "!", destination.split()[0]
+            if parts := split_destination(match[3]):
+                yield match[1] == "!", parts[0]
+            elif destination := match[3].strip():
+                yield match[1] == "!", destination
 
 
 def iter_link_targets(markdown: str) -> Iterator[tuple[bool, str]]:
@@ -222,7 +309,7 @@ def iter_link_targets(markdown: str) -> Iterator[tuple[bool, str]]:
     lines = markdown.splitlines()
     prose = _prose(lines[frontmatter_end_index(lines) :])
     text = "\n".join(prose)
-    for match in _HTML_TARGET_RE.finditer(text):  # a tag can span lines
+    for match in HTML_TARGET_RE.finditer(text):  # a tag can span lines
         yield match["tag"].lower() == "img", match["target"]
     for match in _AUTOLINK_RE.finditer(text):
         yield False, match[1]

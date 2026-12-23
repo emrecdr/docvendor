@@ -537,7 +537,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "confluence-markdown-exporter", specifier = ">=5.9.0" },
+    { name = "confluence-markdown-exporter", specifier = ">=5.9.0,<6" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "lxml", marker = "extra == 'office'", specifier = ">=6.2.1" },
     { name = "markitdown", extras = ["docx", "pdf", "pptx"], marker = "extra == 'office'", specifier = ">=0.1.10" },

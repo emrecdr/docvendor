@@ -190,7 +190,7 @@ class _StubExporter(CmeExporter):
 
 
 @pytest.mark.parametrize("conversion_details", [False, True])
-def test_cloud_export_adds_findings_only_for_fetch(
+def test_cloud_export_checks_the_stored_page_and_fetch_checks_more(
     tmp_path: Path, conversion_details: bool
 ) -> None:
     source, client = _make_source(
@@ -206,14 +206,30 @@ def test_cloud_export_adds_findings_only_for_fetch(
     )
     page = "/wiki/api/v2/pages/123"
     with client, respx.mock(base_url=BASE, assert_all_called=conversion_details) as mock:
-        mock.get(page).respond(json={"body": {"storage": {"value": "<p>T</p>"}}})
+        stored = '<p>T</p><ac:structured-macro ac:name="roadmap"/>'
+        mock.get(page).respond(json={"body": {"storage": {"value": stored}}})
         mock.get(url__regex=rf"{page}/(attachments|footer-comments|inline-comments)").respond(
             json={"results": []}
         )
         staged = source.export(
             entry, make_remote("123"), tmp_path, PurePosixPath("attachments/123")
         )
-        assert mock.calls.call_count == (4 if conversion_details else 0)
+        assert mock.calls.call_count == (4 if conversion_details else 1)
     link = "https://company.atlassian.net/wiki/spaces/A/pages/1"
-    expected = (Finding(FindingKind.CHECK, f"Link still points to Confluence: `{link}`"),)
-    assert staged.findings == (expected if conversion_details else ())
+    macro = Finding(FindingKind.CHECK, "Macro `roadmap`: 1")
+    kept_link = Finding(FindingKind.CHECK, f"Link still points to Confluence: `{link}`")
+    assert staged.findings == ((macro, kept_link) if conversion_details else (macro,))
+
+
+def test_an_export_reports_a_check_that_failed(tmp_path: Path) -> None:
+    source, client = _make_source(tmp_path, exporter=_StubExporter([], tmp_path))
+    entry = DocumentEntry(
+        SourceKind.CONFLUENCE,
+        "https://company.atlassian.net/wiki/spaces/A/pages/123/T",
+        PurePosixPath("docs/a.md"),
+    )
+    with client, respx.mock(base_url=BASE) as mock:
+        mock.get("/wiki/api/v2/pages/123").respond(403)
+        staged = source.export(entry, make_remote("123"), tmp_path, PurePosixPath("assets/123"))
+    (finding,) = staged.findings
+    assert finding.text.startswith("Not checked: macros, merged cells and lost words (HTTP 403")

@@ -1,8 +1,10 @@
 """Local filesystem adapter: atomic writes and installing staged documents."""
 
+import hashlib
 import os
 import shutil
 import tempfile
+import unicodedata
 import uuid
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
@@ -12,6 +14,8 @@ from docvendor.domain.errors import ExportError, SyncError
 from docvendor.domain.models import StagedDocument
 
 FILE_MODE = 0o644
+# macOS and Windows write these when a person opens a folder.
+_SYSTEM_FILES = frozenset({".ds_store", "desktop.ini", "thumbs.db"})
 _LONG_PATH_PREFIX = "\\\\?\\"
 _NETWORK_PREFIX = f"{_LONG_PATH_PREFIX}UNC\\"
 
@@ -142,6 +146,36 @@ class LocalDocumentWriter:
             return target.read_bytes() if target.is_file() else None
         except (OSError, ExportError):
             return None
+
+    def assets_sha256(self, assets_destination: PurePosixPath) -> str | None:
+        folder = self._root / assets_destination
+        hasher = hashlib.sha256()
+        try:
+            self._ensure_within_root(folder, "assets directory", allow_root=False)
+            files = {
+                # macOS can return a name in another Unicode form than Linux and Windows.
+                unicodedata.normalize("NFC", path.relative_to(folder).as_posix()): path
+                for path in folder.rglob("*")
+                if path.name.lower() not in _SYSTEM_FILES and path.is_file()
+            }
+            for name, path in sorted(files.items()):
+                with path.open("rb") as file:
+                    content = hashlib.file_digest(file, "sha256").hexdigest()
+                hasher.update(f"{name}\0{content}\0".encode())
+        except (OSError, ExportError):
+            return "unreadable"  # equals no hash, so it counts as a difference
+        return hasher.hexdigest() if files else None
+
+    def remove(self, path: PurePosixPath) -> None:
+        target = self._root / path
+        self._ensure_within_root(target, "path to delete", allow_root=False)
+        try:
+            if target.is_dir():
+                shutil.rmtree(target)
+            else:
+                target.unlink(missing_ok=True)
+        except OSError as exc:
+            raise ExportError(f"cannot delete {path}: {exc}") from exc
 
     @contextmanager
     def staging(self) -> Generator[Path]:

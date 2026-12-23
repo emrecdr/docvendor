@@ -1,10 +1,22 @@
 """Domain models. Plain frozen dataclasses: no I/O, no third-party imports."""
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
+
+
+def _tag_characters(text: str) -> str:
+    return "".join(chr(0xE0000 + ord(char)) for char in text)
+
+
+# Only the flags of England, Scotland and Wales use tag characters: their code, after a black flag.
+_TAG_CHAR_RE = re.compile(
+    f"(\U0001f3f4(?:{'|'.join(map(_tag_characters, ('gbeng', 'gbsct', 'gbwls')))})\U000e007f)"
+    "|[\U000e0000-\U000e007f]"
+)
 
 
 class AttachmentsExportMode(StrEnum):
@@ -68,7 +80,8 @@ class Manifest:
     llms_description: str | None = None  # their summary blockquote; None keeps the defaults
     max_doc_size_bytes: int = 65_536
     collections: tuple[LocalCollection, ...] = ()
-    conversion_details: bool = False  # `fetch` only: sources also report what conversion lost
+    # `fetch` only: sources also report attachments, comments and links to the source.
+    conversion_details: bool = False
 
     @property
     def source_kinds(self) -> frozenset[SourceKind]:
@@ -79,6 +92,16 @@ class Manifest:
     @property
     def urls(self) -> frozenset[str]:
         return frozenset(entry.url for entry in self.entries)
+
+    def assets_path(self, destination: PurePosixPath, document_id: str) -> PurePosixPath:
+        """Return the folder with the attachments of the document that is saved as `destination`."""
+        return destination.parent / self.attachments_dir / document_id
+
+    @property
+    def output_settings(self) -> str:
+        """The settings that change the content of a synced file, for its record."""
+        provenance = "on" if self.provenance_frontmatter else "off"
+        return f"attachments={self.attachments_export}, provenance={provenance}"
 
     def __post_init__(self) -> None:
         if self.max_doc_size_bytes < 0:
@@ -103,6 +126,7 @@ class RemoteDocument:
     def __post_init__(self) -> None:
         if self.last_modified is not None and not _is_aware(self.last_modified):
             raise ValueError("last_modified must be timezone-aware")
+        object.__setattr__(self, "title", without_tag_characters(self.title))
 
 
 class OriginStatus(StrEnum):
@@ -153,6 +177,8 @@ class SyncRecord:
     last_synced_at: datetime
     content_sha256: str | None = None
     size_bytes: int | None = None
+    assets_sha256: str | None = None  # None without attachments, and in records of older versions
+    settings: str | None = None  # Manifest.output_settings; None in records of older versions
 
     def __post_init__(self) -> None:
         if self.size_bytes is not None and self.size_bytes < 0:
@@ -194,6 +220,7 @@ class DocumentResult:
     status: SyncStatus
     message: str = ""
     elapsed_seconds: float | None = None
+    findings: tuple[Finding, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +230,7 @@ class SyncReport:
     results: tuple[DocumentResult, ...]
     stale_urls: tuple[str, ...] = ()
     pruned: bool = False
+    deleted_files: tuple[PurePosixPath, ...] = ()
     dry_run: bool = False
     elapsed_seconds: float = 0.0
     index_error: str | None = None  # llms.txt / llms-full.txt could not be updated after sync
@@ -240,6 +268,11 @@ class DoctorReport:
     @property
     def ok(self) -> bool:
         return all(check.ok for check in self.checks)
+
+
+def without_tag_characters(text: str) -> str:
+    """Remove characters that have no visible form, but that a language model can read as text."""
+    return _TAG_CHAR_RE.sub(lambda match: match[1] or "", text)
 
 
 def is_safe_relative_id(value: str) -> bool:

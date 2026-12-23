@@ -101,8 +101,6 @@ class ConfluenceSource:
         assets_prefix: PurePosixPath,
     ) -> StagedDocument:
         staged = self._exporter.export(entry.url, remote.document_id, staging_dir, assets_prefix)
-        if not self._conversion_details:
-            return staged
         findings = self._conversion_findings(
             remote.document_id, read_utf8(staged.markdown_file), staging_dir, assets_prefix
         )
@@ -111,7 +109,11 @@ class ConfluenceSource:
     def _conversion_findings(
         self, page_id: str, markdown: str, staging_dir: Path, assets_prefix: PurePosixPath
     ) -> tuple[Finding, ...]:
-        """Compare the page with its Markdown. A check that fails becomes a finding itself."""
+        """Compare the page with its Markdown. A check that fails becomes a finding itself.
+
+        A sync looks only for lost content of the page. `fetch` also reports
+        what a person needs to know before the page in Confluence is retired.
+        """
 
         def _comments() -> tuple[Finding, ...]:
             count = self._api.count_comments(page_id)
@@ -123,19 +125,24 @@ class ConfluenceSource:
             return (*storage_findings(storage), *lost_text_findings(storage, markdown))
 
         checks: dict[str, Callable[[], tuple[Finding, ...]]] = {
-            "macros, merged cells and lost words": _stored_page,
-            "attachments": lambda: attachment_findings(
-                self._api.list_attachments(page_id), markdown, staging_dir, assets_prefix
-            ),
-            "comments": _comments,
+            "macros, merged cells and lost words": _stored_page
         }
+        if self._conversion_details:
+            checks |= {
+                "attachments": lambda: attachment_findings(
+                    self._api.list_attachments(page_id), markdown, staging_dir, assets_prefix
+                ),
+                "comments": _comments,
+            }
         findings: list[Finding] = []
         for name, check in checks.items():
             try:
                 findings.extend(check())
             except RemoteDocumentError as exc:
                 findings.append(Finding(FindingKind.CHECK, f"Not checked: {name} ({exc})"))
-        return (*findings, *confluence_link_findings(markdown, self._settings.wiki_url))
+        if self._conversion_details:
+            findings.extend(confluence_link_findings(markdown, self._settings.wiki_url))
+        return tuple(findings)
 
 
 def create_confluence_source(

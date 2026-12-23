@@ -394,3 +394,32 @@ def test_unusable_link_targets_fail_or_skip_per_document(tmp_path: Path) -> None
         disabled.export(
             nul_entry, disabled.fetch_remote(nul_entry), staging, PurePosixPath("assets/nul")
         )
+
+
+def test_a_link_with_a_broken_address_does_not_stop_the_sync(tmp_path: Path) -> None:
+    text = "[a](http://[bad)\n\n[c]: http://[bad\n"
+    (tmp_path / "a.md").write_text(text, encoding="utf-8")
+    source = LocalSource(tmp_path, tmp_path / "out")
+    entry = _entry("a.md", "docs/a.md")
+    staged = source.export(entry, source.fetch_remote(entry), tmp_path, PurePosixPath("assets"))
+    assert staged.markdown_file.read_text(encoding="utf-8") == text
+
+
+def test_local_source_copies_an_asset_whose_label_has_code(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/tool.zip").write_bytes(b"v1")
+    (tmp_path / "src/guide.md").write_text("[`tool.zip`](tool.zip) `[x](no.zip)`\n", "utf-8")
+    source = LocalSource(tmp_path / "src", tmp_path / "dest")
+    entry = _entry("guide.md", "docs/guide.md")
+    remote = source.fetch_remote(entry)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+
+    staged = source.export(entry, remote, staging, PurePosixPath("assets/guide"))
+
+    assert staged.markdown_file.read_text("utf-8") == (
+        "[`tool.zip`](assets/guide/tool.zip) `[x](no.zip)`\n"
+    )
+    assert (staging / "assets/guide/tool.zip").read_bytes() == b"v1"
+    (tmp_path / "src/tool.zip").write_bytes(b"v2")
+    assert source.fetch_remote(entry).revision != remote.revision

@@ -50,6 +50,10 @@ def test_save_and_load_round_trip(tmp_path: Path) -> None:
                 revision="7",
                 last_modified=mod_with_us,
                 last_synced_at=run_at,
+                content_sha256="c" * 64,
+                size_bytes=3,
+                assets_sha256="a" * 64,
+                settings="attachments=referenced, provenance=on",
             ),
         },
     )

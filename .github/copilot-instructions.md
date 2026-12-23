@@ -21,6 +21,9 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
   - `uv run docvendor --dry-run` (preview planned sync actions)
   - `uv run docvendor` (sync changed documents cleanly)
   - `uv run docvendor --check --format markdown` (CI drift/freshness gate; exits `3` on drift or updates)
+  - `uv run docvendor --check --offline` (local drift only, without network and credentials)
+  - `uv run docvendor --prune-files` (also delete the files of documents that left the manifest or moved)
+  - `uv run docvendor init` (write a manifest to start from)
   - `uv run docvendor fetch <url> --out <dir>` (save one document with its origin and a conversion report)
   - `uv run docvendor fetch <file.docx|.pptx|.pdf> --source-url <url> --out <dir>` (the same for a downloaded file)
   - `uv run docvendor status <file-or-dir>...` (check if the originals of fetched documents changed; exits `3`)
@@ -45,6 +48,10 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 - With `--concurrency > 1`, step 2 runs on a `ThreadPoolExecutor` sharing one source instance per kind; only the main thread commits state. Keep `fetch_remote`, `export`, and `process` free of shared mutable state.
 - `CrossLinkProcessor` resolves links against the full (unfiltered) manifest and the state loaded *before* the run, so `--only` runs still rewrite links to other synced docs.
 - `content_sha256` hashes post-processor output and records carry no processor version: changing processor output does not re-export unchanged docs; regenerate with `--force`.
+- `SyncRecord.assets_sha256` and `settings` are `None` in records of older versions, and `decide()` then does not compare them. Local edits come before a moved document, a missing file or attachment, and a changed setting (RULE-003).
+- `--offline` replaces every source by `RecordedSource`, which answers with the record itself.
+- `SyncService._delete_old_files` (`--prune-files`) deletes a file only when its hash and the hash of its attachments equal the record, and never a path that a synced document uses. It deletes nothing when a new document failed (it can be a removed one with a new URL) or when a collection matches no file.
+- A source may add `StagedDocument.findings` for content that the conversion lost. The sync logs those of the kind `CHECK`; `fetch` writes them to its report.
 
 - `docvendor fetch` (`run_fetch`) runs the same `SyncService` for one entry, with `ProvenanceRepository` as its state and `AgentMarkdownProcessor` -> `ConversionReportProcessor`. It never replaces a result without `--force`. `swap_outputs` removes `provenance.json` first and moves it in last, because it marks a complete result. `confluence/page_checks.py` reports what a Confluence page loses; a check whose request fails becomes a finding.
 - `docvendor status` (`run_status`) compares `provenance.json` files with their sources through `fetch_remote` and `source_change()`, and writes nothing. The recorded URL is not trusted: it passes `_url_entry` and `validate` before a request. A problem with one document is a `FAILED` result. HTTP 404 raises `DocumentNotFoundError`, a `RemoteDocumentError`.

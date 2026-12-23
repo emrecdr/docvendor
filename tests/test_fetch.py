@@ -80,7 +80,7 @@ def test_fetch_writes_the_result(repo: FakeRepo, out: Path) -> None:
     assert (provenance["url"], provenance["revision"]) == (URL, "sha-1")
     assert provenance["file"] == "source.md"
     assert provenance["tools"]["docvendor"]
-    assert "img/flow.png" in report.findings[0].text
+    assert "img/flow.png" in report.result.findings[0].text
     assert report.result.message == f"1 point(s) to check, see {out / 'conversion-report.md'}"
     assert "- [ ] Image is not saved: `img/flow.png`" in (out / "conversion-report.md").read_text(
         encoding="utf-8"
@@ -337,13 +337,13 @@ def test_fetch_confluence_reports_every_loss(confluence_env: ConfluenceServer, o
     provenance = json.loads((out / "provenance.json").read_bytes())
     assert (provenance["source"], provenance["document_id"]) == ("confluence", "123")
     assert provenance["tools"].keys() == {"docvendor", "confluence-markdown-exporter"}
-    assert sorted(finding.text for finding in report.findings) == [
+    assert sorted(finding.text for finding in report.result.findings) == [
         "Attachment is not linked in source.md and not saved: `unused.png`",
         "Attachment is not saved: `gone.png`",
         "Comments: at least 2. They are not copied.",
         "Image is not saved: `attachments/123/502.png`",
         "Macro `roadmap`: 1",
-        "Words that are not in source.md: 2, for example `caption`, `checklist`",
+        "Words that are not in the Markdown file: 2, for example `caption`, `checklist`",
     ]
 
     assert run_fetch(FetchOptions(confluence_env.page_url, out)).result.status is SyncStatus.SKIPPED
@@ -353,7 +353,7 @@ def test_a_check_that_fails_is_in_the_report(confluence_env: ConfluenceServer, o
     confluence_env.comments_status = 403
     report = run_fetch(FetchOptions(confluence_env.page_url, out))
     assert report.result.status is SyncStatus.CREATED, report.result.message
-    texts = [finding.text for finding in report.findings]
+    texts = [finding.text for finding in report.result.findings]
     assert any(text.startswith("Not checked: comments (HTTP 403") for text in texts)
     assert "Macro `roadmap`: 1" in texts
 

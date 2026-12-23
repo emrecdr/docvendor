@@ -1,3 +1,6 @@
+# Copy this file to .github/workflows/ of the repository that holds sources.yaml.
+# The sync job opens a pull request. Allow this once in the repository on GitHub:
+# Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests".
 name: Documentation Sync
 
 on:
@@ -10,32 +13,30 @@ on:
     - cron: "0 6 * * 1-5"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+env:
+  # Replace COMMIT with the full hash of the docvendor commit that you tested.
+  DOCVENDOR: "git+https://github.com/emrecdr/docvendor@COMMIT"
+
 jobs:
-  check-freshness:
+  # Finds synced files that somebody edited by hand, and entries that were never synced.
+  # It needs no secrets, so it also works for a pull request from a fork.
+  check-local-files:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v5
-        with:
-          python-version: "3.13"
-          enable-cache: true
+      - uses: astral-sh/setup-uv@v10.4.2
 
-      - name: Install dependencies
-        run: uv sync --locked --no-dev
+      - name: Install docvendor
+        run: uv tool install --python 3.13 "$DOCVENDOR"
 
-      - name: Check documentation drift and upstream freshness
-        env:
-          CONFLUENCE_BASE_URL: ${{ vars.CONFLUENCE_BASE_URL }}
-          CONFLUENCE_AUTH_TYPE: ${{ vars.CONFLUENCE_AUTH_TYPE }}
-          CONFLUENCE_USERNAME: ${{ vars.CONFLUENCE_USERNAME }}
-          CONFLUENCE_API_TOKEN: ${{ secrets.CONFLUENCE_API_TOKEN }}
-          CONFLUENCE_PAT: ${{ secrets.CONFLUENCE_PAT }}  # Data Center only
-          AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
+      - name: Check the synced files
         run: |
-          set -euo pipefail
-          uv run --no-sync docvendor --check --format markdown >> "$GITHUB_STEP_SUMMARY"
+          docvendor --check --offline --format markdown >> "$GITHUB_STEP_SUMMARY"
 
   sync:
     if: github.event_name != 'pull_request'
@@ -44,17 +45,15 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v5
-        with:
-          python-version: "3.13"
-          enable-cache: true
+      - uses: astral-sh/setup-uv@v10.4.2
 
-      - name: Install dependencies
-        run: uv sync --locked --no-dev
+      - name: Install docvendor
+        run: uv tool install --python 3.13 "$DOCVENDOR"
 
       - name: Sync remote documentation
+        id: sync
         env:
           CONFLUENCE_BASE_URL: ${{ vars.CONFLUENCE_BASE_URL }}
           CONFLUENCE_AUTH_TYPE: ${{ vars.CONFLUENCE_AUTH_TYPE }}
@@ -62,9 +61,13 @@ jobs:
           CONFLUENCE_API_TOKEN: ${{ secrets.CONFLUENCE_API_TOKEN }}
           CONFLUENCE_PAT: ${{ secrets.CONFLUENCE_PAT }}  # Data Center only
           AZURE_DEVOPS_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
+        # Code 1 means that some documents failed. The others are complete, so the job goes on
+        # and fails in its last step. Any other code stops the job here.
         run: |
-          set -euo pipefail
-          uv run --no-sync docvendor --format markdown >> "$GITHUB_STEP_SUMMARY"
+          code=0
+          docvendor --format markdown >> "$GITHUB_STEP_SUMMARY" || code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" -gt 1 ]; then exit "$code"; fi
 
       - name: Open Pull Request for synced updates
         uses: peter-evans/create-pull-request@v7
@@ -73,3 +76,9 @@ jobs:
           branch: "docs/automated-sync"
           title: "chore(docs): sync remote documentation"
           body: "Automated documentation sync from upstream Confluence / Azure DevOps sources."
+
+      - name: Fail when a document failed
+        if: steps.sync.outputs.code == '1'
+        run: |
+          echo "::error::Some documents were not synced. See the summary of this run."
+          exit 1

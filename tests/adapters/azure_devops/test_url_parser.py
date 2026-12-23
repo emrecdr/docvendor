@@ -138,3 +138,18 @@ def test_parse_repo_file_url_custom_on_prem_server() -> None:
 
     with pytest.raises(ConfigurationError):
         parse_repo_file_url(url, allowed_org_url="https://ado.corp:8443/tfs/OtherCollection")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://dev.azure.com/org/My%20Project/_git/repo?path=/docs/C%2B%2B%20%26%20more.md",
+        "https://dev.azure.com/org/proj/_git/repo?path=/a.md&version=GBfeature/x%23y",
+        "https://dev.azure.com/org/proj/_git/repo?path=/a.md&version=GTv1.0",
+        "https://org.visualstudio.com/proj/_git/repo?path=/a.md&version=GCabc123",
+    ],
+)
+def test_web_url_leads_to_the_same_file(url: str) -> None:
+    ref = parse_repo_file_url(url)
+    assert ref.web_url == url
+    assert parse_repo_file_url(ref.web_url) == ref

@@ -86,6 +86,18 @@ class RepoFileRef:
         org = _org_identifier(self.org_url)
         return f"{org}/{self.project}/{self.repository}/{self.file_path.lstrip('/')}"
 
+    @property
+    def web_url(self) -> str:
+        """The address of the file in the browser."""
+        url = (
+            f"{self.org_url}/{quote(self.project, safe='')}/_git/{quote(self.repository, safe='')}"
+            f"?path={quote(self.file_path)}"
+        )
+        if self.version is None or self.version_type is None:
+            return url
+        prefix = next(key for key, kind in _VERSION_PREFIXES.items() if kind == self.version_type)
+        return f"{url}&version={prefix}{quote(self.version)}"
+
 
 def _parse_version(raw_version: str | None) -> tuple[str | None, VersionType | None]:
     if not raw_version:

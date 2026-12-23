@@ -116,10 +116,12 @@ def test_cme_exporter_replaces_dead_links_when_attachments_disabled(
     assert "```markdown\n![fence](assets/123/img.png)\n```" in content
 
 
+@pytest.mark.parametrize("exit_code", ["0", "1"])
 def test_cme_exporter_fails_when_an_attempted_attachment_download_failed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_code: str
 ) -> None:
     monkeypatch.setenv("FAKE_CME_MODE", "missing_attachments")
+    monkeypatch.setenv("FAKE_CME_EXIT_CODE", exit_code)
     cfg = tmp_path / "app_data.json"
     cfg.write_text("{}", encoding="utf-8")
     staging = tmp_path / "staging"
@@ -140,6 +142,34 @@ def test_cme_exporter_fails_when_an_attempted_attachment_download_failed(
     # Downloaded, never attempted (cme's selection missed it), or outside the page's folder.
     for unchecked in ("arch.png", "unselected.png", "elsewhere"):
         assert unchecked not in message
+
+
+@pytest.mark.parametrize("exit_code", ["0", "1"])
+def test_cme_exporter_can_keep_a_page_without_all_its_attachments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_code: str
+) -> None:
+    monkeypatch.setenv("FAKE_CME_MODE", "missing_attachments")
+    monkeypatch.setenv("FAKE_CME_EXIT_CODE", exit_code)
+    exporter = CmeExporter(
+        [sys.executable, str(FAKE_CME)], tmp_path / "cfg.json", fail_on_missing_attachments=False
+    )
+
+    staged = exporter.export(f"{BASE}/pages/123", "123", tmp_path, PurePosixPath("assets/123"))
+
+    assert staged.markdown_file.is_file()
+    assert [path.name for path in (tmp_path / "assets/123").iterdir()] == ["arch.png"]
+
+
+def test_cme_exporter_fails_on_an_exit_code_that_no_attachment_explains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_CME_EXIT_CODE", "1")
+    exporter = CmeExporter(
+        [sys.executable, str(FAKE_CME)], tmp_path / "cfg.json", fail_on_missing_attachments=False
+    )
+
+    with pytest.raises(ExportError, match="exited with code 1"):
+        exporter.export(f"{BASE}/pages/123", "123", tmp_path, PurePosixPath("assets/123"))
 
 
 def _lockfile_with(*paths: str) -> str:
@@ -183,13 +213,15 @@ def test_attachment_check_still_runs_when_an_entry_omits_attachments(tmp_path: P
 
 
 @pytest.mark.parametrize("lockfile_text", [None, "not json", '{"orgs": []}'])
-def test_attachment_check_is_skipped_without_a_readable_lockfile(
-    tmp_path: Path, lockfile_text: str | None
+def test_attachment_check_warns_without_a_readable_lockfile(
+    tmp_path: Path, lockfile_text: str | None, caplog: pytest.LogCaptureFixture
 ) -> None:
     if lockfile_text is not None:
         (tmp_path / "confluence-lock.json").write_text(lockfile_text, encoding="utf-8")
 
     _check_attachments_downloaded(tmp_path, PurePosixPath("assets/123"))  # does not raise
+
+    assert "Cannot check if all attachments in assets/123 were saved" in caplog.text
 
 
 def test_cme_exporter_fail_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

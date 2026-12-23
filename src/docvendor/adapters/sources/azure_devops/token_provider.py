@@ -129,7 +129,7 @@ class AzCliBearerAuth(httpx.Auth):
         self._clock = clock
         self._fetcher = fetcher
         self._lock = threading.Lock()
-        self._unrefreshable_token: str | None = None  # rejected token that az failed to replace
+        self._unrefreshable_token: str | None = None  # az already failed to replace it
 
     def _get_token(self, *, failed_token: str | None = None) -> str:
         with self._lock:
@@ -145,15 +145,22 @@ class AzCliBearerAuth(httpx.Auth):
                 or (
                     current.expires_at is not None
                     and now >= current.expires_at - self._refresh_margin_seconds
+                    and current.token != self._unrefreshable_token
                 )
             ):
                 try:
-                    current = self._fetcher(self._command, tenant=self._tenant)
-                except ConfigurationError:
+                    fresh = self._fetcher(self._command, tenant=self._tenant)
+                except ConfigurationError as exc:
+                    if current is None:
+                        raise
+                    self._unrefreshable_token = current.token
                     if rejected:
-                        self._unrefreshable_token = failed_token
-                    raise
-                self._current = current
+                        raise
+                    # Send the old token: it can still be valid, and when it is not, the server
+                    # answers 401. Then only this document fails, and the run reports the others.
+                    logger.warning("Azure CLI token refresh failed: %s", exc)
+                    return current.token
+                self._current = current = fresh
             return current.token
 
     def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:

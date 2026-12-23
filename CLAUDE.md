@@ -23,6 +23,9 @@ uv run docvendor --doctor                  # pre-flight check (manifest, collect
 uv run docvendor --dry-run                 # preview planned exports/skips/drift
 uv run docvendor                           # run sync
 uv run docvendor --check --format markdown # CI gate (exits 3 on upstream changes or local drift)
+uv run docvendor --check --offline         # local drift only, without network and credentials
+uv run docvendor --prune-files             # also delete the files of documents that left or moved
+uv run docvendor init                      # write a manifest to start from
 uv run docvendor fetch <url> --out <dir>   # save one document with its origin and a conversion report
 uv run docvendor fetch <file.docx|.pptx|.pdf> --source-url <url> --out <dir>
 uv run docvendor status <file-or-dir>...   # check if the originals of fetched documents changed (exits 3)
@@ -47,7 +50,7 @@ Inward-only dependencies are enforced by `tests/test_architecture.py` via AST in
 - `src/docvendor/application/`: `typing.Protocol` ports (`DocumentSource`, `DocumentProcessor`, `DocumentWriter`, `StateRepository`), `SyncService`, `manifest_ops`. Imports `domain/` and stdlib only (no `subprocess`).
 - `src/docvendor/adapters/`: YAML loaders, filesystem storage, HTTP helpers, Markdown processors/utilities, `llms.txt` / `llms-full.txt` writer, and source adapters (`sources/confluence/`, `sources/azure_devops/`, `sources/local/`).
 - `src/docvendor/bootstrap.py`: composition root (`SOURCE_FACTORIES`, `ExitStack`, `run_doctor`, `run_sync`, `run_fetch`, `run_status`), the input and overwrite rules of `fetch`, and the checks of `status`.
-- `src/docvendor/cli.py`: Typer CLI (the root command syncs, `fetch` and `status` are subcommands), logging, Table/JSON/Markdown output, SIGTERM unwind, exit codes (`0` ok, `1` any `FAILED` document — takes precedence over `3`, `2` `ConfigurationError`, failed `--doctor`, or `llms.txt` / `llms-full.txt` write failure after a sync (summary still printed), `3` `--check` found changes or drift, or `status` found a changed or missing original, `130` SIGINT/SIGTERM).
+- `src/docvendor/cli.py`: Typer CLI (the root command syncs, `init`, `fetch` and `status` are subcommands), logging, Table/JSON/Markdown output, SIGTERM unwind, exit codes (`0` ok, `1` any `FAILED` document — takes precedence over `3`, `2` `ConfigurationError`, failed `--doctor`, or `llms.txt` / `llms-full.txt` write failure after a sync (summary still printed), `3` `--check` found changes or drift, or `status` found a changed or missing original, `130` SIGINT/SIGTERM).
 
 ### Sync pipeline (`bootstrap.run_sync` -> `SyncService`)
 
@@ -59,13 +62,17 @@ Inward-only dependencies are enforced by `tests/test_architecture.py` via AST in
 - With `--concurrency > 1`, step 2 runs on a `ThreadPoolExecutor` sharing one source instance per kind; only the main thread commits state. Keep `fetch_remote`, `export`, and `process` free of shared mutable state.
 - `CrossLinkProcessor` resolves links against the full (unfiltered) manifest and the state loaded *before* the run, so `--only` runs still rewrite links to other synced docs.
 - `content_sha256` hashes post-processor output and records carry no processor version: changing processor output does not re-export unchanged docs; regenerate with `--force`.
+- `SyncRecord.assets_sha256` and `settings` (`Manifest.output_settings`) are `None` in records of older versions, and `decide()` then does not compare them. Local edits come before a moved document, a missing file or attachment, and a changed setting, because only a change at the source may replace an edit (RULE-003).
+- `--offline` replaces every source by `RecordedSource`, which answers with the record itself, so only local changes are left. `collections` come from the records, because a pipeline may not have the folder.
+- `SyncService._delete_old_files` (`--prune-files`) runs after all documents, on the main thread. It deletes a file only when its hash and the hash of its attachments equal the record, and never a path that a synced document uses. It compares paths without case and Unicode form, because they are one file on Windows and macOS. "Not in the manifest" does not always mean "removed": a URL can change, and the folder of a collection can be empty by mistake (`_refuse_empty_collections`). In both cases it deletes no file of a removed document. An interrupted run names the old files of moved documents, because no record knows them any more.
 
 ### One document (`bootstrap.run_fetch`)
 
 `docvendor fetch` runs the same `SyncService` with a manifest of one entry, `ProvenanceRepository` (`provenance.json`) as its state, and `AgentMarkdownProcessor` -> `ConversionReportProcessor` as processors. It builds the result in a temporary folder inside `--out`, then `swap_outputs` moves it in. `provenance.json` marks a complete result, so it is removed first and moved in last. After an error, `swap_outputs` puts the old files back. When that fails too, it keeps them in a folder in `--out` and names it in the error.
 
 - Without `--force`, `fetch` never replaces a result: unchanged is `SKIPPED`, everything else is a `ConfigurationError`. Another document in the folder stops it even with `--force`.
-- `Manifest.conversion_details` is true only for `fetch`. A source may then add `StagedDocument.findings` for the report. `confluence/page_checks.py` does this for Confluence: it reports every macro that is not in `_SAFE_MACROS`, and the words of the stored page that the result does not have. A check whose request fails becomes a finding, never an error.
+- A source may add `StagedDocument.findings`. The sync logs those of the kind `CHECK` and puts all of them in `DocumentResult.findings`; `fetch` writes them to its report. `confluence/page_checks.py` does this for Confluence: it reports every macro that is not in `_SAFE_MACROS`, and the words of the stored page that the result does not have. A check whose request fails becomes a finding, never an error.
+- `Manifest.conversion_details` is true only for `fetch`. The Confluence source then also reports attachments, comments and links to Confluence.
 - A downloaded file uses `OfficeFileSource` (`local/office.py`) with source `local`, not a `SOURCE_FACTORIES` entry. MarkItDown is the optional extra `docvendor[office]`: only `office_converter.py` and the modules that it imports may import `markitdown`, `pptx`, `pdfplumber` or `lxml`, and `office.py` imports it inside `export` (`tests/test_architecture.py` checks that docvendor starts without them).
 - `office_converter.py` registers one MarkItDown converter for the file type. The default setup returns garbage for a broken file. It sets `ORT_DISABLE_TELEMETRY` before the import of `markitdown`: keep that order, or ONNX Runtime sends usage data to Microsoft. `word_repair.py` changes the Word XML before the conversion, because MarkItDown drops or moves some content without an error. It also repairs the footnotes and endnotes. `word_styles.py` finds what a paragraph gets from its style: a heading level, an automatic number, or hidden text.
 - `conversion_report.missing_words` compares the words of the original with the result, so an unknown loss is reported too. It cannot see a lost superscript, number or heading level: such a case needs its own rule.
@@ -83,9 +90,9 @@ Inward-only dependencies are enforced by `tests/test_architecture.py` via AST in
 
 Reuse existing shared helpers instead of duplicating logic:
 - `adapters/http.py`: `get_with_retries`, `ensure_ok_response`, `build_ssl_context`, `ssl_cert_file`, `effective_port`, `url_origin`, `REQUEST_TIMEOUT_SECONDS`
-- `adapters/validation.py`: `validate_http_url`, `secret_value`, `format_validation_error`, `scrubbed_child_env`
+- `adapters/validation.py`: `validate_http_url`, `is_unencrypted`, `warn_if_unencrypted`, `secret_value`, `format_validation_error`, `scrubbed_child_env`
 - `adapters/filesystem.py`: `atomic_write_bytes`, `ensure_within_root`, `swap_outputs`, `read_utf8` / `write_utf8` (staged files), `is_file` (treats OS-rejected names as missing)
-- `adapters/markdown_utils.py`: `LineKind`, `parse_frontmatter`, `frontmatter_end_index`, `iter_markdown_lines`, `iter_link_targets`, `is_table_delimiter`, `extract_first_h1`, `strip_html_comment_line`, `split_inline_code`, `escape_literal_text`, `LINK_TARGET_TITLE_RE`, `REF_DEF_RE`, `MARKDOWN_LINK_OR_IMAGE_RE`, `LINK_LABEL_PART` / `LINK_DESTINATION_PART` (building blocks for new link regexes), `THEMATIC_BREAK_RE`, `GENERATED_BANNER_PREFIX` (start of the provenance banner comment)
+- `adapters/markdown_utils.py`: `LineKind`, `parse_frontmatter`, `frontmatter_end_index`, `iter_markdown_lines`, `mark_indented_code` (only where such a line can be skipped safely: definition lists are indented in the same way), `relative_link_path`, `split_destination` (target, and title or image size), `iter_link_targets`, `sub_links` (replaces links, also when a label has inline code), `is_table_delimiter`, `extract_first_h1`, `strip_html_comment_line`, `split_inline_code`, `escape_literal_text`, `LINK_TARGET_TITLE_RE`, `REF_DEF_RE`, `HTML_TARGET_RE`, `MARKDOWN_LINK_OR_IMAGE_RE`, `LINK_LABEL_PART` / `LINK_DESTINATION_PART` (building blocks for new link regexes), `THEMATIC_BREAK_RE`, `GENERATED_BANNER_PREFIX` (start of the provenance banner comment)
 - `tests/fakes.py`: `FakeSource`, `InMemoryStateRepository`, `FakeDocumentWriter`, `make_remote`, `make_record`
 - `tests/office_files.py`: `make_docx`, `make_pptx`, `make_pdf` and their parts, for small files in memory
 

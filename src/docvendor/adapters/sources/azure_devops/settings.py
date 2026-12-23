@@ -16,6 +16,7 @@ from docvendor.adapters.validation import (
     format_validation_error,
     secret_value,
     validate_http_url,
+    warn_if_unencrypted,
 )
 from docvendor.domain.errors import ConfigurationError
 
@@ -79,9 +80,12 @@ class AzureDevOpsSettings(BaseSettings):
 def load_azure_devops_settings() -> AzureDevOpsSettings:
     """Read settings from the environment. Raise ConfigurationError without leaking secrets."""
     try:
-        return AzureDevOpsSettings()
+        settings = AzureDevOpsSettings()
     except ValidationError as exc:
         raise ConfigurationError(
             "Invalid Azure DevOps configuration (environment variables):\n"
             + format_validation_error(exc)
         ) from exc
+    if settings.org_url is not None:
+        warn_if_unencrypted("AZURE_DEVOPS_ORG_URL", settings.org_url)
+    return settings

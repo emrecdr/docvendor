@@ -25,6 +25,8 @@ class _RecordModel(BaseModel):
     last_synced_at: AwareDatetime
     content_sha256: str | None = None
     size_bytes: int | None = Field(default=None, ge=0)
+    assets_sha256: str | None = None
+    settings: str | None = None
 
 
 class _StateFile(BaseModel):
@@ -50,6 +52,8 @@ def _to_domain(model: _RecordModel) -> SyncRecord:
         last_synced_at=model.last_synced_at.astimezone(UTC),
         content_sha256=model.content_sha256,
         size_bytes=model.size_bytes,
+        assets_sha256=model.assets_sha256,
+        settings=model.settings,
     )
 
 
@@ -64,6 +68,8 @@ def _to_model(record: SyncRecord) -> _RecordModel:
         last_synced_at=record.last_synced_at,
         content_sha256=record.content_sha256,
         size_bytes=record.size_bytes,
+        assets_sha256=record.assets_sha256,
+        settings=record.settings,
     )
 
 

@@ -1,5 +1,6 @@
 """Test doubles for the application ports."""
 
+import hashlib
 import shutil
 import tempfile
 from collections.abc import Generator, Mapping
@@ -10,6 +11,7 @@ from pathlib import Path, PurePosixPath
 from docvendor.domain.errors import ConfigurationError, ExportError, RemoteDocumentError
 from docvendor.domain.models import (
     DocumentEntry,
+    Finding,
     RemoteDocument,
     SourceKind,
     StagedDocument,
@@ -54,11 +56,13 @@ class FakeSource:
         *,
         key_map: Mapping[str, str] | None = None,
         invalid_urls: set[str] | None = None,
+        findings: tuple[Finding, ...] = (),
     ) -> None:
         self.remotes = remotes if remotes is not None else {}
         self.export_error = export_error
         self._key_map = key_map or {}
         self._invalid_urls = invalid_urls or set()
+        self._findings = findings
         self.exported_urls: list[str] = []
 
     def validate(self, entry: DocumentEntry) -> None:
@@ -92,7 +96,7 @@ class FakeSource:
         assets = staging_dir / assets_prefix
         assets.mkdir(parents=True)
         (assets / "img.png").write_bytes(b"png")
-        return StagedDocument(markdown_file=markdown, assets_dir=assets)
+        return StagedDocument(markdown, assets, self._findings)
 
 
 class InMemoryStateRepository:
@@ -122,6 +126,18 @@ class FakeDocumentWriter:
     def read_bytes(self, destination: PurePosixPath) -> bytes | None:
         target = self._root / destination
         return target.read_bytes() if target.is_file() else None
+
+    def assets_sha256(self, assets_destination: PurePosixPath) -> str | None:
+        files = sorted(p for p in (self._root / assets_destination).glob("**/*") if p.is_file())
+        content = b"".join(path.name.encode() + path.read_bytes() for path in files)
+        return hashlib.sha256(content).hexdigest() if files else None
+
+    def remove(self, path: PurePosixPath) -> None:
+        target = self._root / path
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink(missing_ok=True)
 
     @contextmanager
     def staging(self) -> Generator[Path]:

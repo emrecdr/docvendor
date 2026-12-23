@@ -1,3 +1,6 @@
+# Syncs the documents and pushes the result to main.
+# For pull requests, add a second pipeline as a build validation policy. It installs docvendor in
+# the same way and runs `docvendor --check --offline`, which needs no secrets.
 trigger: none
 
 schedules:
@@ -11,6 +14,10 @@ schedules:
 pool:
   vmImage: ubuntu-latest
 
+variables:
+  # Replace COMMIT with the full hash of the docvendor commit that you tested.
+  DOCVENDOR: "git+https://github.com/emrecdr/docvendor@COMMIT"
+
 steps:
   - checkout: self
     persistCredentials: true
@@ -21,9 +28,11 @@ steps:
       versionSpec: "3.13"
 
   - script: |
+      set -euo pipefail
       python -m pip install --upgrade uv
-      uv sync --locked --no-dev
-    displayName: Install dependencies with uv
+      uv tool install --python 3.13 "$DOCVENDOR"
+      echo "##vso[task.prependpath]$(uv tool dir --bin)"
+    displayName: Install docvendor with uv
 
   # Uses AzureCLI@2 workload identity federation (az account get-access-token) — zero ADO PATs needed.
   # Requires adding Confluence variables in a pipeline Variable Group if your manifest includes Confluence pages.
@@ -34,8 +43,12 @@ steps:
       scriptType: bash
       scriptLocation: inlineScript
       inlineScript: |
-        set -euo pipefail
-        uv run --no-sync docvendor --format markdown
+        # Code 1 means that some documents failed. The others are complete, so the pipeline
+        # goes on and fails in its last step. Any other code stops the pipeline here.
+        code=0
+        docvendor --format markdown || code=$?
+        echo "##vso[task.setvariable variable=SYNC_CODE]$code"
+        if [ "$code" -gt 1 ]; then exit "$code"; fi
     env:
       CONFLUENCE_BASE_URL: $(CONFLUENCE_BASE_URL)
       CONFLUENCE_AUTH_TYPE: $(CONFLUENCE_AUTH_TYPE)
@@ -55,3 +68,9 @@ steps:
       git commit -m "chore(docs): sync remote documentation [skip ci]"
       git push origin HEAD:main
     displayName: Commit synced documentation changes
+
+  - script: |
+      echo "##vso[task.logissue type=error]Some documents were not synced. See the sync step."
+      exit 1
+    displayName: Fail when a document failed
+    condition: and(succeeded(), eq(variables['SYNC_CODE'], '1'))

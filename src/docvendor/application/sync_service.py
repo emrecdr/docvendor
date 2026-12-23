@@ -3,6 +3,7 @@
 import hashlib
 import logging
 import time
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
@@ -20,6 +21,8 @@ from docvendor.domain.errors import ExportError, RemoteDocumentError
 from docvendor.domain.models import (
     DocumentEntry,
     DocumentResult,
+    Finding,
+    FindingKind,
     Manifest,
     RemoteDocument,
     SourceKind,
@@ -36,6 +39,20 @@ logger = logging.getLogger(__name__)
 def utc_now() -> datetime:
     """Current UTC time without microseconds (keeps metadata.yaml readable)."""
     return datetime.now(UTC).replace(microsecond=0)
+
+
+def _path_key(path: PurePosixPath) -> str:
+    """Return the same key for paths that are one file on Windows or macOS."""
+    return unicodedata.normalize("NFC", path.as_posix()).casefold()
+
+
+def _report_points(manifest: Manifest, entry: DocumentEntry, findings: Sequence[Finding]) -> str:
+    """Log what a person must check, and return a note for the result."""
+    points = [item.text for item in findings if item.kind is FindingKind.CHECK]
+    if not manifest.conversion_details:  # `fetch` writes them to a report instead
+        for text in points:
+            logger.warning("Check the conversion of %s: %s", entry.destination, text)
+    return f"; {len(points)} point(s) to check in the conversion" if points else ""
 
 
 class SyncService:
@@ -63,6 +80,7 @@ class SyncService:
         force: bool = False,
         dry_run: bool = False,
         prune: bool = False,
+        prune_files: bool = False,
         filtered: bool = False,
         concurrency: int = 1,
         on_document_done: Callable[[DocumentResult, int, int], None] | None = None,
@@ -71,36 +89,193 @@ class SyncService:
             raise ValueError("concurrency must be >= 1")
         run_started = time.monotonic()
         state = self._state_repository.load()
-        results_list = self._run_entries(
-            manifest,
-            state,
-            force=force,
-            dry_run=dry_run,
-            concurrency=concurrency,
-            on_document_done=on_document_done,
-        )
-
-        stale: list[str] = []
-        if not filtered:
-            stale = state.stale_urls(manifest.urls)
+        earlier_records = dict(state.records)
+        try:
+            results = self._run_entries(
+                manifest,
+                state,
+                force=force,
+                dry_run=dry_run,
+                concurrency=concurrency,
+                on_document_done=on_document_done,
+            )
+            stale = [] if filtered else state.stale_urls(manifest.urls)
             for url in stale:
                 logger.warning("Metadata entry %s is no longer in the manifest", url)
-
+            # A document that failed, or that has local edits, is still at its old destination.
+            written = {
+                result.url
+                for result in results
+                if result.status in {SyncStatus.CREATED, SyncStatus.UPDATED}
+            }
+            moved = {
+                entry.url: old
+                for entry in manifest.entries
+                if entry.url in written
+                and (old := earlier_records.get(entry.url)) is not None
+                and old.destination != entry.destination
+            }
+            deleted: list[PurePosixPath] = []
+            removed: list[str] = []
+            if prune_files:
+                deleted, removed = self._delete_old_files(
+                    manifest, moved, state, stale, results, dry_run=dry_run
+                )
+            elif not dry_run:
+                self._warn_about_old_files(manifest, moved)
+        except BaseException:
+            # The records name the new destinations already, so a later run cannot find these files.
+            moved = {
+                url: old
+                for url, old in earlier_records.items()
+                if state.records[url].destination != old.destination
+            }
+            self._warn_about_old_files(manifest, moved)
+            raise
+        if prune and not prune_files:
+            removed = stale
         pruned = False
-        if prune and stale and not dry_run:
-            for url in stale:
+        if removed and not dry_run:
+            for url in removed:
                 state.remove(url)
             state.last_run_at = self._clock()
             self._state_repository.save(state)
-            pruned = True
+            pruned = removed == stale
+            if not pruned:
+                stale = [url for url in stale if url not in removed]
 
         return SyncReport(
-            results=tuple(results_list),
+            results=tuple(results),
             stale_urls=tuple(stale),
             pruned=pruned,
+            deleted_files=tuple(deleted),
             dry_run=dry_run,
             elapsed_seconds=round(time.monotonic() - run_started, 3),
         )
+
+    def _warn_about_old_files(self, manifest: Manifest, moved: Mapping[str, SyncRecord]) -> None:
+        destinations = {entry.url: entry.destination for entry in manifest.entries}
+        in_use = set(destinations.values())
+        for url, old in moved.items():
+            if old.destination in in_use or not self._writer.exists(old.destination):
+                continue
+            if _path_key(old.destination) == _path_key(destinations[url]):
+                logger.warning(
+                    "Destination of %s changed only in its upper and lower case letters. On a "
+                    "case-sensitive system, the old file %s was left in place: delete it there",
+                    url,
+                    old.destination,
+                )
+            else:
+                logger.warning(
+                    "Destination of %s changed; old file %s was left in place. Later runs do not "
+                    "know it: delete it by hand, or move documents with --prune-files",
+                    url,
+                    old.destination,
+                )
+
+    def _delete_old_files(
+        self,
+        manifest: Manifest,
+        moved: Mapping[str, SyncRecord],
+        state: SyncState,
+        stale: Sequence[str],
+        results: Sequence[DocumentResult],
+        *,
+        dry_run: bool,
+    ) -> tuple[list[PurePosixPath], list[str]]:
+        """Delete the files that no document uses any more.
+
+        Return the deleted files and the stale URLs that have no file left. A dry run returns the
+        same without a change.
+        """
+        destinations = {entry.url: entry.destination for entry in manifest.entries}
+        in_use = set(destinations.values())
+        for url, record in state.records.items():
+            if url not in stale:
+                current = destinations[url] if url in moved else record.destination
+                in_use |= {current, manifest.assets_path(current, record.document_id)}
+        settled = set(map(_path_key, in_use))
+
+        deleted: list[PurePosixPath] = []
+        same_path = {}
+        for url, old in moved.items():
+            if _path_key(old.destination) == _path_key(destinations[url]):
+                same_path[url] = old
+            else:
+                self._delete_files(manifest, old, settled, deleted, dry_run=dry_run)
+        if not dry_run:
+            self._warn_about_old_files(manifest, same_path)
+
+        if stale and any(
+            result.status is SyncStatus.FAILED and state.get(result.url) is None
+            for result in results
+        ):
+            logger.warning(
+                "The files of removed documents stay, because a new document failed: it can be "
+                "the same document with a new URL"
+            )
+            return deleted, []
+        # Two records can name one file, after a change of the URL. The newest one describes it.
+        newest_first = sorted(
+            stale, key=lambda url: state.records[url].last_synced_at, reverse=True
+        )
+        removed = {
+            url
+            for url in newest_first
+            if self._delete_files(manifest, state.records[url], settled, deleted, dry_run=dry_run)
+        }
+        return deleted, [url for url in stale if url in removed]
+
+    def _file_sha256(self, path: PurePosixPath) -> str | None:
+        """Return None when there is no file, or when it is not readable."""
+        content = self._writer.read_bytes(path)
+        return None if content is None else hashlib.sha256(content).hexdigest()
+
+    def _delete_files(
+        self,
+        manifest: Manifest,
+        old: SyncRecord,
+        settled: set[str],
+        deleted: list[PurePosixPath],
+        *,
+        dry_run: bool,
+    ) -> bool:
+        """Delete what `old` describes, and return True when nothing of it is left.
+
+        `settled` has the paths that are in use or deleted already. An edited file is kept with its
+        attachments: it can hold work that exists nowhere else.
+        """
+        # metadata.yaml can come from a pull request, and its paths decide what is deleted.
+        if not all(map(is_safe_relative_id, (old.destination.as_posix(), old.document_id))):
+            logger.warning("%s was not deleted: its metadata entry is not valid", old.destination)
+            return False
+        assets = manifest.assets_path(old.destination, old.document_id)
+        file_sha256 = self._file_sha256(old.destination)
+        has_file = _path_key(old.destination) not in settled and self._writer.exists(
+            old.destination
+        )
+        assets_sha256 = self._writer.assets_sha256(assets)
+        has_assets = _path_key(assets) not in settled and assets_sha256 is not None
+        file_edited = file_sha256 is None or file_sha256 != old.content_sha256
+        if (has_file and file_edited) or (has_assets and assets_sha256 != old.assets_sha256):
+            logger.warning(
+                "%s was not deleted: the file or its attachments differ from what docvendor wrote",
+                old.destination,
+            )
+            return False
+        try:
+            if has_assets and not dry_run:
+                self._writer.remove(assets)
+            if has_file and not dry_run:
+                self._writer.remove(old.destination)
+        except ExportError as exc:
+            logger.warning("%s was not deleted: %s", old.destination, exc)
+            return False
+        settled |= {_path_key(old.destination), _path_key(assets)}
+        if has_file:
+            deleted.append(old.destination)
+        return True
 
     def _commit_record(self, state: SyncState, url: str, new_record: SyncRecord | None) -> None:
         if new_record is None:
@@ -122,8 +297,16 @@ class SyncService:
         total = len(manifest.entries)
         # Records are keyed by URL. After a URL change, this still finds the files of docvendor.
         # It is a copy, because the main thread changes the state while the workers run.
-        written_files = frozenset(
-            (record.destination, record.content_sha256) for record in state.records.values()
+        written = frozenset(
+            path_and_hash
+            for record in state.records.values()
+            for path_and_hash in (
+                (record.destination, record.content_sha256),
+                (
+                    manifest.assets_path(record.destination, record.document_id),
+                    record.assets_sha256,
+                ),
+            )
         )
 
         def sync_entry(
@@ -133,9 +316,8 @@ class SyncService:
             result, new_record = self._sync_entry(
                 entry,
                 record,
-                manifest.attachments_dir,
-                max_doc_size_bytes=manifest.max_doc_size_bytes,
-                written_files=written_files,
+                manifest,
+                written=written,
                 force=force,
                 dry_run=dry_run,
             )
@@ -182,10 +364,9 @@ class SyncService:
         self,
         entry: DocumentEntry,
         record: SyncRecord | None,
-        attachments_dir: PurePosixPath,
+        manifest: Manifest,
         *,
-        max_doc_size_bytes: int,
-        written_files: frozenset[tuple[PurePosixPath, str | None]],
+        written: frozenset[tuple[PurePosixPath, str | None]],
         force: bool,
         dry_run: bool,
     ) -> tuple[DocumentResult, SyncRecord | None]:
@@ -199,11 +380,9 @@ class SyncService:
             return DocumentResult(entry.url, entry.destination, SyncStatus.FAILED, str(exc)), None
 
         existed = self._writer.exists(entry.destination)
-        local_sha256: str | None = None
-        if existed:
-            local_bytes = self._writer.read_bytes(entry.destination)
-            if local_bytes is not None:
-                local_sha256 = hashlib.sha256(local_bytes).hexdigest()
+        local_sha256 = self._file_sha256(entry.destination)
+        assets = manifest.assets_path(entry.destination, remote.document_id)
+        local_assets_sha256 = self._writer.assets_sha256(assets)
 
         decision = decide(
             remote=remote,
@@ -212,6 +391,8 @@ class SyncService:
             destination_exists=existed,
             force=force,
             local_sha256=local_sha256,
+            local_assets_sha256=local_assets_sha256,
+            settings=manifest.output_settings,
         )
         state_note = ""
         if remote.inactive_state:
@@ -235,18 +416,26 @@ class SyncService:
             logger.warning(
                 "Local edits in %s will be overwritten (%s)", entry.destination, entry.url
             )
-        elif existed and not force and (entry.destination, local_sha256) not in written_files:
-            logger.warning(
-                "Existing file %s will be overwritten; docvendor has no record of its content (%s)",
-                entry.destination,
-                entry.url,
-            )
-        if record is not None and record.destination != entry.destination:
-            logger.warning(
-                "Destination of %s changed; old file %s was left in place",
-                entry.url,
-                record.destination,
-            )
+        elif not force:
+            if existed and (entry.destination, local_sha256) not in written:
+                logger.warning(
+                    "Existing file %s will be overwritten; docvendor has no record of its content "
+                    "(%s)",
+                    entry.destination,
+                    entry.url,
+                )
+            in_folder = record is not None and record.destination.parent == entry.destination.parent
+            if (
+                not in_folder
+                and local_assets_sha256
+                and (assets, local_assets_sha256) not in written
+            ):
+                logger.warning(
+                    "Existing attachments in %s will be overwritten; docvendor has no record of "
+                    "their content (%s)",
+                    assets,
+                    entry.url,
+                )
         if dry_run:
             return (
                 DocumentResult(
@@ -255,34 +444,16 @@ class SyncService:
                 None,
             )
 
-        assets_prefix = attachments_dir / remote.document_id
         try:
-            content_sha256, size_bytes = self._export_and_install(
-                source,
-                entry,
-                remote,
-                assets_prefix=assets_prefix,
-                max_doc_size_bytes=max_doc_size_bytes,
-            )
+            new_record, findings = self._export_and_install(source, entry, remote, manifest)
         except ExportError as exc:
             logger.error("Cannot export %s: %s", entry.url, exc)
             message = f"{exc}{state_note}"
             return DocumentResult(entry.url, entry.destination, SyncStatus.FAILED, message), None
 
-        now = self._clock()
-        new_record = SyncRecord(
-            source=entry.source,
-            document_id=remote.document_id,
-            title=remote.title,
-            destination=entry.destination,
-            revision=remote.revision,
-            last_modified=remote.last_modified,
-            last_synced_at=now,
-            content_sha256=content_sha256,
-            size_bytes=size_bytes,
-        )
+        message = decision.reason + _report_points(manifest, entry, findings)
         return (
-            DocumentResult(entry.url, entry.destination, status, decision.reason),
+            DocumentResult(entry.url, entry.destination, status, message, findings=findings),
             new_record,
         )
 
@@ -291,10 +462,9 @@ class SyncService:
         source: DocumentSource,
         entry: DocumentEntry,
         remote: RemoteDocument,
-        *,
-        assets_prefix: PurePosixPath,
-        max_doc_size_bytes: int,
-    ) -> tuple[str, int]:
+        manifest: Manifest,
+    ) -> tuple[SyncRecord, tuple[Finding, ...]]:
+        assets_prefix = manifest.attachments_dir / remote.document_id
         with self._writer.staging() as staging_dir:
             staged = source.export(entry, remote, staging_dir, assets_prefix)
             for processor in self._processors:
@@ -303,17 +473,28 @@ class SyncService:
                 staged_bytes = staged.markdown_file.read_bytes()
             except OSError as exc:
                 raise ExportError(f"cannot read staged file {entry.destination}: {exc}") from exc
-            content_sha256 = hashlib.sha256(staged_bytes).hexdigest()
             size_bytes = len(staged_bytes)
-            if max_doc_size_bytes > 0 and size_bytes > max_doc_size_bytes:
+            if 0 < manifest.max_doc_size_bytes < size_bytes:
                 logger.warning(
                     "Document %s is %d bytes (~%d tokens), exceeding max_doc_size_bytes (%d)",
                     entry.destination,
                     size_bytes,
                     size_bytes // 4,
-                    max_doc_size_bytes,
+                    manifest.max_doc_size_bytes,
                 )
-            self._writer.install(
-                staged, entry.destination, entry.destination.parent / assets_prefix
-            )
-        return content_sha256, size_bytes
+            assets = manifest.assets_path(entry.destination, remote.document_id)
+            self._writer.install(staged, entry.destination, assets)
+        record = SyncRecord(
+            source=entry.source,
+            document_id=remote.document_id,
+            title=remote.title,
+            destination=entry.destination,
+            revision=remote.revision,
+            last_modified=remote.last_modified,
+            last_synced_at=self._clock(),
+            content_sha256=hashlib.sha256(staged_bytes).hexdigest(),
+            size_bytes=size_bytes,
+            assets_sha256=self._writer.assets_sha256(assets) if staged.assets_dir else None,
+            settings=manifest.output_settings,
+        )
+        return record, staged.findings

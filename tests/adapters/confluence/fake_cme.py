@@ -42,9 +42,10 @@ def main() -> int:
         return 0
 
     if mode == "missing_attachments":
-        # Real cme logs a failed download as a warning, skips the file, still links it, exits 0,
-        # and lists every attempted attachment in its lockfile. "unselected.png" is linked but
-        # never attempted (cme's title heuristics can miss e.g. "R&D.png" on Data Center).
+        # Real cme logs a failed download as a warning, skips the file, still links it, and lists
+        # every attempted attachment in its lockfile. It exits 0 before version 5.10, then 1.
+        # "unselected.png" is linked but never attempted (cme's title heuristics can miss
+        # e.g. "R&D.png" on Data Center).
         prefix = os.environ["CME_EXPORT__ATTACHMENT_PATH"].rsplit("/", 1)[0]
         (output / prefix).mkdir(parents=True, exist_ok=True)
         (output / prefix / "arch.png").write_bytes(b"png")
@@ -61,7 +62,7 @@ def main() -> int:
             page_id,
             [f"{prefix}/arch.png", f"{prefix}/gone.png", f"{prefix}/spec.pdf", "elsewhere/x.png"],
         )
-        return 0
+        return int(os.environ.get("FAKE_CME_EXIT_CODE", "0"))
 
     attachment = os.environ["CME_EXPORT__ATTACHMENT_PATH"].format(
         attachment_file_id="img", attachment_extension=".png"
@@ -70,7 +71,7 @@ def main() -> int:
     (output / attachment).write_bytes(b"png")
     page_file.write_text(f"# Page {page_id}\n![img]({attachment})\n", encoding="utf-8")
     _write_lockfile(output, page_id, [attachment])
-    return 0
+    return int(os.environ.get("FAKE_CME_EXIT_CODE", "0"))
 
 
 def _write_lockfile(output: Path, page_id: str, attachment_paths: list[str]) -> None:

@@ -141,3 +141,48 @@ def test_az_cli_bearer_auth_proactive_expiry_and_401_retry(monkeypatch: pytest.M
     assert route.calls[2].request.headers["Authorization"] == "Bearer tok-3"
     assert route.calls[3].request.headers["Authorization"] == "Bearer tok-4"
     assert calls == [(["az"], "t-1"), (["az"], "t-1"), (["az"], "t-1")]
+
+
+def test_az_cli_bearer_auth_sends_the_old_token_when_an_early_refresh_fails(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    now = [1000.0]
+    fetches: list[str] = []
+
+    def failing_fetcher(_cmd: list[str], *, tenant: str | None = None) -> AccessToken:
+        fetches.append("az")
+        raise ConfigurationError("Azure CLI authentication failed")
+
+    auth = AzCliBearerAuth(
+        ["az"],
+        initial_token=AccessToken(token="tok-1", expires_at=1050.0),
+        clock=lambda: now[0],
+        fetcher=failing_fetcher,
+    )
+    with respx.mock() as mock:
+        route = mock.get("https://dev.azure.com/org/proj/_apis/git").mock(
+            side_effect=[httpx.Response(200), httpx.Response(401), httpx.Response(401)]
+        )
+        with httpx.Client(auth=auth) as client:
+            statuses = [client.get("https://dev.azure.com/org/proj/_apis/git").status_code]
+            now[0] = 1100.0  # expired: the server refuses the token, and each document fails
+            statuses += [
+                client.get("https://dev.azure.com/org/proj/_apis/git").status_code for _ in range(2)
+            ]
+
+    assert statuses == [200, 401, 401]
+    assert route.calls[0].request.headers["Authorization"] == "Bearer tok-1"
+    assert fetches == ["az"]
+    assert "Azure CLI token refresh failed" in caplog.text
+
+
+def test_az_cli_bearer_auth_without_any_token_fails() -> None:
+    def failing_fetcher(_cmd: list[str], *, tenant: str | None = None) -> AccessToken:
+        raise ConfigurationError("Azure CLI authentication failed")
+
+    auth = AzCliBearerAuth(["az"], fetcher=failing_fetcher)
+    with (
+        httpx.Client(auth=auth) as client,
+        pytest.raises(ConfigurationError, match="authentication failed"),
+    ):
+        client.get("https://dev.azure.com/org/proj/_apis/git")

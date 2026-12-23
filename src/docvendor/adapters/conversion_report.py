@@ -42,7 +42,7 @@ def missing_words(text: str, markdown: str) -> tuple[Finding, ...]:
     if not missing:
         return ()
     examples = ", ".join(f"`{word}`" for word in sorted(missing)[:_WORDS_SHOWN])
-    found = f"Words that are not in source.md: {missing.total()}, for example {examples}"
+    found = f"Words that are not in the Markdown file: {missing.total()}, for example {examples}"
     return (Finding(FindingKind.CHECK, found),)
 
 

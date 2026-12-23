@@ -1,12 +1,19 @@
 """Unit tests for shared Markdown frontmatter, HTML-comment, H1, and code-fence utilities."""
 
+import re
+
+import pytest
+
 from docvendor.adapters.markdown_utils import (
+    MARKDOWN_LINK_OR_IMAGE_RE,
     LineKind,
     extract_first_h1,
     frontmatter_end_index,
     iter_markdown_lines,
+    mark_indented_code,
     parse_frontmatter,
     strip_html_comment_line,
+    sub_links,
 )
 
 
@@ -93,3 +100,73 @@ def test_iter_markdown_lines_fence_rules() -> None:
         LineKind.FENCE_BODY,
         LineKind.FENCE_CLOSE,
     ]
+
+
+def _kinds(text: str) -> list[LineKind]:
+    lines = mark_indented_code(iter_markdown_lines(text.splitlines()))
+    return [kind for kind, line in lines if line.strip()]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "    code",
+        "text\n\n    code",
+        "# Title\n    code",
+        "text\n\n\tcode",
+        "- item\n\n      code",
+        "1. item\n\n       code",
+        "- item\n\ntext\n\n    code",
+        "```\nx\n```\n    code",
+        "    code\n\n\n    code",
+        '=== "Tab"\n\n        code',
+    ],
+)
+def test_iter_markdown_lines_finds_indented_code(text: str) -> None:
+    assert _kinds(text)[-1] is LineKind.INDENTED_CODE
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "   text",
+        "text\n    continued",
+        "- item\n    * nested",
+        "- item\n\n    second paragraph",
+        "1. item\n\n    second paragraph",
+        "- a\n  - b\n    - c\n      - d\n\n        second paragraph",
+        "10. item\n\n    - nested\n\n      second paragraph",
+        "-\n    item",
+        '=== "Tab"\n\n    text of the tab',
+        "!!! note\n\n    text of the note",
+        "!!!note\n\n    text of the note",
+        '??? tip "Title"\n    text\n\n    more text',
+    ],
+)
+def test_iter_markdown_lines_does_not_take_list_text_for_code(text: str) -> None:
+    assert set(_kinds(text)) == {LineKind.TEXT}
+
+
+def test_iter_markdown_lines_finds_indented_code_only_on_request() -> None:
+    # MkDocs indents the content of tabs and notes like code. Its links must still be found.
+    text = '=== "Linux"\n\n    ![Flow](flow.png)'
+    assert {kind for kind, _ in iter_markdown_lines(text.splitlines())} == {LineKind.TEXT}
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("[a](x.md)", "[a](NEW)"),
+        ("[`a.md`](x.md) and `code`", "[`a.md`](NEW) and `code`"),
+        ("`[a](x.md)` [b](x.md)", "`[a](x.md)` [b](NEW)"),
+        ("``a ` b`` [see `a` or `b`](x.md) `c`", "``a ` b`` [see `a` or `b`](NEW) `c`"),
+        ("[a](x`y`z) [b](x.md)", "[a](x`y`z) [b](NEW)"),
+        ("nul \0 [`a`](x.md) \0", "nul \0 [`a`](NEW) \0"),
+        ("no link `a`", "no link `a`"),
+    ],
+)
+def test_sub_links_skips_inline_code_but_not_a_label_with_code(line: str, expected: str) -> None:
+    def _replace(match: re.Match[str]) -> str:
+        return f"{match[1]}[{match[2]}](NEW)"
+
+    assert sub_links(MARKDOWN_LINK_OR_IMAGE_RE, _replace, line) == expected

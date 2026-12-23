@@ -3,19 +3,24 @@
 import json
 import os
 import re
+import shutil
 import signal
+import subprocess
 import sys
 from collections.abc import Callable
+from importlib.metadata import version
 from pathlib import Path, PurePosixPath
 
 import httpx
 import pytest
 import respx
 import yaml
+from typer.main import get_command
 from typer.testing import CliRunner
 
+from docvendor.adapters.manifest_yaml import load_manifest
 from docvendor.bootstrap import FetchOptions, FetchReport
-from docvendor.cli import app, format_doctor_report, format_report
+from docvendor.cli import OutputFormat, app, format_doctor_report, format_report
 from docvendor.domain.errors import ConfigurationError
 from docvendor.domain.models import (
     DoctorCheck,
@@ -28,6 +33,7 @@ from docvendor.domain.models import (
 )
 
 BASE = "https://company.atlassian.net"
+_CI_EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "ci"
 URL_123 = f"{BASE}/wiki/spaces/ENG/pages/123/Hello"
 URL_404 = f"{BASE}/wiki/spaces/ENG/pages/999/Missing"
 
@@ -45,6 +51,7 @@ def _page_json(page_id: str, number: int) -> dict[str, object]:
         "id": page_id,
         "title": "Hello",
         "version": {"number": number, "createdAt": "2026-12-10T14:22:11.000Z"},
+        "body": {"storage": {"value": f"<p>Page {page_id}</p>"}},
     }
 
 
@@ -53,9 +60,11 @@ def test_first_run_second_run_skip_and_version_update(tmp_path: Path) -> None:
 
     with respx.mock(base_url=BASE) as mock:
         mock.get("/wiki/api/v2/pages/123").mock(
-            side_effect=[
+            side_effect=[  # an export also reads the stored page
                 httpx.Response(200, json=_page_json("123", 14)),
                 httpx.Response(200, json=_page_json("123", 14)),
+                httpx.Response(200, json=_page_json("123", 14)),
+                httpx.Response(200, json=_page_json("123", 15)),
                 httpx.Response(200, json=_page_json("123", 15)),
             ]
         )
@@ -112,9 +121,40 @@ def test_partial_failure_returns_exit_1(tmp_path: Path) -> None:
     assert "CREATED" in res.stdout
 
 
-def test_missing_manifest_returns_exit_2() -> None:
+def test_missing_manifest_returns_exit_2_and_names_init() -> None:
     res = runner.invoke(app)
     assert res.exit_code == 2
+    assert "docvendor init" in res.output
+
+
+def test_init_writes_a_manifest_that_is_valid(tmp_path: Path) -> None:
+    res = runner.invoke(app, ["init"])
+    assert res.exit_code == 0, res.output
+    assert "docvendor --doctor" in res.stdout
+    content = (tmp_path / "sources.yaml").read_bytes()
+    assert b"\r" not in content
+    assert load_manifest(tmp_path / "sources.yaml").entries
+
+    again = runner.invoke(app, ["init"])
+    assert again.exit_code == 2
+    assert "already exists" in again.output
+    assert (tmp_path / "sources.yaml").read_bytes() == content
+
+
+def test_init_writes_to_another_path(tmp_path: Path) -> None:
+    assert runner.invoke(app, ["init", "--sources", "team/docs.yaml"]).exit_code == 0
+    assert (tmp_path / "team/docs.yaml").is_file()
+
+    (tmp_path / "file").write_text("x", encoding="utf-8")
+    res = runner.invoke(app, ["init", "--sources", "file/docs.yaml"])
+    assert res.exit_code == 2
+    assert "Cannot write" in res.output
+
+
+def test_version_option() -> None:
+    res = runner.invoke(app, ["--version"])
+    assert res.exit_code == 0
+    assert res.stdout.strip() == f"docvendor {version('docvendor')}"
 
 
 def test_missing_username_returns_exit_2_without_leaking_token(
@@ -303,6 +343,7 @@ def test_provenance_and_llms_txt_end_to_end(tmp_path: Path) -> None:
             side_effect=[
                 httpx.Response(200, json=_page_json("123", 5)),
                 httpx.Response(200, json=_page_json("123", 6)),
+                httpx.Response(200, json=_page_json("123", 6)),  # the stored page
             ]
         )
         dry = runner.invoke(app, ["--dry-run"])
@@ -401,12 +442,7 @@ def test_check_flag_exits_0_when_clean_and_3_on_changes_or_drift(tmp_path: Path)
 
     with respx.mock(base_url=BASE) as mock:
         mock.get("/wiki/api/v2/pages/123").mock(
-            side_effect=[
-                httpx.Response(200, json=_page_json("123", 1)),
-                httpx.Response(200, json=_page_json("123", 1)),
-                httpx.Response(200, json=_page_json("123", 1)),
-                httpx.Response(200, json=_page_json("123", 1)),
-            ]
+            return_value=httpx.Response(200, json=_page_json("123", 1))
         )
 
         # First run with --check detects pending creation -> exit 3, writes nothing
@@ -452,12 +488,52 @@ def test_format_json_and_markdown_outputs(tmp_path: Path) -> None:
 
 
 def test_examples_ci_yaml_valid() -> None:
-    ci_dir = Path(__file__).resolve().parents[1] / "examples" / "ci"
-    files = sorted(ci_dir.glob("*.yml"))
+    files = sorted(_CI_EXAMPLES.glob("*.yml"))
     assert len(files) >= 2
     for path in files:
         parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
         assert isinstance(parsed, dict)
+
+
+def test_examples_ci_use_options_that_exist() -> None:
+    known = {option for param in get_command(app).params for option in param.opts}
+    for path in _CI_EXAMPLES.glob("*.yml"):
+        commands = re.findall(r"^\s*docvendor (.*)", path.read_text(encoding="utf-8"), re.MULTILINE)
+        assert commands
+        assert set(re.findall(r"--[a-z-]+", " ".join(commands))) <= known
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the example runs on Linux")
+@pytest.mark.parametrize(("code", "step_code"), [(0, 0), (1, 0), (2, 2)])
+def test_example_workflow_publishes_the_good_documents_when_one_failed(
+    tmp_path: Path, code: int, step_code: int
+) -> None:
+    workflow = yaml.safe_load(
+        (_CI_EXAMPLES / "github-actions-sync.yml").read_text(encoding="utf-8")
+    )
+    steps = workflow["jobs"]["sync"]["steps"]
+    names = [step.get("name", "") for step in steps]
+    sync = next(step for step in steps if step.get("id") == "sync")
+    fake = tmp_path / "bin/docvendor"
+    fake.parent.mkdir()
+    fake.write_text(f"#!/bin/sh\necho summary\nexit {code}\n", encoding="utf-8")
+    fake.chmod(0o755)
+    env = {
+        "PATH": f"{fake.parent}{os.pathsep}{os.environ['PATH']}",
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }
+    bash = shutil.which("bash")
+    assert bash is not None
+    done = subprocess.run([bash, "-e", "-c", sync["run"]], env=env, check=False)
+
+    assert done.returncode == step_code
+    assert (tmp_path / "summary").read_text(encoding="utf-8") == "summary\n"
+    assert f"code={code}" in (tmp_path / "output").read_text(encoding="utf-8")
+    # The last step makes the failure visible, after the pull request.
+    assert names[-1] == "Fail when a document failed"
+    assert steps[-1]["if"] == "steps.sync.outputs.code == '1'"
+    assert names[-2].startswith("Open Pull Request")
 
 
 def test_duplicate_logical_documents_rejected(
@@ -615,7 +691,7 @@ def test_cli_json_errors_and_color_and_doctor_ca_note(
     err_payload = json.loads(missing_json.stdout)
     assert err_payload["ok"] is False
     assert err_payload["exit_code"] == 2
-    assert "sources.example.yaml" in err_payload["error"]
+    assert "docvendor init" in err_payload["error"]
 
     _write_manifest(tmp_path, (URL_123, "docs/a.md"))
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)
@@ -653,16 +729,9 @@ def test_cli_json_errors_and_color_and_doctor_ca_note(
 
 
 def _clear_source_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for var in (
-        "CONFLUENCE_BASE_URL",
-        "CONFLUENCE_AUTH_TYPE",
-        "CONFLUENCE_USERNAME",
-        "CONFLUENCE_API_TOKEN",
-        "AZURE_DEVOPS_PAT",
-        "AZURE_DEVOPS_EXT_PAT",
-        "LOCAL_DOCS_ROOT",
-    ):
-        monkeypatch.delenv(var, raising=False)
+    for name in list(os.environ):
+        if name.startswith(("CONFLUENCE_", "AZURE_DEVOPS_", "LOCAL_DOCS_ROOT")):
+            monkeypatch.delenv(name)
 
 
 def test_local_source_end_to_end_tracking_formatting_and_drift(
@@ -1009,9 +1078,17 @@ def test_fetch_command_reports_the_result(
     def _fake_fetch(options: FetchOptions) -> FetchReport:
         seen.append(options)
         return FetchReport(
-            DocumentResult(options.target, PurePosixPath("source.md"), status, "2 point(s)"),
+            DocumentResult(
+                options.target,
+                PurePosixPath("source.md"),
+                status,
+                "2 point(s)",
+                findings=(
+                    Finding(FindingKind.CHECK, "Header"),
+                    Finding(FindingKind.CHANGED, "Cells"),
+                ),
+            ),
             options.out,
-            (Finding(FindingKind.CHECK, "Header"), Finding(FindingKind.CHANGED, "Cells")),
         )
 
     monkeypatch.setattr("docvendor.cli.run_fetch", _fake_fetch)
@@ -1081,3 +1158,217 @@ def test_sync_options_before_fetch_are_refused(
     # Typer always colors errors on GitHub Actions, also inside an option name.
     plain = re.sub(r"\x1b\[[0-9;]*m", "", res.output)
     assert f"{option[0]} must come after 'fetch'" in plain
+
+
+def _sync_once() -> None:
+    with respx.mock(base_url=BASE) as mock:
+        mock.get("/wiki/api/v2/pages/123").respond(json=_page_json("123", 1))
+        res = runner.invoke(app)
+    assert res.exit_code == 0, res.output
+
+
+@respx.mock  # any request is an error
+def test_offline_check_needs_no_credentials_and_no_network(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ado = "https://dev.azure.com/org/proj/_git/repo?path=/a.md"
+    _write_manifest(tmp_path, (URL_123, "docs/a.md"))
+    _sync_once()
+    _clear_source_env(monkeypatch)
+    check = ["--check", "--offline"]
+
+    clean = runner.invoke(app, check)
+    assert clean.exit_code == 0, clean.output
+    assert "SKIPPED" in clean.stdout
+    assert "changes at the source are not checked" in clean.output
+
+    image = tmp_path / "docs/assets/123/img.png"
+    original = image.read_bytes()
+    image.write_bytes(b"edited")
+    edited = runner.invoke(app, check)
+    assert edited.exit_code == 3, edited.output
+    assert "DRIFTED" in edited.stdout
+
+    image.write_bytes(original)
+    (tmp_path / "docs/a.md").unlink()
+    missing = runner.invoke(app, check)
+    assert missing.exit_code == 3
+    assert "local file missing" in missing.stdout
+
+    (tmp_path / "sources.yaml").write_text(
+        f'version: 1\ndocuments:\n  - {{source: azure_devops, url: "{ado}", destination: b.md}}\n',
+        encoding="utf-8",
+    )
+    not_synced = runner.invoke(app, check)
+    assert not_synced.exit_code == 3
+    assert "not synced before" in not_synced.stdout
+
+
+def test_offline_check_covers_the_files_of_local_collections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_source_env(monkeypatch)
+    notes = tmp_path / "vault/notes"
+    notes.mkdir(parents=True)
+    (notes / "a.md").write_text("# A\n", encoding="utf-8")
+    (notes / "b.md").write_text("# B\n", encoding="utf-8")
+    monkeypatch.setenv("LOCAL_DOCS_ROOT", str(tmp_path / "vault"))
+    (tmp_path / "sources.yaml").write_text(
+        "version: 1\ncollections:\n"
+        "  - {source: local, source_dir: notes, destination_dir: docs/notes}\n",
+        encoding="utf-8",
+    )
+    assert runner.invoke(app).exit_code == 0
+    monkeypatch.delenv("LOCAL_DOCS_ROOT")  # as in a pipeline, which does not have the folder
+
+    clean = runner.invoke(app, ["--check", "--offline"])
+    assert clean.exit_code == 0, clean.output
+    assert clean.stdout.count("SKIPPED") == 2
+
+    (tmp_path / "docs/notes/b.md").write_text("edited", encoding="utf-8")
+    edited = runner.invoke(app, ["--check", "--offline"])
+    assert edited.exit_code == 3
+    assert edited.stdout.count("DRIFTED") == 1
+
+
+@pytest.mark.parametrize(
+    ("change", "offline_code", "offline_message"),
+    [
+        (("source_dir: notes", "source_dir: renamed"), 2, "renamed has no synced file"),
+        (("destination_dir: a", "destination_dir: b"), 3, "destination changed"),
+    ],
+)
+def test_offline_check_notices_a_changed_collection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: tuple[str, str],
+    offline_code: int,
+    offline_message: str,
+) -> None:
+    _clear_source_env(monkeypatch)
+    for folder in ("notes", "renamed"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "a.md").write_text("# A\n", encoding="utf-8")
+    manifest = tmp_path / "sources.yaml"
+    rule = "{source: local, source_dir: notes, destination_dir: a}"
+    text = f"version: 1\ncollections:\n  - {rule}\n"
+    manifest.write_text(text, encoding="utf-8")
+    assert runner.invoke(app).exit_code == 0
+
+    manifest.write_text(text.replace(*change), encoding="utf-8")
+    assert runner.invoke(app, ["--check"]).exit_code == 3
+    offline = runner.invoke(app, ["--check", "--offline"])
+    assert offline.exit_code == offline_code, offline.output
+    assert offline_message in offline.output
+
+    assert runner.invoke(app).exit_code == 0
+    synced = runner.invoke(app, ["--check", "--offline"])
+    assert synced.exit_code == 0, synced.output
+
+
+@pytest.mark.parametrize(
+    "change",
+    [("", ""), ("source_dir: sub", "source_dir: empty"), ("docs/sub", "docs/sub, glob: x.md")],
+)
+def test_prune_files_stops_when_a_collection_matches_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: tuple[str, str]
+) -> None:
+    """For example a Git submodule that is not checked out, or a typing error in the rule."""
+    _clear_source_env(monkeypatch)
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "sub/a.md").write_text("# A\n", encoding="utf-8")
+    (tmp_path / "other.md").write_text("# Other\n", encoding="utf-8")
+    text = (
+        "version: 1\ndocuments:\n  - {source: local, path: other.md, destination: docs/other.md}\n"
+        "collections:\n  - {source: local, source_dir: sub, destination_dir: docs/sub}\n"
+    )
+    manifest = tmp_path / "sources.yaml"
+    manifest.write_text(text, encoding="utf-8")
+    assert runner.invoke(app, ["--prune-files"]).exit_code == 0
+
+    manifest.write_text(text.replace(*change), encoding="utf-8")
+    if change == ("", ""):
+        (tmp_path / "sub/a.md").unlink()
+    res = runner.invoke(app, ["--prune-files"])
+    assert res.exit_code == 2, res.output
+    assert "matches no file" in res.output
+    assert (tmp_path / "docs/sub/a.md").is_file()
+    assert runner.invoke(app, ["--prune-files", "--only", "docs/other.md"]).exit_code == 0
+
+
+def test_offline_check_ignores_an_outdated_record_of_a_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`docs/sub/a.md` came from the collection first, and comes from `other.md` now."""
+    _clear_source_env(monkeypatch)
+    (tmp_path / "sub").mkdir()
+    for name in ("sub/a.md", "sub/b.md", "other.md"):
+        (tmp_path / name).write_text("# A\n", encoding="utf-8")
+    text = (
+        "version: 1\ncollections:\n"
+        "  - {source: local, source_dir: sub, destination_dir: docs/sub}\n"
+    )
+    manifest = tmp_path / "sources.yaml"
+    manifest.write_text(text, encoding="utf-8")
+    assert runner.invoke(app).exit_code == 0
+
+    (tmp_path / "sub/a.md").unlink()
+    manifest.write_text(
+        f"{text}documents:\n  - {{source: local, path: other.md, destination: docs/sub/a.md}}\n",
+        encoding="utf-8",
+    )
+    assert runner.invoke(app).exit_code == 0
+    for options in (["--check"], ["--check", "--offline"]):
+        res = runner.invoke(app, options)
+        assert res.exit_code == 0, res.output
+        assert res.stdout.count("SKIPPED") == 2
+
+
+@pytest.mark.parametrize("options", [["--offline"], ["--offline", "--doctor"]])
+def test_offline_needs_check(tmp_path: Path, options: list[str]) -> None:
+    _write_manifest(tmp_path, (URL_123, "docs/a.md"))
+    res = runner.invoke(app, options)
+    assert res.exit_code == 2
+    assert "--offline works only with --check or --dry-run" in res.output
+
+
+def test_prune_files_option_deletes_old_files(tmp_path: Path) -> None:
+    _write_manifest(tmp_path, (URL_123, "docs/a.md"))
+    _sync_once()
+    _write_manifest(tmp_path, (URL_123, "new/a.md"))
+    with respx.mock(base_url=BASE) as mock:
+        mock.get("/wiki/api/v2/pages/123").respond(json=_page_json("123", 1))
+        res = runner.invoke(app, ["--prune-files", "--format", "json"])
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.stdout)["deleted_files"] == ["docs/a.md"]
+    assert not (tmp_path / "docs/a.md").exists()
+    assert not (tmp_path / "docs/assets/123").exists()
+
+
+def test_reports_show_findings_and_deleted_files() -> None:
+    report = SyncReport(
+        results=(
+            DocumentResult(
+                URL_123,
+                PurePosixPath("docs/a.md"),
+                SyncStatus.CREATED,
+                "not synced before; 1 point(s) to check in the conversion",
+                findings=(
+                    Finding(FindingKind.CHECK, "Macro `roadmap`: 1"),
+                    Finding(FindingKind.CHANGED, "Merged table cells: 2."),
+                ),
+            ),
+        ),
+        deleted_files=(PurePosixPath("docs/old.md"),),
+    )
+    parsed = json.loads(format_report(report, OutputFormat.JSON))
+    assert parsed["results"][0]["check_by_hand"] == ["Macro `roadmap`: 1"]
+    assert parsed["results"][0]["changed"] == ["Merged table cells: 2."]
+    assert parsed["deleted_files"] == ["docs/old.md"]
+
+    table = format_report(report)
+    markdown = format_report(report, OutputFormat.MARKDOWN)
+    assert "Deleted old files: docs/old.md" in table
+    # A pipeline shows only this summary, so it must name each point.
+    assert "#### Check by hand\n\n- `docs/a.md`: Macro `roadmap`: 1\n" in f"{markdown}\n"
