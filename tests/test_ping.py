@@ -25,7 +25,7 @@ def _confluence_only(confluence_cloud: None, monkeypatch: pytest.MonkeyPatch) ->
     for name in ("AUTH_TYPE", "EXT_PAT", "ORG_URL", "PAT"):
         monkeypatch.delenv(f"AZURE_DEVOPS_{name}", raising=False)
 
-    def _refuse() -> list[str]:
+    def _refuse(**_: object) -> list[str]:
         raise AssertionError("ping must not start cme")
 
     monkeypatch.setattr("docvendor.adapters.sources.confluence.source.resolve_cme_command", _refuse)

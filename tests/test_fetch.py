@@ -1,6 +1,8 @@
 """End-to-end tests for `run_fetch`, from the options to the files on disk."""
 
 import json
+import logging
+import time
 from collections.abc import Callable, Generator
 from dataclasses import replace
 from pathlib import Path
@@ -8,11 +10,16 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
+from typer.testing import CliRunner
 
+from docvendor.adapters.sources.confluence.cme_exporter import resolve_cme_command
+from docvendor.adapters.sources.confluence.source import ConfluenceSource
+from docvendor.application import progress
 from docvendor.bootstrap import FetchOptions, StatusOptions, run_fetch, run_status
+from docvendor.cli import app
 from docvendor.domain.errors import ConfigurationError
-from docvendor.domain.models import OriginStatus, SyncStatus
-from tests.confluence_server import ConfluenceServer
+from docvendor.domain.models import DocumentEntry, OriginStatus, RemoteDocument, SyncStatus
+from tests.confluence_server import TITLE, ConfluenceServer
 from tests.office_files import make_docx, make_pptx, paragraph, picture, relationships
 
 ORG = "https://dev.azure.com/myorg"
@@ -349,6 +356,75 @@ def test_fetch_confluence_reports_every_loss(confluence_env: ConfluenceServer, o
     ]
 
     assert run_fetch(FetchOptions(confluence_env.page_url, out)).result.status is SyncStatus.SKIPPED
+
+
+@pytest.mark.parametrize(
+    ("setting", "option", "reaches"),
+    [(None, False, True), ("false", False, False), ("false", True, True)],
+)
+def test_the_certificates_of_the_computer_reach_cme(
+    confluence_env: ConfluenceServer,
+    out: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    setting: str | None,
+    option: bool,
+    reaches: bool,
+) -> None:
+    """cme has a connection of its own, so docvendor can work while cme refuses the server."""
+    monkeypatch.delenv("DOCVENDOR_USE_SYSTEM_CA", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("DOCVENDOR_USE_SYSTEM_CA", setting)
+    used: list[bool] = []
+
+    def _record(*, use_system_ca: bool) -> list[str]:
+        used.append(use_system_ca)
+        return resolve_cme_command(use_system_ca=use_system_ca)
+
+    monkeypatch.setattr("docvendor.adapters.sources.confluence.source.resolve_cme_command", _record)
+    report = run_fetch(FetchOptions(confluence_env.page_url, out, use_system_ca=option))
+    assert report.result.status is SyncStatus.CREATED, report.result.message
+    assert used == [reaches]
+
+
+def test_fetch_shows_what_it_does(confluence_env: ConfluenceServer, out: Path) -> None:
+    url = confluence_env.page_url
+
+    def _steps(*options: str) -> list[str]:
+        result = CliRunner().invoke(app, ["fetch", url, "--out", str(out), "--force", *options])
+        assert result.exit_code == 0, result.output
+        return [line for line in result.stderr.splitlines() if not line.startswith("WARNING")]
+
+    assert _steps() == [
+        "Starting the Confluence exporter",
+        f"Checking {url}",
+        f'Fetching "{TITLE}"',
+        f'Reformatting "{TITLE}"',
+        f'Saving "{TITLE}"',
+    ]
+    assert _steps("--quiet") == []
+    assert _steps("--format", "json") == []
+
+
+def test_a_slow_check_of_a_saved_document_shows_that_it_still_runs(
+    confluence_env: ConfluenceServer,
+    out: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    options = FetchOptions(confluence_env.page_url, out)
+    run_fetch(options)
+    fetch_remote = ConfluenceSource.fetch_remote
+
+    def _slow(source: ConfluenceSource, entry: DocumentEntry) -> RemoteDocument:
+        time.sleep(0.2)
+        return fetch_remote(source, entry)
+
+    monkeypatch.setattr(ConfluenceSource, "fetch_remote", _slow)
+    monkeypatch.setattr(progress, "REPEAT_SECONDS", 0.01)
+    caplog.set_level(logging.INFO, logger=progress.logger.name)
+    assert run_fetch(options).result.status is SyncStatus.SKIPPED
+    assert f"Checking {options.target} (still running, 0 s)" in caplog.messages
 
 
 def test_a_check_that_fails_is_in_the_report(confluence_env: ConfluenceServer, out: Path) -> None:

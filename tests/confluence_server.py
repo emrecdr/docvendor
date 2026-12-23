@@ -1,6 +1,7 @@
 """A local Confluence Data Center server with one page, for tests that run the installed `cme`."""
 
 import json
+import ssl
 import threading
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -65,12 +66,15 @@ def _list(*results: dict[str, object]) -> dict[str, object]:
 class ConfluenceServer(HTTPServer):
     comments_status = 200
 
-    def __init__(self) -> None:
+    def __init__(self, tls: ssl.SSLContext | None = None) -> None:
         super().__init__(("127.0.0.1", 0), _Handler)
+        self._scheme = "http" if tls is None else "https"
+        if tls is not None:
+            self.socket = tls.wrap_socket(self.socket, server_side=True)
 
     @property
     def url(self) -> str:
-        return f"http://127.0.0.1:{self.server_port}"
+        return f"{self._scheme}://127.0.0.1:{self.server_port}"
 
     @property
     def page_url(self) -> str:
@@ -111,8 +115,8 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def running_server() -> Generator[ConfluenceServer]:
-    with ConfluenceServer() as server:
+def running_server(tls: ssl.SSLContext | None = None) -> Generator[ConfluenceServer]:
+    with ConfluenceServer(tls) as server:
         thread = threading.Thread(  # checks often for the end, so that a test need not wait
             target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
         )

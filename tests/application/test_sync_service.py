@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
+from docvendor.application import progress
 from docvendor.application.sync_service import SyncService
 from docvendor.domain.errors import ExportError, RemoteDocumentError
 from docvendor.domain.models import (
@@ -889,3 +890,18 @@ def test_a_moved_document_without_prune_files_warns(
     service.run(make_manifest((URL_A, "new/a.md")))
     assert "docs/a.md" in _files(tmp_path)
     assert "old file docs/a.md was left in place" in caplog.text
+
+
+def test_each_export_shows_its_steps(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    source = FakeSource({URL_A: make_remote("1", title="A"), URL_B: make_remote("2", title="B")})
+    service = make_service(tmp_path, source, InMemoryStateRepository())
+    manifest = make_manifest((URL_A, "docs/a.md"), (URL_B, "docs/b.md"))
+    with caplog.at_level(logging.INFO, logger=progress.logger.name):
+        service.run(manifest)
+        steps = caplog.messages
+        caplog.clear()
+        service.run(manifest)
+    assert steps == [
+        f'{step} "{title}"' for title in "AB" for step in ("Fetching", "Reformatting", "Saving")
+    ]
+    assert caplog.messages == []  # unchanged documents

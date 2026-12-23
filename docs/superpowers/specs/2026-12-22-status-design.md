@@ -2,6 +2,7 @@
 
 Status: approved and built. Size: a small change. It builds on [`docvendor fetch`](2026-12-22-fetch-design.md).
 The option `--files` for downloaded files came later, see the [design of `ping`](2026-12-23-ping-and-migration-design.md).
+The option `--quiet` came in version 0.3.0.
 
 ## Why
 

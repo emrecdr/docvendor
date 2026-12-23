@@ -30,6 +30,7 @@ Follow this safe, ordered procedure when operating `docvendor`:
    ```bash
    uv run docvendor
    ```
+   docvendor shows its steps on stderr, and says every 10 seconds that a slow step still runs. `--quiet` shows only the result, warnings and errors.
    Note: Never pass `--force` unless the user explicitly approves overwriting locally drifted files. Never pass `--prune-files` before the user has seen the files that `--dry-run --prune-files` lists and has approved their deletion.
 5. **Report results clearly:**
    - Name each document whose result has points to check in the conversion.

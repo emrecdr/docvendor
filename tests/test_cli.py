@@ -1,6 +1,7 @@
 """End-to-end CLI tests using Typer CliRunner, respx, and fake_cme."""
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -19,8 +20,15 @@ from typer.main import get_command
 from typer.testing import CliRunner
 
 from docvendor.adapters.manifest_yaml import load_manifest
+from docvendor.application import progress
 from docvendor.bootstrap import FetchOptions, FetchReport
-from docvendor.cli import OutputFormat, app, format_doctor_report, format_report
+from docvendor.cli import (
+    OutputFormat,
+    app,
+    configure_logging,
+    format_doctor_report,
+    format_report,
+)
 from docvendor.domain.errors import ConfigurationError
 from docvendor.domain.models import (
     DoctorCheck,
@@ -571,7 +579,7 @@ def test_doctor_and_sync_report_a_cme_that_cannot_start(
     _write_manifest(tmp_path, (URL_123, "docs/a.md"))
     monkeypatch.setattr(
         "docvendor.adapters.sources.confluence.source.resolve_cme_command",
-        lambda: [str(tmp_path / "deleted-python")],
+        lambda **_: [str(tmp_path / "deleted-python")],
     )
 
     doctor = runner.invoke(app, ["--doctor", "--format", "json"])
@@ -684,7 +692,7 @@ def test_format_empty_reports_do_not_crash() -> None:
     assert "STATUS    CHECK  DETAILS" in empty_doctor
 
 
-def test_cli_json_errors_and_color_and_doctor_ca_note(
+def test_cli_json_errors_and_color_and_doctor_detail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     missing_json = runner.invoke(app, ["--format", "json"])
@@ -695,15 +703,11 @@ def test_cli_json_errors_and_color_and_doctor_ca_note(
     assert "docvendor init" in err_payload["error"]
 
     _write_manifest(tmp_path, (URL_123, "docs/a.md"))
-    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
-    monkeypatch.delenv("CME_CONNECTION_CONFIG__CA_BUNDLE", raising=False)
     doc_ca = runner.invoke(app, ["--doctor", "--use-system-ca", "--format", "json"])
     assert doc_ca.exit_code == 0, doc_ca.output
     checks_by_name = {c["name"]: c for c in json.loads(doc_ca.stdout)["checks"]}
-    assert (
-        "set SSL_CERT_FILE if cme needs a custom CA"
-        in checks_by_name["source:confluence"]["detail"]
-    )
+    detail = checks_by_name["source:confluence"]["detail"]
+    assert detail == "configuration and tooling ready (run 'docvendor ping' to try the sign-in)"
 
     def _interrupt(_options: object) -> object:
         raise KeyboardInterrupt
@@ -1373,3 +1377,37 @@ def test_reports_show_findings_and_deleted_files() -> None:
     assert "Deleted old files: docs/old.md" in table
     # A pipeline shows only this summary, so it must name each point.
     assert "#### Check by hand\n\n- `docs/a.md`: Macro `roadmap`: 1\n" in f"{markdown}\n"
+
+
+def test_progress_messages_have_no_terminal_codes(capsys: pytest.CaptureFixture[str]) -> None:
+    configure_logging(verbose=False)
+    progress.show('Fetching "a\x1b[2J\nb"')
+    logging.getLogger("docvendor.x").warning("careful")
+    assert capsys.readouterr().err == 'Fetching "a [2J b"\nWARNING docvendor.x: careful\n'
+
+
+@pytest.mark.parametrize("command", [[], ["ping"], ["fetch", "x", "--out", "y"], ["status", "x"]])
+def test_quiet_and_verbose_exclude_each_other(command: list[str]) -> None:
+    result = runner.invoke(app, [*command, "--quiet", "--verbose"])
+    assert result.exit_code == 2
+    assert "not both" in result.stderr
+
+
+def test_a_sync_shows_what_it_does(tmp_path: Path) -> None:
+    _write_manifest(tmp_path, (URL_123, "docs/a.md"))
+    with respx.mock(base_url=BASE) as mock:
+        page = httpx.Response(200, json=_page_json("123", 1))
+        mock.get("/wiki/api/v2/pages/123").mock(return_value=page)
+        shown = runner.invoke(app, ["--force"])
+        quiet = runner.invoke(app, ["--force", "--quiet"])
+    assert shown.exit_code == 0, shown.output
+    assert [line for line in shown.stderr.splitlines() if not line.startswith("WARNING")] == [
+        "Starting the Confluence exporter",
+        "Checking 1 document(s)",
+        'Fetching "Hello"',
+        'Reformatting "Hello"',
+        'Saving "Hello"',
+    ]
+    assert quiet.exit_code == 0, quiet.output
+    assert "Fetching" not in quiet.stderr
+    assert "docs/a.md" in quiet.stdout

@@ -3,6 +3,7 @@
 import json
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
@@ -19,6 +20,7 @@ from pydantic import SecretStr
 from docvendor.adapters.sources.confluence.cme_exporter import (
     CmeExporter,
     _check_attachments_downloaded,
+    _error_text,
     check_cme_starts,
     cme_config_file,
     resolve_cme_command,
@@ -347,14 +349,24 @@ def test_check_cme_starts_leaves_the_home_folder_alone(
     home.mkdir()
     for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"):
         monkeypatch.setenv(name, str(home))
-    check_cme_starts(resolve_cme_command(), tmp_path / "app_data.json")
+    check_cme_starts(resolve_cme_command(use_system_ca=True), tmp_path / "app_data.json")
     assert list(home.iterdir()) == []
 
 
-def test_resolve_cme_command_finds_installed_cme() -> None:
-    cmd = resolve_cme_command()
-    assert len(cmd) == 1
-    assert Path(cmd[0]).is_file()
+@pytest.mark.parametrize("corner", ["╯", "┘"])
+def test_the_cause_comes_before_the_error_of_cme(corner: str) -> None:
+    stdout = f"╭──╮\n│ x = 1 │\n╰──{corner}\nConnectionError: refused\n   by the server\n"
+    completed = subprocess.CompletedProcess(["cme"], 1, stdout, "Error: credentials\n")
+    assert _error_text(completed) == "ConnectionError: refused by the server; Error: credentials"
+
+
+def test_a_missing_cme_is_a_user_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert resolve_cme_command(use_system_ca=False)[0] == sys.executable
+    monkeypatch.setattr(
+        "docvendor.adapters.sources.confluence.cme_exporter.entry_points", lambda **_: ()
+    )
+    with pytest.raises(ConfigurationError, match="uv sync"):
+        resolve_cme_command(use_system_ca=False)
 
 
 def test_cme_exporter_forwards_ssl_cert_file(

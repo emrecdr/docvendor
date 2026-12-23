@@ -5,18 +5,18 @@ import logging
 import os
 import posixpath
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
+from importlib.metadata import entry_points
 from pathlib import Path, PurePosixPath
 
 from pydantic import BaseModel, Field, ValidationError
 
 from docvendor.adapters.filesystem import is_file, read_utf8, write_utf8
-from docvendor.adapters.http import ssl_cert_file
+from docvendor.adapters.http import ssl_cert_file, untrusted_certificate_message
 from docvendor.adapters.markdown_utils import (
     LINK_TARGET_TITLE_RE,
     MARKDOWN_LINK_OR_IMAGE_RE,
@@ -25,6 +25,7 @@ from docvendor.adapters.markdown_utils import (
     iter_markdown_lines,
     sub_links,
 )
+from docvendor.adapters.sources.confluence import run_cme
 from docvendor.adapters.sources.confluence.settings import ConfluenceSettings, secret_value
 from docvendor.adapters.validation import scrubbed_child_env
 from docvendor.domain.errors import ConfigurationError, ExportError
@@ -53,17 +54,18 @@ _AGENT_EXPORT_DEFAULTS: dict[str, str] = {
     "CME_CONNECTION_CONFIG__MAX_WORKERS": "4",
 }
 _CME_LOCKFILE_NAME = "confluence-lock.json"
+_CA_BUNDLE_VARIABLE = "CME_CONNECTION_CONFIG__CA_BUNDLE"
 
 
-def resolve_cme_command() -> list[str]:
-    """Find the `cme` executable of the running virtualenv (fallback: PATH)."""
-    venv_bin = str(Path(sys.executable).parent)
-    executable = shutil.which("cme", path=venv_bin) or shutil.which("cme")
-    if executable is None:
+def resolve_cme_command(*, use_system_ca: bool) -> list[str]:
+    """Return the command that starts the `cme` of this environment through `run_cme.py`."""
+    if not entry_points(group="console_scripts", name="cme"):
         raise ConfigurationError(
-            "'cme' executable not found; run 'uv sync' to install confluence-markdown-exporter"
+            "'cme' is not installed; run 'uv sync' to install confluence-markdown-exporter"
         )
-    return [executable]
+    options = [run_cme.SYSTEM_CA_OPTION] if use_system_ca else []
+    # With -P, Python does not load a module from the folder that cme writes to.
+    return [sys.executable, "-P", "-m", run_cme.__name__, *options]
 
 
 def check_cme_starts(
@@ -74,7 +76,6 @@ def check_cme_starts(
 ) -> None:
     """Run `cme version`; raise ConfigurationError when cme is installed but cannot start.
 
-    Renaming or moving the project folder leaves scripts in `.venv` that point to a deleted Python.
     Without `config_path`, cme creates a settings folder in the home folder, which can be read-only.
     """
     env = {**scrubbed_child_env(), "CME_CONFIG_PATH": str(config_path)}
@@ -147,6 +148,17 @@ def _run_cme(
 
 def _tail(text: str) -> str:
     return text.strip()[-_OUTPUT_TAIL_CHARS:]
+
+
+def _error_text(completed: subprocess.CompletedProcess[str]) -> str:
+    """Return the cause and the error of cme.
+
+    For each failed connection, cme writes "credentials are missing or invalid" on stderr. The
+    cause is on stdout, below a traceback in a box, and broken into short lines. The box has another
+    corner on Windows.
+    """
+    cause = " ".join(re.split("[╯┘]", completed.stdout)[-1].split())
+    return "; ".join(text for text in (_tail(cause), _tail(completed.stderr)) if text)
 
 
 class _LockAttachment(BaseModel):
@@ -287,7 +299,7 @@ class CmeExporter:
         for key, value in _AGENT_EXPORT_DEFAULTS.items():
             env.setdefault(key, value)
         if ca_file := ssl_cert_file():
-            env.setdefault("CME_CONNECTION_CONFIG__CA_BUNDLE", ca_file)
+            env.setdefault(_CA_BUNDLE_VARIABLE, ca_file)
         command = [*self._command, "pages", url]
         logger.debug("Running: %s", " ".join(command))
         try:
@@ -301,15 +313,19 @@ class CmeExporter:
             logger.debug("cme stdout:\n%s", completed.stdout)
         if completed.stderr:
             logger.debug("cme stderr:\n%s", completed.stderr)
-        output = completed.stderr or completed.stdout
+        error_text = _error_text(completed)
         markdown_file = staging_dir / page_template
         if completed.returncode != 0 and not (
             # cme 5.10 and later exits 1 for a missing attachment, after it saved the page.
             markdown_file.is_file() and _missing_attachments(staging_dir, assets_prefix)
         ):
-            raise ExportError(f"cme exited with code {completed.returncode}: {_tail(output)}")
+            if "SSLCertVerificationError" in error_text:
+                own_variable = _CA_BUNDLE_VARIABLE if os.environ.get(_CA_BUNDLE_VARIABLE) else None
+                message = untrusted_certificate_message(error_text, own_variable=own_variable)
+                raise ExportError(f"cannot run cme: {message}")
+            raise ExportError(f"cme exited with code {completed.returncode}: {error_text}")
         if not markdown_file.is_file():
-            raise ExportError(f"cme finished but did not create {page_template}: {_tail(output)}")
+            raise ExportError(f"cme finished but did not create {page_template}: {error_text}")
         assets_dir = staging_dir / assets_prefix
         if (
             self._fail_on_missing_attachments

@@ -8,7 +8,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from docvendor.adapters.filesystem import read_utf8, write_utf8
-from docvendor.adapters.http import url_origin
+from docvendor.adapters.http import trusts_system_ca, url_origin
 from docvendor.adapters.markdown_utils import (
     MARKDOWN_LINK_OR_IMAGE_RE,
     LineKind,
@@ -42,6 +42,7 @@ from docvendor.adapters.sources.confluence.url_parser import (
     SpaceTitleRef,
     parse_page_url,
 )
+from docvendor.application.progress import step
 from docvendor.domain.errors import ConfigurationError, RemoteDocumentError
 from docvendor.domain.models import (
     DocumentEntry,
@@ -186,7 +187,8 @@ def check_confluence_connection(stack: ExitStack, *, use_system_ca: bool = False
         return None
     settings = load_confluence_settings()
     client = stack.enter_context(create_http_client(settings, use_system_ca=use_system_ca))
-    user = ConfluenceApiClient(client, settings.auth_type).get_user_name()
+    with step("Signing in to Confluence"):
+        user = ConfluenceApiClient(client, settings.auth_type).get_user_name()
     return f"signed in as {user}"
 
 
@@ -200,10 +202,11 @@ def create_confluence_source(
     """Factory used by the composition root. Resources are closed when `stack` closes."""
     del sources_root
     settings = load_confluence_settings()
-    command = resolve_cme_command()
+    command = resolve_cme_command(use_system_ca=trusts_system_ca(forced=use_system_ca))
     client = stack.enter_context(create_http_client(settings, use_system_ca=use_system_ca))
     config_path = stack.enter_context(cme_config_file(settings))
-    check_cme_starts(command, config_path)
+    with step("Starting the Confluence exporter"):
+        check_cme_starts(command, config_path)
     return ConfluenceSource(
         settings,
         ConfluenceApiClient(client, settings.auth_type),

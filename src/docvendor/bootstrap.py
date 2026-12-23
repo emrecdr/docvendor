@@ -2,7 +2,6 @@
 
 import hashlib
 import logging
-import os
 import re
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
@@ -21,7 +20,6 @@ from docvendor.adapters.filesystem import (
     is_file,
     swap_outputs,
 )
-from docvendor.adapters.http import ssl_cert_file
 from docvendor.adapters.index_writer import write_llms_full_txt, write_llms_txt
 from docvendor.adapters.manifest_yaml import load_manifest
 from docvendor.adapters.processors import (
@@ -49,13 +47,14 @@ from docvendor.adapters.sources.local.source import (
 from docvendor.adapters.sources.recorded import RecordedSource
 from docvendor.adapters.state_yaml import YamlStateRepository
 from docvendor.adapters.validation import validate_http_url
+from docvendor.application import progress
 from docvendor.application.manifest_ops import (
     filter_manifest,
     merge_manifest_entries,
     validate_entries,
 )
 from docvendor.application.ports import DocumentProcessor, DocumentSource
-from docvendor.application.sync_service import SyncService, path_key
+from docvendor.application.sync_service import SyncService, fetch_metadata, path_key
 from docvendor.domain.change_detection import source_change
 from docvendor.domain.errors import (
     ConfigurationError,
@@ -267,16 +266,6 @@ def _doctor_source_checks(
             if kind is SourceKind.LOCAL
             else "configuration and tooling ready (run 'docvendor ping' to try the sign-in)"
         )
-        if (
-            kind is SourceKind.CONFLUENCE
-            and options.use_system_ca
-            and not ssl_cert_file()
-            and not os.environ.get("CME_CONNECTION_CONFIG__CA_BUNDLE")
-        ):
-            detail += (
-                "; note: --use-system-ca applies to httpx only — "
-                "set SSL_CERT_FILE if cme needs a custom CA"
-            )
         checks.append(DoctorCheck(f"source:{kind.value}", True, detail))
 
     validatable_entries = tuple(
@@ -456,6 +445,7 @@ def run_sync(options: RunOptions) -> SyncReport:
             state_repository=state_repository,
             processors=processors,
         )
+        progress.show(f"Checking {len(active_manifest.entries)} document(s)")
         report = service.run(
             active_manifest,
             force=options.force,
@@ -648,7 +638,7 @@ def _check_again(
 ) -> DocumentResult:
     """Compare a saved result with its source. Stop when the source changed."""
     try:
-        remote = source.fetch_remote(entry)
+        remote = fetch_metadata(source, entry)
     except RemoteDocumentError as exc:
         logger.error("Cannot check %s: %s", entry.url, exc)
         return DocumentResult(entry.url, entry.destination, SyncStatus.FAILED, str(exc))
@@ -732,6 +722,8 @@ def run_fetch(options: FetchOptions) -> FetchReport:
             else OfficeFileSource(input_file)
         )
         source.validate(entry)
+        if input_file is None:
+            progress.show(f"Checking {entry.url}")
         if previous is not None:
             recorded_url, record = previous
             recorded = replace(entry, url=recorded_url)
@@ -871,7 +863,7 @@ def _check_origin(
             raise ConfigurationError(f"The URL does not fit the source '{record.source}'")
         source = sources[record.source]
         source.validate(entry)
-        remote = source.fetch_remote(entry)
+        remote = fetch_metadata(source, entry)
     except DocumentNotFoundError as exc:
         return OriginStatus.NOT_FOUND, str(exc)
     except (ConfigurationError, RemoteDocumentError) as exc:
@@ -902,6 +894,7 @@ def run_status(options: StatusOptions) -> StatusReport:
             kind: SOURCE_FACTORIES[kind](stack, manifest, use_system_ca=options.use_system_ca)
             for kind in sorted(kinds)
         }
+        progress.show(f"Checking {len(loaded)} document(s)")
         for file, found in loaded.items():
             if isinstance(found, str):
                 results.append(OriginResult(file, OriginStatus.FAILED, message=found))

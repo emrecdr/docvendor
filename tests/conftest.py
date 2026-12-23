@@ -1,10 +1,12 @@
 """Fixtures shared by all test modules."""
 
+import ssl
 import sys
 from collections.abc import Callable, Generator
 from pathlib import Path
 
 import pytest
+import trustme
 
 from tests.confluence_server import ConfluenceServer, running_server
 
@@ -31,6 +33,26 @@ def confluence() -> Generator[ConfluenceServer]:
 
 
 @pytest.fixture
+def company_ca(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Return the certificate file of a company. No program trusts it without a setting."""
+    for name in ("SSL_CERT_FILE", "DOCVENDOR_USE_SYSTEM_CA", "CME_CONNECTION_CONFIG__CA_BUNDLE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CME_CONNECTION_CONFIG__BACKOFF_FACTOR", "0")  # do not wait between tries
+    return tmp_path_factory.mktemp("ca") / "company.pem"
+
+
+@pytest.fixture
+def confluence_https(company_ca: Path) -> Generator[ConfluenceServer]:
+    """A server whose certificate comes from `company_ca`."""
+    ca = trustme.CA()
+    ca.cert_pem.write_to_path(company_ca)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ca.issue_cert("127.0.0.1").configure_cert(tls)
+    with running_server(tls) as server:
+        yield server
+
+
+@pytest.fixture
 def confluence_cloud(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Work in an empty folder, with settings for a Confluence Cloud site and the fake `cme`."""
     monkeypatch.chdir(tmp_path)
@@ -42,5 +64,5 @@ def confluence_cloud(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CME_CONFIG_PATH", raising=False)
     monkeypatch.setattr(
         "docvendor.adapters.sources.confluence.source.resolve_cme_command",
-        lambda: [sys.executable, str(FAKE_CME)],
+        lambda **_: [sys.executable, str(FAKE_CME)],
     )

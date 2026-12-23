@@ -19,6 +19,7 @@ from typing import Annotated, Literal
 import typer
 
 from docvendor.adapters.manifest_yaml import write_starter_manifest
+from docvendor.application import progress
 from docvendor.bootstrap import (
     FetchOptions,
     FetchReport,
@@ -81,9 +82,21 @@ class OutputFormat(StrEnum):
 
 
 _SystemCaOption = Annotated[
-    bool, typer.Option("--use-system-ca", help="Trust the OS certificate store for httpx.")
+    bool,
+    typer.Option(
+        "--use-system-ca",
+        help=(
+            "Trust the certificates of the computer. This is the default. The option does the same "
+            "as DOCVENDOR_USE_SYSTEM_CA=true."
+        ),
+    ),
 ]
-_VerboseOption = Annotated[bool, typer.Option("--verbose", help="Enable debug logging.")]
+_VerboseOption = Annotated[
+    bool, typer.Option("--verbose", help="Show debug messages, also of the source adapters.")
+]
+_QuietOption = Annotated[
+    bool, typer.Option("--quiet", "-q", help="Show only the result, warnings and errors.")
+]
 _FormatOption = Annotated[
     OutputFormat, typer.Option("--format", help="Summary output format: table, json, or markdown.")
 ]
@@ -99,12 +112,30 @@ app = typer.Typer(
 )
 
 
-def configure_logging(*, verbose: bool) -> None:
-    logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.INFO,
-        format="%(levelname)s %(name)s: %(message)s",
-        force=True,
-    )
+class _LogFormatter(logging.Formatter):
+    """Shows a progress message as a plain sentence. Its title or address comes from outside."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        if record.name == progress.logger.name:
+            return _one_line(record.getMessage())
+        return super().format(record)
+
+
+def configure_logging(
+    *,
+    verbose: bool,
+    quiet: bool = False,
+    output_format: OutputFormat = OutputFormat.TABLE,
+) -> None:
+    if quiet and verbose:
+        raise typer.BadParameter("use --quiet or --verbose, not both")
+    handler = logging.StreamHandler()
+    handler.setFormatter(_LogFormatter("%(levelname)s %(name)s: %(message)s"))
+    level = logging.DEBUG if verbose else logging.WARNING if quiet else logging.INFO
+    logging.basicConfig(level=level, handlers=[handler], force=True)
+    # A program that reads the JSON can read the messages in the same stream.
+    hides_progress = output_format is OutputFormat.JSON and not verbose
+    progress.logger.setLevel(logging.WARNING if hides_progress else logging.NOTSET)
     if not verbose:
         logging.getLogger("httpx").setLevel(logging.WARNING)
 
@@ -411,13 +442,7 @@ def main(
             "--concurrency", min=1, help="Max concurrent workers for metadata checks and exports."
         ),
     ] = 1,
-    use_system_ca: Annotated[
-        bool,
-        typer.Option(
-            "--use-system-ca",
-            help="Trust the OS certificate store for httpx (cme uses SSL_CERT_FILE).",
-        ),
-    ] = False,
+    use_system_ca: _SystemCaOption = False,
     doctor: Annotated[
         bool,
         typer.Option(
@@ -465,10 +490,8 @@ def main(
         ),
     ] = False,
     output_format: _FormatOption = OutputFormat.TABLE,
-    verbose: Annotated[
-        bool,
-        typer.Option("--verbose", help="Enable debug logging (including source adapter details)."),
-    ] = False,
+    verbose: _VerboseOption = False,
+    quiet: _QuietOption = False,
     show_version: Annotated[  # noqa: ARG001 - the callback uses it
         bool,
         typer.Option(
@@ -483,18 +506,15 @@ def main(
     if ctx.invoked_subcommand is not None:
         _refuse_options_before(ctx, ctx.invoked_subcommand)
         return
-    configure_logging(verbose=verbose)
+    configure_logging(verbose=verbose, quiet=quiet, output_format=output_format)
 
     def _progress(result: DocumentResult, idx: int, total: int) -> None:
         timing = f" ({result.elapsed_seconds:.2f}s)" if result.elapsed_seconds is not None else ""
-        typer.echo(
-            f"[{idx}/{total}] {result.status.value} {result.destination.as_posix()}{timing}",
-            err=True,
+        progress.show(
+            f"[{idx}/{total}] {result.status.value} {result.destination.as_posix()}{timing}"
         )
 
-    progress_cb = (
-        _progress if sys.stderr.isatty() and output_format is not OutputFormat.JSON else None
-    )
+    progress_cb = _progress if sys.stderr.isatty() else None
     options = RunOptions(
         sources_file=sources,
         metadata_file=metadata,
@@ -564,9 +584,10 @@ def ping(
     use_system_ca: _SystemCaOption = False,
     output_format: _FormatOption = OutputFormat.TABLE,
     verbose: _VerboseOption = False,
+    quiet: _QuietOption = False,
 ) -> None:
     """Try the connections to Confluence and Azure DevOps. Reads no document, writes nothing."""
-    configure_logging(verbose=verbose)
+    configure_logging(verbose=verbose, quiet=quiet, output_format=output_format)
     with _exit_codes(output_format, interrupted="Interrupted"):
         report = run_ping(use_system_ca=use_system_ca)
     typer.echo(format_ping_report(report, output_format, color=_use_color(output_format)))
@@ -590,9 +611,10 @@ def fetch(
     use_system_ca: _SystemCaOption = False,
     output_format: _FormatOption = OutputFormat.TABLE,
     verbose: _VerboseOption = False,
+    quiet: _QuietOption = False,
 ) -> None:
     """Fetch one document into a folder, with its origin and a list of what to check."""
-    configure_logging(verbose=verbose)
+    configure_logging(verbose=verbose, quiet=quiet, output_format=output_format)
     options = FetchOptions(
         target, out, source_url=source_url, force=force, use_system_ca=use_system_ca
     )
@@ -619,9 +641,10 @@ def status(
     use_system_ca: _SystemCaOption = False,
     output_format: _FormatOption = OutputFormat.TABLE,
     verbose: _VerboseOption = False,
+    quiet: _QuietOption = False,
 ) -> None:
     """Check if the originals of fetched documents changed or are gone. Writes nothing."""
-    configure_logging(verbose=verbose)
+    configure_logging(verbose=verbose, quiet=quiet, output_format=output_format)
     with _exit_codes(output_format, interrupted="Interrupted; run the same command again"):
         report = run_status(StatusOptions(tuple(paths), files, use_system_ca))
     typer.echo(format_status_report(report, output_format, color=_use_color(output_format)))

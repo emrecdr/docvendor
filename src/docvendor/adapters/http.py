@@ -9,11 +9,13 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from urllib.parse import SplitResult
 
+import certifi
 import httpx
 import truststore
-from pydantic import Field
+from pydantic import Field, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from docvendor.adapters.validation import format_validation_error
 from docvendor.domain.errors import (
     ConfigurationError,
     DocumentNotFoundError,
@@ -41,34 +43,73 @@ def url_origin(parts: SplitResult) -> tuple[str, str, int | None]:
 
 
 class _TlsSettings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", env_ignore_empty=True, extra="ignore")
 
     ssl_cert_file: str | None = Field(default=None, validation_alias="SSL_CERT_FILE")
+    use_system_ca: bool | None = Field(default=None, validation_alias="DOCVENDOR_USE_SYSTEM_CA")
+
+
+def _tls_settings() -> _TlsSettings:
+    try:
+        return _TlsSettings()
+    except ValidationError as exc:
+        raise ConfigurationError(
+            "Invalid certificate settings (environment variables):\n" + format_validation_error(exc)
+        ) from exc
 
 
 def ssl_cert_file() -> str | None:
     """Return SSL_CERT_FILE from the environment or the working-directory `.env` file."""
-    value = (_TlsSettings().ssl_cert_file or "").strip()
+    value = (_tls_settings().ssl_cert_file or "").strip()
     return value or None
 
 
+def trusts_system_ca(*, forced: bool) -> bool:
+    """True when the certificates of the computer count. `forced` is the option --use-system-ca."""
+    return forced or _tls_settings().use_system_ca is not False
+
+
 def build_ssl_context(*, use_system_ca: bool = False) -> ssl.SSLContext | bool:
-    """Return an OS-backed truststore SSLContext when requested, else httpx's default CA verify."""
+    """Trust the certificates of the computer, unless DOCVENDOR_USE_SYSTEM_CA turns that off."""
     cafile = ssl_cert_file()
-    if use_system_ca:
+    trusts_computer = trusts_system_ca(forced=use_system_ca)
+    is_default = not use_system_ca and _tls_settings().use_system_ca is None
+    try:
+        if not trusts_computer:
+            return ssl.create_default_context(cafile=cafile) if cafile else True
         ctx = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        # Python allows this for a certificate file: it can have only an intermediate certificate.
+        ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
         if cafile:
-            try:
-                ctx.load_verify_locations(cafile=cafile)
-            except OSError as exc:
-                raise ConfigurationError(f"Invalid SSL_CERT_FILE ({cafile}): {exc}") from exc
+            ctx.load_verify_locations(cafile=cafile)
+        elif is_default:  # a small container can have no certificates
+            ctx.load_verify_locations(cafile=certifi.where())
         return ctx
-    if cafile:
-        try:
-            return ssl.create_default_context(cafile=cafile)
-        except OSError as exc:
-            raise ConfigurationError(f"Invalid SSL_CERT_FILE ({cafile}): {exc}") from exc
-    return True
+    except OSError as exc:
+        raise ConfigurationError(f"Invalid SSL_CERT_FILE ({cafile}): {exc}") from exc
+
+
+def untrusted_certificate_message(reason: object, *, own_variable: str | None = None) -> str:
+    """Say what helps. `own_variable` names the certificate file of a program that has its own."""
+    variable = own_variable or ("SSL_CERT_FILE" if ssl_cert_file() else None)
+    if variable is None:
+        advice = "set SSL_CERT_FILE to a PEM file with the certificate of your company"
+    else:
+        advice = f"check that the file in {variable} has the certificate of your company"
+        if trusts_system_ca(forced=False):
+            advice += (
+                "; if it has, set DOCVENDOR_USE_SYSTEM_CA=false, because the rules of an "
+                "operating system are stricter than those for a file"
+            )
+    return f"this computer does not trust the certificate of the server ({reason}); {advice}"
+
+
+def _is_certificate_error(exc: BaseException | None) -> bool:
+    while exc is not None:
+        if isinstance(exc, ssl.SSLCertVerificationError):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
 
 
 def backoff_seconds(attempt: int, *, jitter: Callable[[], float] | None = None) -> float:
@@ -123,6 +164,8 @@ def get_with_retries(
         except (httpx.InvalidURL, httpx.DecodingError) as exc:
             raise error_cls(f"request failed: {exc}") from exc
         except httpx.TransportError as exc:
+            if _is_certificate_error(exc):
+                raise error_cls(untrusted_certificate_message(exc)) from exc
             if attempt >= max_retries:
                 raise error_cls(f"network error: {exc}") from exc
             delay = backoff_seconds(attempt, jitter=jitter)

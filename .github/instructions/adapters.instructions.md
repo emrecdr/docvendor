@@ -7,7 +7,7 @@ applyTo: "src/docvendor/adapters/**/*.py"
 # Adapter Implementation Guidelines
 
 - **Reuse shared adapter helpers instead of duplicating logic:**
-  - `docvendor.adapters.http`: `get_with_retries`, `ensure_ok_response`, `build_ssl_context`, `ssl_cert_file`, `effective_port`, `url_origin`, `REQUEST_TIMEOUT_SECONDS`.
+  - `docvendor.adapters.http`: `get_with_retries`, `ensure_ok_response`, `build_ssl_context`, `ssl_cert_file`, `effective_port`, `url_origin`, `trusts_system_ca`, `untrusted_certificate_message`, `REQUEST_TIMEOUT_SECONDS`.
   - `docvendor.adapters.validation`: `validate_http_url`, `is_unencrypted`, `warn_if_unencrypted`, `secret_value`, `format_validation_error`, `scrubbed_child_env`.
   - `docvendor.adapters.filesystem`: `flat_name` (a short name for a file or folder that every system accepts), `atomic_write_bytes`, `ensure_within_root`, `swap_outputs`, `read_utf8` / `write_utf8` (staged files), `is_file`.
   - `docvendor.adapters.markdown_utils`: `LineKind`, `parse_frontmatter`, `frontmatter_end_index`, `iter_markdown_lines`, `mark_indented_code`, `iter_link_targets`, `sub_links`, `split_destination`, `match_link_definition`, `relative_link_path`, `is_table_delimiter`, `extract_first_h1`, `document_title`, `clean_inline_markdown`, `strip_html_comment_line`, `split_inline_code`, `escape_literal_text`, `LINK_TARGET_TITLE_RE`, `REF_DEF_RE`, `HTML_TARGET_RE`, `MARKDOWN_LINK_OR_IMAGE_RE`, `LINK_LABEL_PART` / `LINK_DESTINATION_PART` (building blocks for new link regexes), `THEMATIC_BREAK_RE`, `GENERATED_BANNER_PREFIX`, `IMAGE_SUFFIXES`.

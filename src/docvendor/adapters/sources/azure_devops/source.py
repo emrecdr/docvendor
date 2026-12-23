@@ -27,6 +27,7 @@ from docvendor.adapters.sources.azure_devops.url_parser import (
     normalize_org_url,
     parse_repo_file_url,
 )
+from docvendor.application.progress import step
 from docvendor.domain.errors import (
     ConfigurationError,
     DocumentNotFoundError,
@@ -137,7 +138,8 @@ def _connect(
         )
     else:
         az_cmd = resolve_az_command()
-        initial_token = fetch_az_cli_token_info(az_cmd, tenant=settings.tenant)
+        with step("Getting a token from the Azure CLI"):
+            initial_token = fetch_az_cli_token_info(az_cmd, tenant=settings.tenant)
         http_client = create_http_client(
             auth=AzCliBearerAuth(az_cmd, tenant=settings.tenant, initial_token=initial_token),
             use_system_ca=use_system_ca,
@@ -151,7 +153,8 @@ def check_azure_devops_connection(stack: ExitStack, *, use_system_ca: bool = Fal
     if settings.org_url is None:
         return None
     api = _connect(stack, settings, use_system_ca=use_system_ca)
-    count = api.count_repositories(settings.org_url)
+    with step("Signing in to Azure DevOps"):
+        count = api.count_repositories(settings.org_url)
     if not count:
         raise RemoteDocumentError("signed in, but the account cannot read any repository")
     return f"signed in, repositories that you can read: {count}"

@@ -50,6 +50,7 @@ docvendor fetch <file.docx|.pptx|.pdf> --source-url <url> --out <folder>
 ```
 
 Other options: `--force`, `--format`, `--use-system-ca` and `--verbose`, with the same meaning as today.
+`--quiet` came later, in version 0.3.0.
 
 ```text
 .local/migration/MIG-001/

@@ -13,6 +13,8 @@ from docvendor.domain.models import SourceKind
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "docvendor"
 OUTER = ("docvendor.adapters", "docvendor.bootstrap", "docvendor.cli")
 INFRASTRUCTURE = (
+    "atlassian",
+    "certifi",
     "httpx",
     "yaml",
     "pydantic",

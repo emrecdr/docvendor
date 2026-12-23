@@ -1,6 +1,6 @@
 [project]
 name = "docvendor"
-version = "0.2.0"
+version = "0.3.0"
 description = "Sync documentation from Confluence, Azure DevOps Git repositories, and local Markdown files into AI-ready local Markdown files."
 readme = "README.md"
 license = "MIT"
@@ -8,6 +8,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Emre Camdere" }]
 requires-python = ">=3.13"
 dependencies = [
+    "certifi>=2026.11.20",
     "confluence-markdown-exporter>=5.9.0,<6",
     "httpx>=0.29.0",
     "pydantic>=2.14.4",
@@ -45,6 +46,7 @@ dev = [
     "pytest-cov>=7.1.0",
     "respx>=0.23.1",
     "ruff>=0.17.6",
+    "trustme>=1.2.1",
     "types-pyyaml>=6.0.12.20261206",
 ]
 

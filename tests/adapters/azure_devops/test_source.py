@@ -1,5 +1,6 @@
 """Unit tests for AzureDevOpsSource and its factory."""
 
+import logging
 import sys
 from contextlib import ExitStack
 from pathlib import Path, PurePosixPath
@@ -14,6 +15,7 @@ from docvendor.adapters.sources.azure_devops.source import (
     AzureDevOpsSource,
     create_azure_devops_source,
 )
+from docvendor.application import progress
 from docvendor.domain.errors import ConfigurationError, ExportError
 from docvendor.domain.models import DocumentEntry, Manifest, SourceKind
 
@@ -91,8 +93,9 @@ def test_export_raises_export_error_if_staging_fails(tmp_path: Path) -> None:
 
 
 def test_create_azure_devops_source_az_cli_and_pat(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    caplog.set_level(logging.INFO, logger=progress.logger.name)
     monkeypatch.chdir(tmp_path)
     for key in ("AZURE_DEVOPS_AUTH_TYPE", "AZURE_DEVOPS_PAT", "AZURE_DEVOPS_EXT_PAT"):
         monkeypatch.delenv(key, raising=False)
@@ -105,6 +108,7 @@ def test_create_azure_devops_source_az_cli_and_pat(
     with ExitStack() as stack:
         src = create_azure_devops_source(stack, manifest)
         assert isinstance(src, AzureDevOpsSource)
+    assert caplog.messages == ["Getting a token from the Azure CLI"]  # az can need many seconds
 
     def _should_not_run() -> list[str]:
         raise AssertionError("az CLI should not be called when PAT is configured")

@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
+from docvendor.application import progress
 from docvendor.application.ports import (
     DocumentProcessor,
     DocumentSource,
@@ -53,6 +54,12 @@ def _report_points(manifest: Manifest, entry: DocumentEntry, findings: Sequence[
         for text in points:
             logger.warning("Check the conversion of %s: %s", entry.destination, text)
     return f"; {len(points)} point(s) to check in the conversion" if points else ""
+
+
+def fetch_metadata(source: DocumentSource, entry: DocumentEntry) -> RemoteDocument:
+    """Read the metadata of a document. A slow source shows that it still runs."""
+    with progress.step(f"Checking {entry.url}", announce=False):
+        return source.fetch_remote(entry)
 
 
 class SyncService:
@@ -370,7 +377,7 @@ class SyncService:
     ) -> tuple[DocumentResult, SyncRecord | None]:
         source = self._sources[entry.source]
         try:
-            remote = source.fetch_remote(entry)
+            remote = fetch_metadata(source, entry)
             if not is_safe_relative_id(remote.document_id):
                 raise RemoteDocumentError(f"Unsafe document_id rejected: {remote.document_id!r}")
         except RemoteDocumentError as exc:
@@ -464,9 +471,11 @@ class SyncService:
     ) -> tuple[SyncRecord, tuple[Finding, ...]]:
         assets_prefix = manifest.attachments_dir / remote.document_id
         with self._writer.staging() as staging_dir:
-            staged = source.export(entry, remote, staging_dir, assets_prefix)
-            for processor in self._processors:
-                processor.process(staged, entry, remote)
+            with progress.step(f'Fetching "{remote.title}"'):
+                staged = source.export(entry, remote, staging_dir, assets_prefix)
+            with progress.step(f'Reformatting "{remote.title}"'):
+                for processor in self._processors:
+                    processor.process(staged, entry, remote)
             try:
                 staged_bytes = staged.markdown_file.read_bytes()
             except OSError as exc:
@@ -481,7 +490,8 @@ class SyncService:
                     manifest.max_doc_size_bytes,
                 )
             assets = manifest.assets_path(entry.destination, remote.document_id)
-            self._writer.install(staged, entry.destination, assets)
+            with progress.step(f'Saving "{remote.title}"'):
+                self._writer.install(staged, entry.destination, assets)
         record = SyncRecord(
             source=entry.source,
             document_id=remote.document_id,

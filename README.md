@@ -67,7 +67,7 @@ Go from zero to synced local documentation in 5 steps.
 - **Option B — Run in any other repository (your own project):**
   ```bash
   # Install a release once as a global uv CLI tool:
-  uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.2.0"
+  uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.3.0"
   docvendor --version
 
   # Or from a local copy of this repository:
@@ -81,7 +81,7 @@ Go from zero to synced local documentation in 5 steps.
 
   To convert Word, PowerPoint and PDF files with `docvendor fetch`, install the optional packages too:
   ```bash
-  uv tool install --python 3.13 --exclude-newer "3 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.2.0"
+  uv tool install --python 3.13 --exclude-newer "3 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.3.0"
   ```
 
 ### 2. Configure credentials (for the source(s) you use)
@@ -323,7 +323,7 @@ Invoke the CLI as `uv run docvendor` or `uv run python -m docvendor`:
 | `--source SOURCE`  | `None`                        | Sync only entries from one source kind (`confluence`, `azure_devops`, or `local`); `llms.txt` / `llms-full.txt` are not regenerated when this excludes the manifest's `collections` |
 | `--only GLOB`      | `None`                        | Sync only destination paths matching this glob pattern (repeatable), matched against the whole destination path (`*` stays within one folder, `**` spans folders) |
 | `--concurrency N`  | `1`                           | Max concurrent workers for metadata checks and exports (`>= 1`)                                                     |
-| `--use-system-ca`  | `False`                       | Trust the OS certificate store for `httpx` (`cme` still uses `SSL_CERT_FILE`)                                   |
+| `--use-system-ca`  | `False`                       | Not needed: docvendor trusts the [certificates of the computer](#corporate-proxies--custom-cas) by default. The option does the same as `DOCVENDOR_USE_SYSTEM_CA=true` |
 | `--doctor`         | `False`                       | Validate manifest, collections, metadata, credentials, tooling, and local source files without syncing                |
 | `--dry-run`        | `False`                       | Report planned changes without writing files or updating metadata                                                     |
 | `--check`          | `False`                       | Dry-run CI gate; exits `3` if any document would change or has local drift                                          |
@@ -332,12 +332,26 @@ Invoke the CLI as `uv run docvendor` or `uv run python -m docvendor`:
 | `--prune-metadata` | `False`                       | Remove metadata entries no longer in the manifest (ignored when filtered)                                             |
 | `--prune-files`    | `False`                       | [Delete the files](#delete-old-files) of documents that left the manifest or moved, with their metadata entries |
 | `--format FORMAT`  | `table`                       | Summary output format: `table`, `json`, or `markdown` (`json` also formats exit `2`/`130` errors cleanly) |
+| `--quiet`, `-q`    | `False`                       | Show only the result, warnings and errors, and no progress messages                                                   |
 | `--verbose`        | `False`                       | Enable debug logging (including source adapter details)                                                               |
 | `--version`        |                                 | Print the version and exit                                                                                            |
 
 `docvendor init [--sources PATH]` creates a manifest to start from. The other commands are [`ping`](#try-the-connections), [`fetch`](#fetch-one-document) and [`status`](#check-the-originals-later).
 
-Table output is colored on a terminal; set `NO_COLOR=1` to disable it. On a terminal, per-document progress lines go to stderr (not with `--format json`).
+Table output is colored on a terminal; set `NO_COLOR=1` to disable it.
+
+docvendor shows on stderr what it does, and a step that takes longer says every 10 seconds that it still runs:
+
+```text
+Starting the Confluence exporter
+Checking https://wiki.example.com/pages/viewpage.action?pageId=123
+Fetching "Release steps"
+Fetching "Release steps" (still running, 10 s)
+Reformatting "Release steps"
+Saving "Release steps"
+```
+
+The result goes to stdout. `--quiet` hides the progress messages, and `--format json` does so too, unless you add `--verbose`. On a terminal, a sync also shows one line for each finished document.
 
 ### Common Commands
 
@@ -388,8 +402,8 @@ FAILED    confluence    HTTP 401: authentication failed (check credentials)
 - When no source has an address, the exit code is `2`. Azure DevOps needs `AZURE_DEVOPS_ORG_URL` here, also when your sync works without it.
 - Some servers with public pages accept a wrong token, and then answer as for a visitor. `ping` reports this as `FAILED`. `--dry-run` cannot see it.
 - `OK` does not mean that you can read each page or file. `--dry-run` shows that.
-- `cme`, which exports the Confluence pages, has its own connection. `ping` does not test it. With `--use-system-ca`, see [Corporate Proxies](#corporate-proxies--custom-cas).
-- The command accepts `--format`, `--use-system-ca` and `--verbose`.
+- `cme`, which exports the Confluence pages, has its own connection. `ping` does not test it, but `cme` trusts the same [certificates](#corporate-proxies--custom-cas).
+- The command accepts `--format`, `--use-system-ca`, `--quiet` and `--verbose`.
 
 From Python, call `run_ping()` from `docvendor.bootstrap`.
 
@@ -455,8 +469,9 @@ Unlike the sync, `fetch` keeps the page when an attachment cannot be downloaded.
 | `--out DIR`       | Folder for the result (required)                                                   |
 | `--force`         | Replace an earlier result of the same document                                     |
 | `--source-url URL` | Address of the original of a downloaded file; refused for a URL                   |
-| `--use-system-ca` | Trust the OS certificate store for `httpx`                                       |
+| `--use-system-ca` | Not needed, see [Corporate Proxies](#corporate-proxies--custom-cas)                |
 | `--format FORMAT` | Summary output format: `table`, `json`, or `markdown`                          |
+| `--quiet`, `-q`   | Show only the result, warnings and errors                                          |
 | `--verbose`       | Enable debug logging                                                               |
 
 Put these options after `fetch`. Options before it belong to the sync and are refused.
@@ -527,7 +542,7 @@ NOT_CHECKED  migration/MIG-003/provenance.json  Release guideline: a downloaded 
 | `FAILED`      | The check did not work: network, login, a broken file, an unfinished `fetch`, or a URL on another server | `1`     |
 
 - A failed check (`1`) comes before a change (`3`). One problem does not hide the results of the other documents.
-- The command writes nothing. It accepts `--format`, `--use-system-ca` and `--verbose`, and needs the same settings as `fetch`.
+- The command writes nothing. It accepts `--format`, `--use-system-ca`, `--quiet` and `--verbose`, and needs the same settings as `fetch`.
 - A document stays `CHANGED` until you replace its `provenance.json` with the one of a new `fetch`.
 - `--files DIR` finds a downloaded file by its name, in the folder and its subfolders, and compares the SHA-256 with the file that you converted. It also finds `guide (1).docx`, the name that a browser gives to a second download. The folder can hold new downloads, or be a synced SharePoint library. The result names the files that it compared: when one of them has other content, the document is `CHANGED`, so an old copy cannot hide a new one. Use a new, empty folder for the downloads, because `status` cannot know that a file is an old download. SharePoint can write a changed property into the file, so a file can be `CHANGED` when its text is the same.
 - A change to only an image or a comment stays unnoticed. An Azure DevOps URL with a commit or a tag names a fixed version and shows no later change: fetch from the URL of the branch.
@@ -600,7 +615,7 @@ Ready-to-use workflow templates live in [examples/ci/](examples/ci/):
 Minimal CI steps:
 
 ```bash
-uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.2.0"
+uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.3.0"
 docvendor --check --offline --format markdown   # in checks of pull requests
 docvendor --format markdown                     # in scheduled sync jobs
 ```
@@ -623,8 +638,18 @@ The second line is for attachments: Git then never changes a text file such as a
 
 ### Corporate Proxies & Custom CAs
 
-- Set `SSL_CERT_FILE=/path/to/corp-ca.pem` (in your shell or `.env`): both `httpx` (Confluence heartbeat + Azure DevOps) and `cme` (forwarded as `CME_CONNECTION_CONFIG__CA_BUNDLE` when unset) honor it.
-- Pass `--use-system-ca` to trust your OS certificate store (`truststore`) for `httpx` calls (`cme` still requires `SSL_CERT_FILE` or `CME_CONNECTION_CONFIG__CA_BUNDLE`).
+docvendor trusts the certificates of the computer by default, for all connections to Confluence and Azure DevOps. This includes `cme`, the program that exports the Confluence pages. A certificate that your company installed on the computer therefore works without a setting. The usual public certificates count too, because a small container can have none.
+
+| Variable (shell or `.env`)       | Meaning                                                                                                  |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `SSL_CERT_FILE`                  | Absolute path of a PEM file with more certificates to trust, when the one of your company is not installed on the computer. It replaces the usual public certificates |
+| `DOCVENDOR_USE_SYSTEM_CA=false`  | Do not trust the certificates of the computer: only `SSL_CERT_FILE`, or else the usual public certificates |
+| `DOCVENDOR_USE_SYSTEM_CA=true`   | Trust the certificates of the computer and `SSL_CERT_FILE`, but not the usual public certificates. Use it when your company removed a public certificate from its computers |
+
+- The rules of Windows and macOS are stricter than those for a file. For example, macOS refuses a server certificate that is valid for more than 825 days, also when `SSL_CERT_FILE` has the right certificate. `DOCVENDOR_USE_SYSTEM_CA=false` then helps.
+- `CME_CONNECTION_CONFIG__CA_BUNDLE` replaces `SSL_CERT_FILE` for `cme` only.
+- The Azure CLI (`az`) has its own certificate settings, such as `REQUESTS_CA_BUNDLE`.
+- A certificate that is not trusted gives an error after some seconds. In version 0.2.0 and older, `cme` tried again for 10 minutes without a message.
 
 <details>
 <summary>Advanced: Extra <code>CME_EXPORT__*</code> options & environment isolation</summary>
@@ -667,9 +692,10 @@ Explicit `CME_EXPORT__*` and `CME_CONNECTION_CONFIG__*` variables in your proces
 | `must be the address of the organization`                  | `AZURE_DEVOPS_ORG_URL` contains a project                            | Remove the project: `https://dev.azure.com/myorg`                                           |
 | `Local source path cannot equal destination` / overlapping `collections` | `source: local` `path` or `collections` `source_dir` collides with destination | Write migrated docs to a non-overlapping path or move raw files under a separate folder / `LOCAL_DOCS_ROOT` |
 | Exit code `3` / `DRIFTED` status on `--check`          | Upstream changed, an entry was never synced, its files are missing or moved, a setting changed, or the local `.md` or an attachment was edited (`DRIFTED`) | Run `docvendor` and commit the result; for `DRIFTED`, inspect with `git diff`, then revert the file or run `docvendor --force --only <destination>` |
-| `cme cannot start (...)`                                  | `cme` is installed but does not run, for example after the project folder was renamed or moved | Delete `.venv` and run `uv sync`, or reinstall docvendor |
+| `cme cannot start (...)`                                  | `cme` is installed but does not run, for example because one of its packages is damaged | Delete `.venv` and run `uv sync`, or reinstall docvendor |
 | `DRIFTED` for every document on Windows only              | Git changed the line endings at checkout                             | Add the rule from [Windows checkouts](#windows-checkouts), then check out the files again |
-| `Invalid SSL_CERT_FILE` or TLS certificate errors          | Corporate proxy CA not trusted                                       | Point `SSL_CERT_FILE` to a valid PEM bundle and/or pass `--use-system-ca`                 |
+| `this computer does not trust the certificate of the server` | The certificate of your company is not installed on this computer, or the operating system refuses the certificate of the server | Follow the advice in the message, see [Corporate Proxies](#corporate-proxies--custom-cas) |
+| `Invalid SSL_CERT_FILE`                                    | The file does not exist, or is not a PEM file                        | Correct the path in `SSL_CERT_FILE`                                                       |
 
 ### Known Limitations
 

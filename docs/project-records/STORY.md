@@ -39,3 +39,10 @@ Format:
 - What happened: `docvendor ping`, titles from the document, images of Azure DevOps files, sensitivity labels, and `status --files`. The [design](../superpowers/specs/2026-12-23-ping-and-migration-design.md) says what waits.
 - What changed our mind: a public Azure DevOps organization accepts a wrong token for `connectionData`, so `ping` lists the repositories.
 - Where we stand now: a successful sign-in with a real account is not tested yet.
+
+## 2026-12-23: company certificates and visible steps (v0.3.0)
+- Where we stood: on a computer with a company certificate, `docvendor fetch` ran for minutes without a message.
+- What we set out to do: make Confluence work there without an option, and show what docvendor does.
+- What happened: docvendor and `cme` trust the certificates of the computer by default. Each step is visible, and `--quiet` hides it.
+- What changed our mind: `--use-system-ca` never reached `cme`, and the library of `cme` tries again for ever when it does not trust a certificate. `run_cme.py` now starts `cme` with a limit.
+- Where we stand now: it is tested with a local HTTPS server, not yet on the computer that had the problem.
