@@ -67,7 +67,7 @@ Go from zero to synced local documentation in 5 steps.
 - **Option B — Run in any other repository (your own project):**
   ```bash
   # Install a release once as a global uv CLI tool:
-  uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.3.0"
+  uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.4.0"
   docvendor --version
 
   # Or from a local copy of this repository:
@@ -81,7 +81,7 @@ Go from zero to synced local documentation in 5 steps.
 
   To convert Word, PowerPoint and PDF files with `docvendor fetch`, install the optional packages too:
   ```bash
-  uv tool install --python 3.13 --exclude-newer "3 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.3.0"
+  uv tool install --python 3.13 --exclude-newer "3 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.4.0"
   ```
 
 ### 2. Configure credentials (for the source(s) you use)
@@ -617,7 +617,7 @@ Ready-to-use workflow templates live in [examples/ci/](examples/ci/):
 Minimal CI steps:
 
 ```bash
-uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.3.0"
+uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.4.0"
 docvendor --check --offline --format markdown   # in checks of pull requests
 docvendor --format markdown                     # in scheduled sync jobs
 ```

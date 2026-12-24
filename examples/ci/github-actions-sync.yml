@@ -20,7 +20,7 @@ permissions:
 
 env:
   # A release of docvendor. Test a new one before you change this line.
-  DOCVENDOR: "git+https://github.com/emrecdr/docvendor@v0.3.0"
+  DOCVENDOR: "git+https://github.com/emrecdr/docvendor@v0.4.0"
 
 jobs:
   # Finds synced files that somebody edited by hand, and entries that were never synced.

@@ -46,3 +46,10 @@ Format:
 - What happened: docvendor and `cme` trust the certificates of the computer by default. Each step is visible, and `--quiet` hides it.
 - What changed our mind: `--use-system-ca` never reached `cme`, and the library of `cme` tries again for ever when it does not trust a certificate. `run_cme.py` now starts `cme` with a limit.
 - Where we stand now: it is tested with a local HTTPS server, not yet on the computer that had the problem.
+
+## 2026-12-24: one bad document no longer stops a sync (v0.4.0)
+- Where we stood: an impossible date in one document stopped the complete sync without the name of the file.
+- What we set out to do: build the most important points of a read-only audit of the code and the product.
+- What happened: an unexpected error fails only its document, and a locked file is tried again. docvendor warns about HTML comments, which only an agent sees.
+- What changed our mind: own rules for what is code missed hidden comments in three ways, so a real Markdown parser counts them now.
+- Where we stand now: the company certificate, a real sign-in and Confluence Cloud are still not tested.
