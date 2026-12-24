@@ -5,6 +5,7 @@ from collections.abc import Iterable, Iterator
 
 from lxml import etree
 from pptx import Presentation
+from pptx.opc.package import XmlPart
 from pptx.shapes.autoshape import Shape
 from pptx.slide import Slide
 
@@ -14,6 +15,7 @@ from docvendor.adapters.sources.local.office_archive import (
     sensitivity_labels,
     unconverted_objects,
 )
+from docvendor.adapters.typed_marks import mark_typed, mark_typed_picture_text
 from docvendor.domain.models import Finding, FindingKind
 
 
@@ -59,13 +61,27 @@ def powerpoint_findings(data: bytes) -> tuple[list[Finding], str]:
     return findings, "\n".join(_paragraphs(slides))
 
 
+def with_typed_marks(data: bytes) -> bytes:
+    """The file with a stand-in for each typed mark, see `typed_marks.py`."""
+    presentation = Presentation(io.BytesIO(data))
+    for part in presentation.part.package.iter_parts():
+        if not isinstance(part, XmlPart):
+            continue
+        for text in part._element.iter("{*}t", "{*}v"):  # `v` is a text or number of a chart
+            text.text = mark_typed(text.text or "")
+        for shape in part._element.iter("{*}cNvPr"):
+            for name in {"descr", "name"} & {*shape.attrib}:
+                shape.set(name, mark_typed_picture_text(shape.get(name, "")))
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+    return buffer.getvalue()
+
+
 def _table_checks(slides: Iterable[Slide]) -> list[str]:
     cells = [cell for slide in slides for cell in slide._element.iter("{*}tc")]
     checks = []
     if merged := sum(cell.is_merge_origin for cell in cells):
         checks.append(f"Merged table cells: {merged}. Only the first cell has the value.")
-    if split := sum("|" in cell.text for cell in cells):
-        checks.append(f"Table cells with `|`: {split}. The next values are in a wrong column.")
     return checks
 
 

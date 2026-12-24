@@ -46,7 +46,11 @@ def open_archive(data: bytes) -> zipfile.ZipFile:
 
 
 def parse_xml(data: bytes) -> etree._Element:
-    return etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True))
+    """Without comments: `text` of an element ends at a comment, but a converter reads on."""
+    parser = etree.XMLParser(
+        resolve_entities=False, no_network=True, remove_comments=True, remove_pis=True
+    )
+    return etree.fromstring(data, parser)
 
 
 def read_part(archive: zipfile.ZipFile, name: str) -> etree._Element | None:
@@ -57,20 +61,20 @@ def read_part(archive: zipfile.ZipFile, name: str) -> etree._Element | None:
     return parse_xml(data)
 
 
-def _links_name(name: str) -> str:
+def links_name(name: str) -> str:
     folder, _, base = name.rpartition("/")
     return f"{folder}/_rels/{base}.rels".lstrip("/")
 
 
 def part_size(archive: zipfile.ZipFile, name: str) -> int:
     """The unpacked bytes of a part and of the list of its links."""
-    names = (name, _links_name(name))
+    names = (name, links_name(name))
     return sum(item.file_size for item in archive.infolist() if item.filename in names)
 
 
 def linked_parts(archive: zipfile.ZipFile, name: str) -> dict[str, tuple[str, str]]:
     """What `name` links to: `{id: (type, part or address)}`. No name means the file itself."""
-    links = read_part(archive, _links_name(name))
+    links = read_part(archive, links_name(name))
     if links is None:
         return {}
     folder = posixpath.dirname(name)

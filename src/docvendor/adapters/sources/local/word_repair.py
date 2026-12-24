@@ -7,14 +7,15 @@ from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import PurePosixPath
+from urllib.parse import quote
 
 from lxml import etree
 from lxml.builder import ElementMaker
 
-from docvendor.adapters.markdown_utils import escape_literal_text
 from docvendor.adapters.sources.local.office_archive import (
     count_objects,
     linked_parts,
+    links_name,
     main_part,
     open_archive,
     parse_xml,
@@ -23,13 +24,33 @@ from docvendor.adapters.sources.local.office_archive import (
     unconverted_objects,
 )
 from docvendor.adapters.sources.local.word_styles import WordStyles, property_value
+from docvendor.adapters.typed_marks import (
+    mark_typed,
+    mark_typed_formula,
+    mark_typed_picture_text,
+    restore_typed_marks,
+)
+from docvendor.domain.errors import ExportError
 from docvendor.domain.models import Finding, FindingKind
 
 _MAX_COLUMNS = 63  # the limit of Word
 _MAX_HEADING_LEVEL = 6  # the limit of Markdown
 _CELL_SEPARATOR = " / "
 _EXAMPLE_LENGTH = 40
+_ADDRESS_TABLE = str.maketrans({mark: quote(mark) for mark in "()<>`|\r\n\u2028\u2029"})
+_SYMBOL_MARKS = frozenset("!#%&()*+,./:;<=>?[]_{|}~")  # the same in the font Symbol and in ASCII
 _HEADING_MARK_RE = re.compile(r"\A(\s*)(?=#{1,6}(?:\s|\Z))")
+_WORD_NAMESPACES = frozenset(
+    {
+        "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+        "http://purl.oclc.org/ooxml/wordprocessingml/main",
+    }
+)
+_LINK_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_NOTE_TYPES = frozenset({"comments", "endnotes", "footnotes"})
+_PART_TYPES = _NOTE_TYPES | {"numbering", "styles"}
+_CONTENT_TYPES = "[Content_Types].xml"
+_CONTENT_TYPE_RE = re.compile(r"[\w.+-]+/[\w.+-]+")
 _OBJECTS = ("{*}drawing", "{*}oMath", "{*}object", "{*}pict")
 # A merged cell repeats its text only. Copies of these would repeat pictures and notes.
 _NOT_REPEATED = (
@@ -61,6 +82,10 @@ class _Part:
         namespace = etree.QName(root).namespace
         self._w = f"{{{namespace}}}"
         self._new = ElementMaker(namespace=namespace)
+        for text in root.iter("{*}t", "{*}instrText"):
+            if len(text):  # the converter reads the text of these elements too
+                text.text = "".join(map(str, text.itertext()))
+                del text[:]
         # Word saves some objects twice. The converter reads the fallback only.
         for choice in list(root.iter("{*}Choice")):
             fallback = choice.find("../{*}Fallback")
@@ -208,14 +233,66 @@ class _Part:
             name = f"Heading{min(level, _MAX_HEADING_LEVEL)}" if is_heading else ""
             style.set(f"{self._w}val", name)
 
-    def escape_markup(self) -> None:
-        """Text that looks like a tag, an image or a heading must stay text."""
+    def write_symbols_as_text(self) -> None:
+        """The converter does this too, but then nobody knows that the author typed them."""
+        for symbol in self._all("sym"):
+            code = symbol.get(f"{self._w}char", "").removeprefix("F0") or "0"
+            mark = chr(int(code, 16))
+            if symbol.get(f"{self._w}font") == "Symbol" and mark in _SYMBOL_MARKS:
+                _replace(symbol, [self._new("t", mark)])
+
+    def mark_typed_texts(self) -> None:
+        """Write a stand-in for each typed mark, see `typed_marks.py`."""
         for text in self._all("t"):
-            text.text = escape_literal_text(text.text or "")
+            text.text = mark_typed(text.text or "")
+        for picture in self.root.iter("{*}docPr", "{*}imagedata"):
+            for name, value in picture.attrib.items():
+                if etree.QName(name).localname in {"descr", "title"}:
+                    picture.set(name, mark_typed_picture_text(str(value)))
+        for formula in self.root.iter("{*}oMath"):
+            for text in formula.iter("{*}t"):
+                text.text = mark_typed_formula(text.text or "")
+            for sign in formula.iter("{*}begChr", "{*}endChr", "{*}chr"):
+                for name, value in sign.attrib.items():
+                    sign.set(name, mark_typed_formula(str(value)))
         for paragraph in self._all("p"):
-            first = next(paragraph.iter(f"{self._w}t"), None)
+            texts = paragraph.iter(f"{self._w}t")
+            first = next((text for text in texts if (text.text or "").strip()), None)
             if first is not None:
                 first.text = _HEADING_MARK_RE.sub(r"\1\\", first.text or "")
+
+    def refuse_second_format(self) -> None:
+        """The converter reads both Word formats as one, but the repair sees only the first."""
+        for other in _WORD_NAMESPACES - {etree.QName(self.root).namespace}:
+            if self.root.xpath("//*[namespace-uri()=$n] | //@*[namespace-uri()=$n]", n=other):
+                raise ExportError("The file mixes two Word formats")
+
+    def encoded_links(self, links: etree._Element | None) -> list[etree._Element]:
+        """The links of this part, with an encoded address for each hyperlink."""
+        # The converter does not look at the type of a link, and the type can be wrong.
+        hyperlinks = self.root.iter("{*}hyperlink", "{*}hlinkClick")  # the second one of a picture
+        used = {
+            key
+            for link in hyperlinks
+            for name, key in link.attrib.items()
+            if etree.QName(name).localname == "id"
+        }
+        found = [] if links is None else list(links.iter("{*}Relationship"))
+        for link in found:
+            if link.get("Id") in used:
+                link.set("Target", _encode_address(link.get("Target", "")))
+        return found
+
+    def encode_addresses(self) -> None:
+        """The converter writes these parts of an address as they are in the file."""
+        for field in self._all("instrText"):
+            field.text = _encode_address(re.sub(r"\s", " ", field.text or ""))
+        links = {"footnoteReference", "endnoteReference", "footnote", "endnote"}
+        for name, elements in (("anchor", ["hyperlink"]), ("id", links)):
+            key = f"{self._w}{name}"
+            for element in self._all(*elements):
+                if key in element.attrib:
+                    element.set(key, _encode_address(element.get(key, "")))
 
     def keep_all_text(self) -> None:
         """Keep what the converter drops: the text in some elements, and a space in bold."""
@@ -226,14 +303,6 @@ class _Part:
             content = [child for child in run if child.tag != f"{self._w}rPr"]
             if all(child.tag in texts and not (child.text or "").strip() for child in content):
                 run[:] = content  # without its format
-
-    def clean_alternative_texts(self) -> None:
-        """A square bracket in the text would end the Markdown image, and a bar the table cell."""
-        replacements = str.maketrans({"[": "(", "]": ")", "|": "\\|"})
-        for element in self.root.iter("{*}docPr", "{*}imagedata"):
-            for name, value in element.attrib.items():
-                if etree.QName(name).localname in {"descr", "title"}:
-                    element.set(name, str(value).translate(replacements))
 
     def flatten_nested_tables(self) -> int:
         """Markdown has no table inside a cell, so each row becomes one line of text."""
@@ -271,10 +340,6 @@ class _Part:
             # Markdown ignores a cell beyond the last column of the first row.
             columns = [len(self._own(row, "tc")) for row in rows]
             rows[0].extend(self._new("tc") for _ in range(max(columns) - columns[0]))
-            for text in table.iter(f"{self._w}t"):
-                text.text = (text.text or "").replace("|", "\\|")
-            for formula in table.iter("{*}oMath"):
-                _replace_bars(formula)
         # The rows are complete now. With these, the converter would merge the cells again.
         etree.strip_elements(self.root, f"{self._w}tcPr", with_tail=False)
         return len(merged)
@@ -332,34 +397,61 @@ def _has_text(element: etree._Element) -> bool:
     return any((text.text or "").strip() for text in element.iter("{*}t"))
 
 
-def _replace_bars(formula: etree._Element) -> None:
-    """A bar would end the table cell. This LaTeX command gives the same sign."""
-    for text in formula.iter("{*}t"):
-        text.text = (text.text or "").replace("|", r"\vert ")
-    for bracket in formula.iter("{*}begChr", "{*}endChr"):
-        for name, value in bracket.attrib.items():
-            bracket.set(name, str(value).replace("|", r"\vert "))
+def _encode_address(address: str) -> str:
+    """Encode what would end the address in Markdown."""
+    return address.translate(_ADDRESS_TABLE)
 
 
 def _span(value: str | None, *, default: int) -> int:
     return default if value is None else min(int(value), _MAX_COLUMNS)
 
 
-def _with_parts(archive: zipfile.ZipFile, parts: Mapping[str, _Part]) -> bytes:
+def _file_for_converter(
+    archive: zipfile.ZipFile, document: str, names: Mapping[str, str], parts: Mapping[str, _Part]
+) -> bytes:
+    """A Word file with the repaired `parts`, the other parts in `names`, and the images.
+
+    The converter finds its parts in another way, and a file can also have rules for it. So it gets
+    nothing else with text: no second document or list of notes, and no `mammoth/style-map`.
+    """
+    existing = set(archive.namelist())
+    # The converter also looks for these names, when the document has no link to such a part.
+    contents = {f"word/{kind}.xml": etree.Element(kind) for kind in _NOTE_TYPES}
+    contents |= {name: part.root for name, part in parts.items()}
+    contents["_rels/.rels"] = _link_list({"officeDocument": document}, [])
+    for name, part in parts.items():
+        kinds = {kind: other for kind, other in names.items() if other in existing}
+        links = part.encoded_links(read_part(archive, links_name(name)))
+        contents[links_name(name)] = _link_list(kinds if name == document else {}, links)
+    if (types := read_part(archive, _CONTENT_TYPES)) is not None:
+        for item in list(types):  # the converter writes the type of an image into the Markdown
+            if not _CONTENT_TYPE_RE.fullmatch(item.get("ContentType", "")):
+                types.remove(item)
+        contents[_CONTENT_TYPES] = types
+
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as output:
-        for item in archive.infolist():
-            # The converter does not need customXml. Some programs write its name in two
-            # spellings, and zipfile cannot read such a part.
-            if not item.filename.lower().startswith("customxml/"):
-                part = parts.get(item.filename)
-                output.writestr(
-                    item.filename,
-                    archive.read(item)
-                    if part is None
-                    else etree.tostring(part.root, encoding="UTF-8"),
-                )
+        for name, root in contents.items():
+            output.writestr(name, etree.tostring(root, encoding="UTF-8"))
+        for name in sorted(existing - contents.keys()):
+            is_other = name.lower().endswith((".xml", ".rels")) or name.startswith("mammoth/")
+            if name in names.values() or not is_other:
+                output.writestr(name, archive.read(name))
     return buffer.getvalue()
+
+
+def _link_list(names: Mapping[str, str], links: Iterable[etree._Element]) -> etree._Element:
+    """A list with links to the parts `{type: name}`, and with the `links` of other types."""
+    new = ElementMaker(namespace="http://schemas.openxmlformats.org/package/2006/relationships")
+    others = [link for link in links if link.get("Type", "").rpartition("/")[2] not in _PART_TYPES]
+    return new(
+        "Relationships",
+        *others,
+        *(
+            new("Relationship", Id=f"part-{kind}", Type=f"{_LINK_TYPE}/{kind}", Target=f"/{name}")
+            for kind, name in names.items()
+        ),
+    )
 
 
 def _repair_parts(parts: Iterable[_Part]) -> list[Finding]:
@@ -367,6 +459,7 @@ def _repair_parts(parts: Iterable[_Part]) -> list[Finding]:
     inserted = deleted = hidden = nested = merged = 0
     numbers: list[str] = []
     for part in parts:
+        part.refuse_second_format()
         new, old = part.accept_changes()
         inserted += new
         deleted += old
@@ -374,9 +467,10 @@ def _repair_parts(parts: Iterable[_Part]) -> list[Finding]:
         numbers += part.changed_numbers()
         part.name_headings()
         part.keep_all_text()
-        part.escape_markup()
+        part.write_symbols_as_text()
+        part.mark_typed_texts()
+        part.encode_addresses()
         part.unify_note_marks()
-        part.clean_alternative_texts()
         nested += part.flatten_nested_tables()
         merged += part.repair_tables()
         part.remove_layout()
@@ -457,9 +551,9 @@ def repair_word(data: bytes) -> RepairedWord:
             archive, str(PurePosixPath(name).parent), document, styles
         )
         return RepairedWord(
-            data=_with_parts(archive, parts),
+            data=_file_for_converter(archive, name, names, parts),
             findings=tuple(findings),
-            text=" ".join(part.text() for part in parts.values()),
+            text=restore_typed_marks(" ".join(part.text() for part in parts.values())),
             formulas=sum(part.count_formulas() for part in parts.values()),
             images=sum(part.count_images() for part in parts.values()),
         )

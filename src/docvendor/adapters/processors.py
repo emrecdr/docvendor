@@ -25,6 +25,7 @@ from docvendor.adapters.markdown_utils import (
     count_hidden_comments,
     extract_first_h1,
     frontmatter_end_index,
+    is_escaped,
     is_table_delimiter,
     iter_markdown_lines,
     mark_indented_code,
@@ -95,7 +96,7 @@ def _strip_empty_anchors_from_chunk(chunk: str) -> str:
     for match in _EMPTY_ANCHOR_RE.finditer(chunk):
         if match.start() > pos:
             pieces.append(chunk[pos : match.start()])
-        if not _is_empty_anchor(match.group("attrs")):
+        if is_escaped(chunk, match.start()) or not _is_empty_anchor(match.group("attrs")):
             pieces.append(match.group(0))
             pos = match.end()
             continue

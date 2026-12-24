@@ -18,6 +18,7 @@ from docvendor.adapters.sources.local.office_converter import convert_office_fil
 from docvendor.domain.errors import ConfigurationError, ExportError, RemoteDocumentError
 from docvendor.domain.models import DocumentEntry, SourceKind
 from tests.office_files import (
+    live_elements,
     make_archive,
     make_docx,
     make_pdf,
@@ -25,6 +26,7 @@ from tests.office_files import (
     make_pptx,
     paragraph,
     picture,
+    presentation_bytes,
     relationships,
     styled,
 )
@@ -156,8 +158,7 @@ def test_powerpoint_content_that_is_lost_is_reported(tmp_path: Path) -> None:
     assert notes is not None
     notes.text = "10"
     notes.paragraphs[0].runs[0].font._element.set("baseline", "30000")
-    buffer = io.BytesIO()
-    presentation.save(buffer)
+    buffer = io.BytesIO(presentation_bytes(presentation))
     with zipfile.ZipFile(buffer, "a") as archive:
         archive.writestr("ppt/comments/comment1.xml", "<a/>")
         archive.writestr("ppt/diagrams/data1.xml", "<a/>")
@@ -165,10 +166,10 @@ def test_powerpoint_content_that_is_lost_is_reported(tmp_path: Path) -> None:
     markdown, findings = _convert(buffer.getvalue(), ".pptx", tmp_path)
     assert "Internal use" not in markdown
     assert "Run \\<tool> for 106" in markdown
+    assert "| read\\|write |" in markdown
     assert "\n<!-- Slide number: 1 -->" in f"\n{markdown}"
     assert findings == [
         "Not converted: diagrams (1)",
-        "Table cells with `|`: 1. The next values are in a wrong column.",
         "Superscript or subscript: 2. It is normal text in source.md, so a power looks like "
         "another number.",
         "Comments are not copied.",
@@ -205,9 +206,7 @@ def test_an_example_of_an_embedded_image_is_text(tmp_path: Path) -> None:
     title = presentation.slides[0].shapes.title
     assert title is not None
     title.text = text
-    buffer = io.BytesIO()
-    presentation.save(buffer)
-    markdown, _ = _convert(buffer.getvalue(), ".pptx", tmp_path)
+    markdown, _ = _convert(presentation_bytes(presentation), ".pptx", tmp_path)
     assert "# ![x]\\(data:image/png;base64,abc)" in markdown
 
 
@@ -218,12 +217,62 @@ def test_powerpoint_pictures_stay_pictures(tmp_path: Path) -> None:
         shape = slide.shapes.add_picture(io.BytesIO(make_png(1)), Inches(0), Inches(0))
         next(shape._element.iter("{*}cNvPr")).set("descr", alt)
     next(shape._element.iter("{*}blip")).attrib.clear()
-    buffer = io.BytesIO()
-    presentation.save(buffer)
 
-    markdown, _ = _convert(buffer.getvalue(), ".pptx", tmp_path)
+    markdown, _ = _convert(presentation_bytes(presentation), ".pptx", tmp_path)
     assert f"![The \\<b> plan]({PREFIX}/image-1.png)" in markdown
     assert "![Not in the file](" in markdown
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["![a](http://example.com/x.png)"],
+        ["![img](photo.jpg)"],
+        ["![img](data:image/png;base64,aGVsbG8=)"],
+        ["` b", "`<img src=x>`"],
+        ["[a]: http://example.com/x.png", "", "![a]"],
+        ["- [a]: http://example.com/x.png", "", "![a]"],
+    ],
+)
+def test_the_lines_of_a_slide_or_a_pdf_do_not_become_an_element(
+    tmp_path: Path, lines: list[str]
+) -> None:
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])  # empty
+    box = slide.shapes.add_textbox(Inches(0), Inches(0), Inches(5), Inches(5))
+    box.text_frame.text = "\n".join(lines)
+    slides = presentation_bytes(presentation)
+    for data, suffix in ((slides, ".pptx"), (make_pdf("\n".join(lines)), ".pdf")):
+        markdown, _ = _convert(data, suffix, tmp_path)
+        text = markdown.replace("<!-- Slide number: 1 -->", "")
+        assert "example.com" in text or "img" in text
+        assert live_elements(text) == set()
+
+
+def test_code_on_a_slide_gets_no_escape(tmp_path: Path) -> None:
+    text = "Use `List<T>` for lists\nand `Map<K,V>`\ndef f(a) -> dict[str, int]:"
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])  # empty
+    box = slide.shapes.add_textbox(Inches(0), Inches(0), Inches(5), Inches(5))
+    box.text_frame.text = text
+    markdown, _ = _convert(presentation_bytes(presentation), ".pptx", tmp_path)
+    assert markdown.endswith(text)
+
+
+def test_a_line_break_keeps_two_texts_apart(tmp_path: Path) -> None:
+    markdown, _ = _convert(make_pdf("[1]\n(see page 2)"), ".pdf", tmp_path)
+    assert markdown == "[1]\n(see page 2)"
+
+
+def test_inline_code_in_a_table_of_a_slide_ends_in_its_cell(tmp_path: Path) -> None:
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])  # empty
+    size = Inches(1)
+    table = slide.shapes.add_table(1, 2, size, size, size, size).table
+    table.cell(0, 0).text = "`<img src=x>"
+    table.cell(0, 1).text = "`"
+    markdown, _ = _convert(presentation_bytes(presentation), ".pptx", tmp_path)
+    assert "`\\<img src=x>" in markdown
 
 
 def test_pdf(tmp_path: Path) -> None:

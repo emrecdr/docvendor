@@ -5,14 +5,21 @@ from html import escape
 from pathlib import Path, PurePosixPath
 
 import pytest
-from markdown_it import MarkdownIt
 
 from docvendor.adapters.processors import normalize_agent_markdown
 from docvendor.adapters.sources.local import office_archive
 from docvendor.adapters.sources.local.office_converter import convert_office_file
+from docvendor.adapters.typed_marks import mark_typed
 from docvendor.domain.errors import ExportError
 from docvendor.domain.models import FindingKind, without_tag_characters
-from tests.office_files import excel_xml, make_xlsx, relationships, sheet_xml
+from tests.office_files import (
+    excel_xml,
+    make_xlsx,
+    relationships,
+    rendered_elements,
+    rendered_tokens,
+    sheet_xml,
+)
 
 PREFIX = PurePosixPath("attachments/table")
 SHEET_LINKS = "xl/worksheets/_rels/sheet1.xml.rels"
@@ -186,14 +193,12 @@ def test_markdown_characters_stay_text() -> None:
 
 def _shown_cells(table: str) -> list[str]:
     """The text of each cell as a reader of the Markdown sees it."""
-    parser = MarkdownIt("commonmark").enable(["table", "strikethrough"])
-    tokens = parser.parse(normalize_agent_markdown(table)[0])
     return [
         "".join(
             child.content if child.type in ("text", "text_special") else f"<{child.type}>"
             for child in token.children or ()
         )
-        for token in tokens
+        for token in rendered_tokens(table)
         if token.type == "inline"
     ]
 
@@ -222,13 +227,6 @@ def test_a_reader_sees_the_same_text_as_in_excel() -> None:
     assert _shown_cells(_table(cells))[::2] == texts
 
 
-def _marks(markdown: str) -> set[str]:
-    """What a reader of the saved document gets besides text, such as an image."""
-    parser = MarkdownIt("commonmark").enable(["table", "strikethrough"])
-    tokens = parser.parse(normalize_agent_markdown(without_tag_characters(markdown))[0])
-    return {child.type for token in tokens for child in token.children or ()} - {"text"}
-
-
 @pytest.mark.parametrize(
     "text",
     [
@@ -246,8 +244,8 @@ def _marks(markdown: str) -> set[str]:
 def test_a_character_that_the_cleanup_removes_does_not_undo_an_escape(text: str) -> None:
     for hidden in ("\u200b", "\u200c", "\u2060", "\u00ad", "\ufeff", "\U000e0041"):
         cell = escape(text.format(hidden))
-        assert _marks(_table({"A1": cell, "A2": "[a]"})) == set()
-        assert _marks(_table({"A1": cell, "A2": "[a]", "B2": 1})) == set()
+        assert rendered_elements(_table({"A1": cell, "A2": "[a]"})) == set()
+        assert rendered_elements(_table({"A1": cell, "A2": "[a]", "B2": 1})) == set()
 
 
 def test_tag_characters_stay_for_the_warning_of_the_cleanup() -> None:
@@ -266,14 +264,14 @@ def test_a_run_without_text_does_not_separate_two_runs(first: str, second: str, 
     struck = f"<r><rPr><strike/></rPr><t>{empty}</t></r>"
     runs = f"<r><t>{escape(first)}</t></r>{struck}<r><t>{escape(second)}</t></r>"
     table = _table({"A1": f'<c r="A1" t="inlineStr"><is>{runs}</is></c>'})
-    assert _marks(table) == set()
+    assert rendered_elements(table) == set()
 
 
 def test_a_title_cannot_define_a_link() -> None:
     cells: dict[str, str | float] = {"A1": "[a]: http://example.com", "A2": "![a]", "B2": "see [a]"}
     table = _table(cells)
     assert table.startswith("\\[a]: http://example.com\n")
-    assert _marks(table) == set()
+    assert rendered_elements(table) == set()
     assert _table({"A1": "[a] [b]: c", "A2": 1, "B2": 2}).startswith("[a] [b]: c\n")
 
 
@@ -808,3 +806,9 @@ def test_the_strict_format_of_excel() -> None:
 def test_unreadable_files_fail(data: bytes, message: str) -> None:
     with pytest.raises(ExportError, match=message):
         _convert(data)
+
+
+def test_a_private_character_does_not_undo_an_escape() -> None:
+    stand_in = mark_typed("<")
+    markdown, _ = _convert(make_xlsx({"Data": sheet_xml({"A1": f"\\{stand_in}img src=x&gt;"})}))
+    assert f"| \\{stand_in}img src=x> |" in markdown

@@ -7,10 +7,16 @@ import zipfile
 import zlib
 from collections.abc import Mapping
 
+from markdown_it import MarkdownIt
+from markdown_it.token import Token
 from pptx import Presentation
 from pptx.chart.data import ChartData
 from pptx.enum.chart import XL_CHART_TYPE
+from pptx.presentation import Presentation as PptxPresentation
 from pptx.util import Inches
+
+from docvendor.adapters.processors import normalize_agent_markdown
+from docvendor.domain.models import without_tag_characters
 
 _OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006"
 _PACKAGE = "http://schemas.openxmlformats.org/package/2006"
@@ -83,6 +89,30 @@ def make_archive(parts: Mapping[str, str | bytes]) -> bytes:
     return buffer.getvalue()
 
 
+def rendered_tokens(markdown: str) -> list[Token]:
+    """The parts of the saved document, as a reader gets them."""
+    parser = MarkdownIt("commonmark").enable(["table", "strikethrough"])
+    return parser.parse(normalize_agent_markdown(without_tag_characters(markdown))[0])
+
+
+def rendered_elements(markdown: str) -> set[str]:
+    """What a reader of the saved document gets besides text, such as `image`."""
+    tokens = rendered_tokens(markdown)
+    kinds = {child.type for token in tokens for child in token.children or ()} - {"text"}
+    return kinds | {token.type for token in tokens} & {"html_block"}
+
+
+def live_elements(markdown: str) -> set[str]:
+    """The elements that text of an Office or PDF file must never become."""
+    return rendered_elements(markdown) & {"image", "link_open", "html_inline", "html_block"}
+
+
+def presentation_bytes(presentation: PptxPresentation) -> bytes:
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+    return buffer.getvalue()
+
+
 def make_docx(body_xml: str, extra_parts: Mapping[str, str | bytes] | None = None) -> bytes:
     return make_archive(
         {
@@ -139,10 +169,7 @@ def make_pptx() -> bytes:
     for red in (10, 20, 10):
         picture_shape = second.shapes.add_picture(io.BytesIO(make_png(red)), Inches(0), Inches(0))
         picture_shape.name = "Picture 1"
-
-    buffer = io.BytesIO()
-    presentation.save(buffer)
-    return buffer.getvalue()
+    return presentation_bytes(presentation)
 
 
 def sheet_xml(
@@ -214,7 +241,8 @@ def make_pdf(*pages: str) -> bytes:
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     ]
     for index, text in enumerate(pages):
-        stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET" if text else ""
+        lines = " 0 -14 Td ".join(f"({line}) Tj" for line in text.split("\n"))
+        stream = f"BT /F1 12 Tf 72 720 Td {lines} ET" if text else ""
         objects += [
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
             f"/Resources << /Font << /F1 3 0 R >> >> /Contents {5 + 2 * index} 0 R >>",

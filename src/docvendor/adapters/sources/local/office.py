@@ -8,7 +8,8 @@ from importlib.util import find_spec
 from pathlib import Path, PurePosixPath
 
 from docvendor.adapters.filesystem import write_utf8
-from docvendor.adapters.markdown_utils import document_title, escape_literal_text
+from docvendor.adapters.markdown_utils import document_title
+from docvendor.adapters.typed_marks import escape_literal_text
 from docvendor.domain.errors import ConfigurationError, ExportError, RemoteDocumentError
 from docvendor.domain.models import DocumentEntry, RemoteDocument, StagedDocument
 

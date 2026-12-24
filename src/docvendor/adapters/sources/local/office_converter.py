@@ -18,11 +18,11 @@ from markitdown import ArchiveLimits, DocumentConverter, MarkItDown, StreamInfo
 from markitdown.converters import DocxConverter, PdfConverter, PptxConverter
 
 from docvendor.adapters.conversion_report import missing_words
-from docvendor.adapters.markdown_utils import SLIDE_NUMBER_COMMENT, escape_literal_text
 from docvendor.adapters.sources.local import office_archive
 from docvendor.adapters.sources.local.excel_sheets import convert_excel
-from docvendor.adapters.sources.local.powerpoint_checks import powerpoint_findings
+from docvendor.adapters.sources.local.powerpoint_checks import powerpoint_findings, with_typed_marks
 from docvendor.adapters.sources.local.word_repair import repair_word
+from docvendor.adapters.typed_marks import escape_typed_marks, mark_typed, restore_typed_marks
 from docvendor.domain.errors import ExportError
 from docvendor.domain.models import Finding, FindingKind
 
@@ -42,10 +42,7 @@ _IMAGE_SUFFIXES = {
 }
 _SHOWN_IN_BROWSERS = frozenset({".bmp", ".gif", ".jpg", ".png", ".svg", ".webp"})
 _DATA_URI_RE = re.compile(r"\]\(data:([^;,()\s]*);base64,([A-Za-z0-9+/=]*)")
-_LINK_TARGET_RE = re.compile(r"(?<!\\)\]\([^()\s]*")
 _NOTE_LINK_RE = re.compile(r"<sup>(\[\[\d+\]\]\(#(?:foot|end)note-\d+\))</sup>")
-_SLIDE_NUMBER_RE = re.compile(SLIDE_NUMBER_COMMENT)
-_SLIDE_PICTURE_RE = re.compile(r"(!\[[^\[\]]*)(\]\([^()]*\))")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f]")
 _FORMULA_RE = re.compile(r"\$\$.+?\$\$|(?<!\$)\$(?![\s$])[^$\n]*(?<!\s)\$(?!\d)", re.DOTALL)
 
@@ -74,6 +71,8 @@ def convert_office_file(
         hint = "; it is probably a scan" if suffix == ".pdf" else ""
         raise ExportError(f"The file has no text{hint}")
     markdown, names = _save_images(markdown, assets_dir, assets_prefix)
+    if suffix != ".xlsx":  # this reader escapes the text itself and writes no stand-in
+        markdown = escape_typed_marks(markdown)
     findings += [
         _check(f"Browsers do not show this image: `{assets_prefix / name}`")
         for name in names
@@ -128,15 +127,13 @@ def _save_images(
 
 
 def _missing_words(text: str, markdown: str) -> list[Finding]:
-    return list(missing_words(text, _DATA_URI_RE.sub("", markdown)))
+    return list(missing_words(text, restore_typed_marks(_DATA_URI_RE.sub("", markdown))))
 
 
 def _convert_word(data: bytes) -> tuple[str, list[Finding]]:
     word = repair_word(data)
     markdown = _to_markdown(word.data, ".docx", DocxConverter())
     markdown = _NOTE_LINK_RE.sub(r"\1", markdown)
-    # A bar in an address would end the table cell.
-    markdown = _LINK_TARGET_RE.sub(lambda link: link[0].replace("|", "%7C"), markdown)
     findings = [*word.findings]
     if word.formulas:
         converted = len(_FORMULA_RE.findall(markdown))
@@ -154,23 +151,14 @@ def _convert_excel(data: bytes) -> tuple[str, list[Finding]]:
 
 def _convert_powerpoint(data: bytes) -> tuple[str, list[Finding]]:
     findings, text = powerpoint_findings(data)
-    markdown = _to_markdown(data, ".pptx", PptxConverter())
-    markdown = "\n".join(_escape_slide_line(line) for line in markdown.split("\n"))
+    markdown = _to_markdown(with_typed_marks(data), ".pptx", PptxConverter())
     return markdown, findings + _missing_words(text, markdown)
 
 
-def _escape_slide_line(line: str) -> str:
-    """Escape the text, but not the slide numbers and pictures that the converter writes."""
-    if _SLIDE_NUMBER_RE.fullmatch(line):
-        return line
-    if picture := _SLIDE_PICTURE_RE.fullmatch(line):
-        return escape_literal_text(picture[1]) + picture[2]
-    return escape_literal_text(line)
-
-
 def _convert_pdf(data: bytes) -> tuple[str, list[Finding]]:
-    lines = _to_markdown(data, ".pdf", PdfConverter()).split("\n")
-    markdown = "\n".join(escape_literal_text(line) for line in lines)
+    markdown = _to_markdown(data, ".pdf", PdfConverter())
+    # The converter writes only the bars of its tables. A typed bar looks the same.
+    markdown = "|".join(map(mark_typed, markdown.split("|")))
     findings = [_check("Headings, lists and images of a PDF are not kept. Compare all pages.")]
     with pdfplumber.open(io.BytesIO(data)) as pdf:
         empty = []

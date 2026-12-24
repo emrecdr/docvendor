@@ -5,7 +5,17 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from docvendor.adapters.sources.local.office_converter import convert_office_file
-from tests.office_files import make_docx, paragraph, picture, relationships, styled, word_xml
+from docvendor.domain.errors import ExportError
+from tests.office_files import (
+    live_elements,
+    make_docx,
+    paragraph,
+    picture,
+    relationships,
+    rendered_tokens,
+    styled,
+    word_xml,
+)
 
 HIDDEN = "<w:vanish/>"
 
@@ -302,6 +312,303 @@ def test_text_keeps_its_meaning(tmp_path: Path, text: str, properties: str, expe
     assert _convert(tmp_path, paragraph(text, properties)) == f"{expected}\n== report =="
 
 
+def _runs(*texts: str) -> str:
+    """One paragraph. A text that starts with `<` is the XML between two runs."""
+    runs = (t if t.startswith("<") else f"<w:r><w:t>{t}</w:t></w:r>" for t in texts)
+    return f"<w:p>{''.join(runs)}</w:p>"
+
+
+def _symbol(code: str) -> str:
+    return f'<w:r><w:sym w:font="Symbol" w:char="{code}"/></w:r>'
+
+
+def _formula(*texts: str) -> str:
+    """A text that starts with `<` is the XML between two texts."""
+    runs = (t if t.startswith("<") else f"<m:r><m:t>{t}</m:t></m:r>" for t in texts)
+    return f"<m:oMath>{''.join(runs)}</m:oMath>"
+
+
+def _bracket(start: str, text: str, end: str = ")") -> str:
+    properties = f'<m:dPr><m:begChr m:val="{start}"/><m:endChr m:val="{end}"/></m:dPr>'
+    return f"<m:d>{properties}<m:e><m:r><m:t>{text}</m:t></m:r></m:e></m:d>"
+
+
+def _link(*texts: str) -> str:
+    """A text that starts with `<` is the XML between two runs."""
+    runs = _runs(*texts).removeprefix("<w:p>").removesuffix("</w:p>")
+    return f'<w:hyperlink r:id="one-hyperlink">{runs}</w:hyperlink>'
+
+
+LINE_BREAK = "<w:r><w:br/></w:r>"
+# The mark of this paragraph is deleted, so the next paragraph is a part of it.
+MERGED_WITH_NEXT = '<w:pPr><w:rPr><w:del w:id="1"/></w:rPr></w:pPr>'
+TEXT_BOX = "<w:r><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>5</w:t></w:r></w:p>"
+TEXT_BOX += "</w:txbxContent></v:textbox></v:shape></w:pict></w:r>"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _runs("![a]", "(http://example.com/x.png)"),
+        _runs("!", "[a", "]", "(http://example.com/x.png)"),
+        _runs("![a]", "<w:r><w:rPr><w:b/></w:rPr><w:t/></w:r>", "(http://example.com/x.png)"),
+        _runs("![a]", "<w:r><w:softHyphen/></w:r>", "(http://example.com/x.png)"),
+        _runs("\\", "&lt;img src=x>"),
+        _runs("\\", "`&lt;img src=x>`"),
+        _runs("\\", "<w:r><w:tab/></w:r>", "\\`&lt;img src=x>`"),
+        _runs("![a]", _symbol("F028"), "http://example.com/x.png)"),
+        _runs("![a", _symbol("005D"), "(http://example.com/x.png)"),
+        _runs(_symbol("F03C"), "img src=x>"),
+        _runs(_formula("&lt;img src=x>")),
+        _runs(_formula("&lt;", "img src=x>")),
+        _runs(_formula("&lt;\u200bimg src=x>")),
+        _runs(_formula(_bracket("&lt;", "img src=x>"))),
+        _runs(_formula(_bracket("&lt;img src=x>", "a"))),
+        _runs(_formula("`"), "`&lt;img src=x>`"),
+        _runs(_formula("F[x](t)")),
+        _runs(_formula(_bracket("[", "a", "]"), "(b)")),
+        _runs("[a", _formula("](b)")),
+        _runs(MERGED_WITH_NEXT, "` a ") + _runs("`&lt;img src=x>`"),
+        _runs(MERGED_WITH_NEXT, "![a]") + _runs("(http://example.com/x.png)"),
+        _runs("&lt;", _link(" "), "img src=x>"),
+        _table(_row(_cell(_runs("&lt;", TEXT_BOX, "img src=x>")))),
+        _runs("a | b", LINE_BREAK, "--- | ---", LINE_BREAK, "`x | &lt;img src=x>`"),
+        _runs("`a\n# &lt;img src=x>`"),
+        _runs("` a\u2028\u2028&lt;img src=x>`"),
+        _runs('&lt;a name="x"/>&lt;img src=x>'),
+        _runs("a<!-- c -->&lt;img src=x>"),
+        _runs("a<w:other>&lt;img src=x></w:other>"),
+        _runs(_formula("a<!-- c -->&lt;img src=x>")),
+        _runs("`&lt;img src=x>`", "` b"),
+        _runs("`", "`&lt;img src=x>`"),
+        _runs("[a]: http://example.com/x.png") + _runs("![a]"),
+        _runs("[a]", ": http://example.com/x.png") + _runs("![a]"),
+        _table(_row(_cell(_runs("` b") + _runs("`&lt;img src=x>`")))),
+        _table(_row(_cell(_table(_row("` b", "`&lt;img src=x>`"))))),
+    ],
+)
+def test_text_in_parts_does_not_become_an_element(tmp_path: Path, body: str) -> None:
+    parts: dict[str, str | bytes] = {
+        "word/_rels/document.xml.rels": relationships({"one-hyperlink": "https://example.com"})
+    }
+    assert live_elements(_convert(tmp_path, body, parts)) == set()
+
+
+def test_normal_text_and_code_get_no_escape(tmp_path: Path) -> None:
+    texts = ["print d['k']: v", "Use `List&lt;T>` and `Map&lt;K,V>`", "See (1) [2] a|b!"]
+    for text in texts:
+        assert _convert(tmp_path, paragraph(text)).split("\n")[0] == text.replace("&lt;", "<")
+    cells = [_cell(paragraph("`&lt;T>`") + paragraph("`&lt;U>`")), "`![a](b.png)`", r"`a\|b`"]
+    row = _convert(tmp_path, _table(_row(*cells))).split("\n")[0]
+    assert row == r"| `<T>`  `<U>` | `![a](b.png)` | `a\\|b` |"
+
+
+def test_a_formula_can_end_with_a_smaller_sign(tmp_path: Path) -> None:
+    result = _convert(tmp_path, _runs("If ", _formula("p&lt;"), " 0.05"))
+    assert result.startswith("If $p<$ 0.05\n")
+    assert result.endswith("Formulas: 1 in the file, 1 in source.md")
+
+
+def test_a_symbol_and_a_formula_keep_their_text(tmp_path: Path) -> None:
+    body = _runs("f", _symbol("F028"), "x", _symbol("F061"), ") ", _formula("a&lt;b, a&lt;1"))
+    assert _convert(tmp_path, body).split("\n")[0] == "f(x\u03b1) $a< b, a<1$"
+
+
+@pytest.mark.parametrize("alt", ["a`", "a &lt;b title='"])
+def test_the_text_of_a_picture_does_not_change_the_text_after_it(tmp_path: Path, alt: str) -> None:
+    parts: dict[str, str | bytes] = {
+        "word/_rels/document.xml.rels": relationships({"one-image": "media/a.png"}),
+        "word/media/a.png": b"image",
+    }
+    cell = _cell(picture('r:embed="one-image"', alt) + paragraph("`&lt;img src=x>` '> c"))
+    assert live_elements(_convert(tmp_path, _table(_row(cell)), parts)) == {"image"}
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            _runs("Read this!", _link("the [new] guide")),
+            "Read this\\![the [new] guide](https://example.com)",
+        ),
+        (_runs("\\!", _link("a")), "\\\\\\![a](https://example.com)"),
+        (_runs("See!", _link("a", LINE_BREAK, "b")), "See\\![a\nb](https://example.com)"),
+        (_runs("See!", _link("[[x]]")), "See\\![[[x]]](https://example.com)"),
+        (  # inline code would hide the link
+            _runs("`", LINE_BREAK, "` Read!", _link("a"), " `"),
+            "\\`\n\\` Read\\![a](https://example.com) \\`",
+        ),
+    ],
+)
+def test_an_exclamation_mark_before_a_link_makes_no_image(
+    tmp_path: Path, body: str, expected: str
+) -> None:
+    parts: dict[str, str | bytes] = {
+        "word/_rels/document.xml.rels": relationships({"one-hyperlink": "https://example.com"})
+    }
+    markdown, _, _ = _convert(tmp_path, body, parts).partition("\n== report ==")
+    assert markdown == expected
+    assert live_elements(markdown) == {"link_open"}
+
+
+def test_the_picture_of_a_link_stays_a_picture(tmp_path: Path) -> None:
+    image = picture('r:embed="one-image"', "logo").removeprefix("<w:p>").removesuffix("</w:p>")
+    targets = {"one-hyperlink": "https://example.com", "one-image": "media/a.png"}
+    parts: dict[str, str | bytes] = {
+        "word/_rels/document.xml.rels": relationships(targets),
+        "word/media/a.png": b"image",
+    }
+    result = _convert(tmp_path, _runs("Look!", _link(image)), parts)
+    image = "![logo](attachments/guide/image-1.png)"
+    assert result.split("\n")[0] == f"Look\\![{image}](https://example.com)"
+    assert live_elements(result) == {"link_open", "image"}
+
+
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [
+        ("https://a.example/?b=(c", "https://a.example/?b=%28c"),
+        ("https://a.example/?b)&lt;img src=x&gt;`", "https://a.example/?b%29%3Cimg src=x%3E%60"),
+    ],
+)
+def test_an_address_does_not_end_its_link(tmp_path: Path, address: str, expected: str) -> None:
+    parts: dict[str, str | bytes] = {
+        "word/_rels/document.xml.rels": relationships({"one-hyperlink": address})
+    }
+    field = f' HYPERLINK "{address}" '
+    marks = [f'<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>' for kind in ("begin", "separate")]
+    code = f"<w:r><w:instrText>{field}</w:instrText></w:r>"
+    end = '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    anchor = f'<w:hyperlink w:anchor="{address}"><w:r><w:t>c</w:t></w:r></w:hyperlink>'
+    for link in (_link("a"), f"{marks[0]}{code}{marks[1]}<w:r><w:t>a</w:t></w:r>{end}"):
+        assert f"[a]({expected})" in _convert(tmp_path, _runs(link), parts)
+    assert f"[c](#{expected})" in _convert(tmp_path, _runs(anchor))
+
+
+def test_only_the_key_of_a_link_makes_an_address(tmp_path: Path) -> None:
+    parts: dict[str, str | bytes] = {
+        "word/_rels/document.xml.rels": relationships({"one-image": "media/a(1).png"}),
+        "word/media/a(1).png": b"image",
+    }
+    link = '<w:hyperlink w:anchor="one-image"><w:r><w:t>a</w:t></w:r></w:hyperlink>'
+    result = _convert(tmp_path, _runs(link) + picture('r:embed="one-image"', "b"), parts)
+    assert result.startswith("[a](#one-image)\n\n![b](attachments/guide/image-1.png)\n")
+
+
+def test_an_address_stays_in_its_line(tmp_path: Path) -> None:
+    address = "https://a.example/?b&#10;&#x2028;[a]:"
+    parts: dict[str, str | bytes] = {
+        "word/_rels/document.xml.rels": relationships({"one-hyperlink": address})
+    }
+    expected = "[a](https://a.example/?b%0A%E2%80%A8[a]:)"
+    assert _convert(tmp_path, _runs(_link("a")), parts).split("\n")[0] == expected
+
+
+def test_the_address_of_a_link_is_encoded_for_every_type(tmp_path: Path) -> None:
+    address = "https://a.example/?b)&lt;b&gt;"
+    parts: dict[str, str | bytes] = {
+        "word/_rels/document.xml.rels": relationships({"one-image": address})
+    }
+    link = _link("a").replace("one-hyperlink", "one-image")
+    assert live_elements(_convert(tmp_path, _runs(link), parts)) == {"link_open"}
+
+
+def test_the_address_of_a_picture_is_encoded(tmp_path: Path) -> None:
+    links = {"one-image": "media/a.png", "one-hyperlink": "https://a.example/?a|b)&lt;b&gt;"}
+    parts: dict[str, str | bytes] = {
+        "word/_rels/document.xml.rels": relationships(links),
+        "word/media/a.png": b"image",
+    }
+    click = '><a:hlinkClick r:id="one-hyperlink"/></wp:docPr>'
+    image = picture('r:embed="one-image"', "logo").replace("/>", click, 1)
+    row = _convert(tmp_path, _table(_row(_cell(image), "b")), parts).split("\n")[0]
+    link = "[![logo](attachments/guide/image-1.png)](https://a.example/?a%7Cb%29%3Cb%3E)"
+    assert row == f"| {link} | b |"
+
+
+def _note(text: str) -> str:
+    return word_xml("footnotes", f'<w:footnote w:id="2">{paragraph(text)}</w:footnote>')
+
+
+ACTIVE = "&lt;img src=x>"
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        {"mammoth/style-map": "p => img[src='http://a.example/x.png']:fresh"},
+        {
+            "_rels/.rels": relationships(
+                {"a-officeDocument": "word/other.xml", "b-officeDocument": "word/document.xml"}
+            ),
+            "word/other.xml": word_xml("document", f"<w:body>{paragraph(ACTIVE)}</w:body>"),
+        },
+        {
+            "word/_rels/document.xml.rels": relationships(
+                {"a-footnotes": "other.xml", "b-footnotes": "footnotes.xml"}
+            ),
+            "word/other.xml": _note(ACTIVE),
+        },
+        {
+            "word/_rels/document.xml.rels": relationships({"a-footnotes": "other.xml"}),
+            "word/footnotes.xml": _note(ACTIVE),
+            "word/other.xml": _note("note"),
+        },
+    ],
+)
+def test_the_converter_reads_only_the_repaired_parts(
+    tmp_path: Path, parts: dict[str, str | bytes]
+) -> None:
+    body = _runs("text", '<w:r><w:footnoteReference w:id="2"/></w:r>')
+    result = _convert(tmp_path, body, {"word/footnotes.xml": _note("note"), **parts})
+    assert result.startswith("text")
+    assert live_elements(result) <= {"link_open"}  # of the note
+
+
+def test_notes_in_the_part_of_the_styles_are_not_read(tmp_path: Path) -> None:
+    links = {"a-footnotes": "missing.xml", "a-styles": "footnotes.xml"}
+    parts: dict[str, str | bytes] = {
+        "word/_rels/document.xml.rels": relationships(links),
+        "word/footnotes.xml": _note(ACTIVE),
+    }
+    with pytest.raises(ExportError, match="footnote"):
+        _convert(tmp_path, _runs("text", '<w:r><w:footnoteReference w:id="2"/></w:r>'), parts)
+
+
+def test_the_type_of_an_image_cannot_write_markdown(tmp_path: Path) -> None:
+    kinds = {"png": "image/png)&lt;img src=x>", "gif": "image/x-emf"}
+    defaults = "".join(f'<Default Extension="{k}" ContentType="{v}"/>' for k, v in kinds.items())
+    namespace = "http://schemas.openxmlformats.org/package/2006/content-types"
+    links = {"one-image": "media/a.png", "two-image": "media/b.gif"}
+    parts: dict[str, str | bytes] = {
+        "[Content_Types].xml": f'<Types xmlns="{namespace}">{defaults}</Types>',
+        "word/_rels/document.xml.rels": relationships(links),
+        "word/media/a.png": b"image",
+        "word/media/b.gif": b"other image",
+    }
+    images = picture('r:embed="one-image"', "a") + picture('r:embed="two-image"', "b")
+    result = _convert(tmp_path, images, parts)
+    assert "![a](attachments/guide/image-1.png)\n\n![b](attachments/guide/image-2.emf)" in result
+
+
+def test_a_file_in_two_word_formats_is_refused(tmp_path: Path) -> None:
+    strict = "http://purl.oclc.org/ooxml/wordprocessingml/main"
+    symbol = f'<w:sym xmlns:s="{strict}" s:font="Symbol" s:char="3C"/>'
+    for part in (f'<s:p xmlns:s="{strict}"/>', f"<w:p><w:r>{symbol}</w:r></w:p>"):
+        with pytest.raises(ExportError, match="two Word formats"):
+            _convert(tmp_path, part)
+    # The converter does not read a page header.
+    header = word_xml("hdr", f'{paragraph("Header")}<s:p xmlns:s="{strict}"/>')
+    result = _convert(tmp_path, paragraph("Text"), {"word/header1.xml": header})
+    assert result.startswith("Text\n")
+    assert "Page header or footer text is not in source.md: `Header`" in result
+
+
+def test_an_example_of_an_image_in_inline_code_stays_as_it_is(tmp_path: Path) -> None:
+    text = "Write `![a](b.png)` here"
+    assert _convert(tmp_path, paragraph(text)) == f"{text}\n== report =="
+
+
 def test_a_bar_does_not_split_a_table_cell(tmp_path: Path) -> None:
     norm = '<m:d><m:dPr><m:begChr m:val="|"/><m:endChr m:val="|"/></m:dPr>'
     norm += "<m:e><m:r><m:t>a|b</m:t></m:r></m:e></m:d>"
@@ -322,6 +629,18 @@ def test_a_bar_does_not_split_a_table_cell(tmp_path: Path) -> None:
     assert r"\left\vert a\vert b\right\vert" in row
     assert r"![a\|b](attachments/guide/image-1.png)" in row
     assert "[site](https://example.com/?q=a%7Cb)" in row
+
+
+def test_a_backslash_before_a_bar_does_not_split_a_table_cell(tmp_path: Path) -> None:
+    parts: dict[str, str | bytes] = {
+        "word/_rels/document.xml.rels": relationships({"one-image": "media/a.png"}),
+        "word/media/a.png": b"image",
+    }
+    cells = [paragraph("a\\|b"), _runs("a\\", "|b"), picture('r:embed="one-image"', "a\\|b")]
+    result = _convert(tmp_path, _table(_row(*(_cell(cell) for cell in cells))), parts)
+    image = r"![a\\\|b](attachments/guide/image-1.png)"
+    assert result.split("\n")[0] == rf"| a\\\|b | a\\\|b | {image} |"
+    assert "table_open" in {token.type for token in rendered_tokens(result)}
 
 
 def test_text_of_a_shape_without_a_text_fallback_is_kept(tmp_path: Path) -> None:

@@ -1074,3 +1074,8 @@ def test_cross_link_processor_rewrites_a_link_with_code_in_its_label(
     assert _rewrite_links(tmp_path, text, source=source, url=url) == (
         "Run `x` as in [the `synced.md` file](synced.md), not `[y](./synced.md)`\n"
     )
+
+
+def test_the_text_of_an_anchor_stays_and_keeps_the_next_escape() -> None:
+    text = r'Write \<a name="x"/>\<img src=x>'
+    assert normalize_agent_markdown(text)[0] == f"{text}\n"

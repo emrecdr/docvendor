@@ -72,7 +72,6 @@ IMAGE_SUFFIXES = frozenset(
 # The start of an HTML tag, and of the target of a link.
 HTML_START_PART = r"<(?=[A-Za-z/!?]|\Z)"
 LINK_TARGET_START_PART = r"(?<=\])\("
-_LITERAL_RE = re.compile(rf"(?<!\\)(\\*){HTML_START_PART}|{LINK_TARGET_START_PART}")
 
 
 _INVISIBLE_CHAR_TABLE = str.maketrans("", "", "\ufeff\u200b\u200c\u2060\u00ad")
@@ -105,19 +104,12 @@ def split_hidden(text: str) -> tuple[str, str]:
     return without_invisible_characters(visible), "\U000e0020" * (len(text) - len(visible))
 
 
-def escape_literal_text(line: str) -> str:
-    """Escape what Markdown would read as an HTML tag or as the target of a link.
-
-    Inline code needs no escape. A backslash in the text before a tag is escaped too.
-    """
-    visible, hidden = split_hidden(line)
-    chunks = (
-        chunk
-        if is_code
-        else _LITERAL_RE.sub(lambda found: f"{(found[1] or '') * 2}\\{found[0][-1]}", chunk)
-        for is_code, chunk in split_inline_code(visible)
-    )
-    return "".join(chunks) + hidden
+def is_escaped(text: str, index: int) -> bool:
+    """True when an odd number of backslashes stands before the character at `index`."""
+    start = index
+    while start and text[start - 1] == "\\":
+        start -= 1
+    return (index - start) % 2 == 1
 
 
 def strip_html_comment_line(stripped: str, in_comment: bool) -> tuple[str, bool]:
@@ -429,10 +421,11 @@ def _inline_targets(line: str) -> Iterator[tuple[bool, str]]:
     # An image can be inside a link: the first pass finds the image, the second pass the link.
     for text in (line, MARKDOWN_LINK_OR_IMAGE_RE.sub("image", line)):
         for match in MARKDOWN_LINK_OR_IMAGE_RE.finditer(text):
+            is_image = match[1] == "!" and not is_escaped(text, match.start())
             if parts := split_destination(match[3]):
-                yield match[1] == "!", parts[0]
+                yield is_image, parts[0]
             elif destination := match[3].strip():
-                yield match[1] == "!", destination
+                yield is_image, destination
 
 
 def iter_link_targets(markdown: str) -> Iterator[tuple[bool, str]]:
