@@ -35,6 +35,7 @@ from docvendor.adapters.markdown_utils import (
     split_inline_code,
     strip_html_comment_line,
     sub_links,
+    without_invisible_characters,
 )
 from docvendor.adapters.sources.azure_devops.url_parser import (
     RepoFileRef,
@@ -58,7 +59,6 @@ from docvendor.domain.models import (
 
 logger = logging.getLogger(__name__)
 
-_INVISIBLE_CHAR_TABLE = str.maketrans("", "", "\ufeff\u200b\u200c\u2060\u00ad")
 _DIRECTION_CHAR_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
 _UNICODE_SPACES = (
     "\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
@@ -475,12 +475,12 @@ def normalize_agent_markdown(text: str) -> tuple[str, int]:
     for (kind, raw_line), (next_kind, next_line) in pairwise(classified):
         match kind:
             case LineKind.FENCE_OPEN:
-                line = raw_line.translate(_INVISIBLE_CHAR_TABLE).translate(_UNICODE_SPACE_TABLE)
+                line = without_invisible_characters(raw_line).translate(_UNICODE_SPACE_TABLE)
                 char_cleaned_lines.append(line.rstrip(" \t"))
             case LineKind.FENCE_BODY | LineKind.FENCE_CLOSE | LineKind.INDENTED_CODE:
                 char_cleaned_lines.append(raw_line)
             case LineKind.TEXT:
-                line = raw_line.translate(_INVISIBLE_CHAR_TABLE).translate(_UNICODE_SPACE_TABLE)
+                line = without_invisible_characters(raw_line).translate(_UNICODE_SPACE_TABLE)
                 if line.strip().lower() in {"[[_toc_]]", "[[_tosp_]]"}:
                     continue
                 had_content = bool(line.strip())

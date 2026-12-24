@@ -1,4 +1,4 @@
-"""DocumentSource for one downloaded Word, PowerPoint or PDF file."""
+"""DocumentSource for one downloaded Office or PDF file."""
 
 import hashlib
 import re
@@ -8,12 +8,18 @@ from importlib.util import find_spec
 from pathlib import Path, PurePosixPath
 
 from docvendor.adapters.filesystem import write_utf8
-from docvendor.adapters.markdown_utils import document_title
+from docvendor.adapters.markdown_utils import document_title, escape_literal_text
 from docvendor.domain.errors import ConfigurationError, ExportError, RemoteDocumentError
 from docvendor.domain.models import DocumentEntry, RemoteDocument, StagedDocument
 
-OFFICE_SUFFIXES = frozenset({".docx", ".pdf", ".pptx"})
+_EXCEL_SUFFIX = ".xlsx"
+OFFICE_SUFFIXES = frozenset({".docx", ".pdf", ".pptx", _EXCEL_SUFFIX})
 _MAX_ID_LENGTH = 80
+
+
+def converter_package(name: str) -> str:
+    """The package that converts the file `name`, for the record of its origin."""
+    return "lxml" if name.lower().endswith(_EXCEL_SUFFIX) else "markitdown"
 
 
 class OfficeFileSource:
@@ -30,8 +36,7 @@ class OfficeFileSource:
     def validate(self, entry: DocumentEntry) -> None:  # noqa: ARG002
         if find_spec("markitdown") is None:
             raise ConfigurationError(
-                "Word, PowerPoint and PDF files need extra packages: install docvendor[office], "
-                "see README.md"
+                "Office and PDF files need extra packages: install docvendor[office], see README.md"
             )
 
     def canonical_key(self, entry: DocumentEntry) -> str:
@@ -69,21 +74,22 @@ class OfficeFileSource:
 
         assets_dir = staging_dir / assets_prefix
         markdown_file = staging_dir / "document.md"
+        suffix = self._path.suffix.lower()
         try:
-            markdown, findings = convert_office_file(
-                self._data, self._path.suffix.lower(), assets_dir, assets_prefix
-            )
+            markdown, findings = convert_office_file(self._data, suffix, assets_dir, assets_prefix)
+            # A later heading is mostly a chapter, such as "Introduction", and slides start with
+            # their number. The title property of a file is mostly a default, "Presentation".
+            title = document_title(markdown.partition("\n")[0])
+            if suffix == _EXCEL_SUFFIX:  # it has only the names of its sheets
+                markdown = f"# {escape_literal_text(self._path.stem)}\n\n{markdown}"
             write_utf8(markdown_file, f"{markdown}\n")
         except OSError as exc:
             raise ExportError(f"Cannot save the converted file: {exc}") from exc
-        # A later heading is mostly a chapter, such as "Introduction", and slides start with their
-        # number. The title property of a file is mostly a default, such as "Presentation".
-        first_line = markdown.partition("\n")[0]
         return StagedDocument(
             markdown_file,
             assets_dir if assets_dir.is_dir() else None,
             findings=findings,
-            title=document_title(first_line),
+            title=title,
         )
 
 

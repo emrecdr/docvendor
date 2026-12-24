@@ -75,7 +75,7 @@ MERGED += "columns are followed by empty cells."
         ),
         (  # a header row with less columns, and text that looks like markup
             _table(_row("A"), _row("2*3*4", "a_b&#xAD;c")),
-            "| A |  |\n| --- | --- |\n| 2\\*3\\*4 | a\\_b\u00adc |\n== report ==",
+            "| A |  |\n| --- | --- |\n| 2\\*3\\*4 | a\\_bc |\n== report ==",
         ),
         (  # a content control around a cell, and a deleted first row
             _table(
@@ -288,6 +288,7 @@ def test_footnotes_are_repaired_too(tmp_path: Path) -> None:
         ("Run &lt;tool&gt; if a &lt; b", "", "Run \\<tool> if a < b"),
         ("C:\\&lt;name&gt; and `run &lt;tool&gt;`", "", "C:\\\\\\<name> and `run <tool>`"),
         ("# Install", "", "\\# Install"),
+        ("&lt;\u200b!-- x --> y\U000e0041", "", "\\<!-- x --> y\U000e0020"),
         ("6", '<w:vertAlign w:val="superscript"/>', "<sup>6</sup>"),
         ("2", '<w:vertAlign w:val="subscript"/>', "<sub>2</sub>"),
         (

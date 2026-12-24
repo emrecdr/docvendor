@@ -26,7 +26,7 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
   - `uv run docvendor init` (write a manifest to start from)
   - `uv run docvendor ping` (try the sign-in of Confluence and Azure DevOps, without a manifest)
   - `uv run docvendor fetch <url> --out <dir>` (save one document with its origin and a conversion report)
-  - `uv run docvendor fetch <file.docx|.pptx|.pdf> --source-url <url> --out <dir>` (the same for a downloaded file)
+  - `uv run docvendor fetch <file.docx|.pptx|.xlsx|.pdf> --source-url <url> --out <dir>` (the same for a downloaded file)
   - `uv run docvendor status <file-or-dir>...` (check if the originals of fetched documents changed; exits `3`; `--files <folder>` compares downloaded files with new copies)
 
 ## Architecture (Inward Dependencies Only)
@@ -62,7 +62,7 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 - `docvendor fetch` (`run_fetch`) runs the same `SyncService` for one entry, with `ProvenanceRepository` as its state and `AgentMarkdownProcessor` -> `ConversionReportProcessor`. It never replaces a result without `--force`. `swap_outputs` removes `provenance.json` first and moves it in last, because it marks a complete result. `confluence/page_checks.py` reports what a Confluence page loses; a check whose request fails becomes a finding. The warnings of `AgentMarkdownProcessor` reach the report through `ConversionReportProcessor.add_check`.
 - `docvendor status` (`run_status`) compares `provenance.json` files with their sources through `fetch_remote` and `source_change()`, and writes nothing. The recorded URL is not trusted: it passes `_url_entry` and `validate` before a request. A problem with one document is a `FAILED` result. HTTP 404 raises `DocumentNotFoundError`, a `RemoteDocumentError`. With `--files`, the recorded `input_file` is compared with the names in the folder and never opened as a path.
 - `docvendor ping` (`run_ping`) runs the checks in `CONNECTION_CHECKS` with the HTTP client of each source, not its factory, so it does not start `cme`. A server with public pages answers a wrong token with HTTP 200: the Confluence check refuses the user `anonymous`, and the Azure DevOps check lists the repositories.
-- `docvendor fetch <file.docx|.pptx|.pdf> --source-url <url>` uses `OfficeFileSource` (`local/office.py`). MarkItDown is the optional extra `docvendor[office]`: only `local/office_converter.py` and the modules that it imports may import `markitdown`, `pptx`, `pdfplumber` or `lxml`. `office_converter.py` sets `ORT_DISABLE_TELEMETRY` before it imports `markitdown`; keep that order. `word_repair.py` changes the Word XML before the conversion, `word_styles.py` reads what a paragraph gets from its style, and `conversion_report.missing_words` reports words that the result does not have.
+- `docvendor fetch <file.docx|.pptx|.xlsx|.pdf> --source-url <url>` uses `OfficeFileSource` (`local/office.py`). MarkItDown is the optional extra `docvendor[office]`: only `local/office_converter.py` and the modules that it imports may import `markitdown`, `pptx`, `pdfplumber` or `lxml`. `office_converter.py` sets `ORT_DISABLE_TELEMETRY` before it imports `markitdown`; keep that order. `word_repair.py` changes the Word XML before the conversion, `word_styles.py` reads what a paragraph gets from its style, `excel_sheets.py` and `excel_formats.py` read `.xlsx` files with `lxml` instead of MarkItDown, and `conversion_report.missing_words` reports words that the result does not have.
 
 ## Engineering & Security Guardrails
 

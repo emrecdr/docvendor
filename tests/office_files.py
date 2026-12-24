@@ -1,6 +1,7 @@
-"""Builds small Word, PowerPoint and PDF files for the tests."""
+"""Builds small Word, PowerPoint, Excel and PDF files for the tests."""
 
 import io
+import re
 import struct
 import zipfile
 import zlib
@@ -27,6 +28,12 @@ _NAMESPACES = " ".join(
         "v": "urn:schemas-microsoft-com:vml",
     }.items()
 )
+_SHEET_NAMESPACES = (
+    'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+    f'xmlns:r="{_OFFICE}/relationships" xmlns:a="{_DRAWING}/main" '
+    f'xmlns:xdr="{_DRAWING}/spreadsheetDrawing" '
+    'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+)
 _CONTENT_TYPES = f"""<Types xmlns="{_PACKAGE}/content-types">
 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
 <Default Extension="xml" ContentType="application/xml"/>
@@ -51,6 +58,11 @@ def make_png(red: int) -> bytes:
 def word_xml(root: str, content: str) -> str:
     """A Word part, for example a header with the root element `hdr`."""
     return f"<w:{root} {_NAMESPACES}>{content}</w:{root}>"
+
+
+def excel_xml(root: str, content: str) -> str:
+    """An Excel part, for example the styles with the root element `styleSheet`."""
+    return f"<{root} {_SHEET_NAMESPACES}>{content}</{root}>"
 
 
 def relationships(targets: Mapping[str, str]) -> str:
@@ -131,6 +143,65 @@ def make_pptx() -> bytes:
     buffer = io.BytesIO()
     presentation.save(buffer)
     return buffer.getvalue()
+
+
+def sheet_xml(
+    cells: Mapping[str, str | float], *, rows: Mapping[int, str] | None = None, more: str = ""
+) -> str:
+    """The cells `{"A1": value}`. A text that starts with `<c ` is the XML of the whole cell.
+
+    `rows` has the attributes of a row, and `more` the XML after the cells, such as merged cells.
+    """
+    lines: dict[int, str] = {}
+    for reference, value in cells.items():
+        if not isinstance(value, str):
+            cell = f'<c r="{reference}"><v>{value}</v></c>'
+        elif value.startswith("<c "):
+            cell = value
+        else:
+            cell = f'<c r="{reference}" t="inlineStr"><is><t>{value}</t></is></c>'
+        number = int(re.sub(r"\D", "", reference))
+        lines[number] = lines.get(number, "") + cell
+    content = "".join(
+        f'<row r="{number}" {(rows or {}).get(number, "")}>{line}</row>'
+        for number, line in lines.items()
+    )
+    return excel_xml("worksheet", f"<sheetData>{content}</sheetData>{more}")
+
+
+def make_xlsx(
+    sheets: Mapping[str, str],
+    *,
+    states: Mapping[str, str] | None = None,
+    properties: str = "",
+    parts: Mapping[str, str | bytes] | None = None,
+) -> bytes:
+    """The sheets `{name: sheet_xml(...)}`. Sheet 1 is the part `xl/worksheets/sheet1.xml`."""
+    items = "".join(
+        f'<sheet name="{name}" sheetId="{index}" r:id="{index}-worksheet" '
+        f'state="{(states or {}).get(name, "visible")}"/>'
+        for index, name in enumerate(sheets, start=1)
+    )
+    links = {f"{index}-worksheet": f"worksheets/sheet{index}.xml" for index in range(1, 9)}
+    names = {name.lower() for name in parts or {}}
+    links |= {
+        f"a-{kind}": f"{kind}.xml"
+        for kind in ("sharedStrings", "styles")
+        if f"xl/{kind}.xml".lower() in names
+    }
+    return make_archive(
+        {
+            "[Content_Types].xml": _CONTENT_TYPES,
+            "_rels/.rels": relationships({"a-officeDocument": "xl/workbook.xml"}),
+            "xl/_rels/workbook.xml.rels": relationships(links),
+            "xl/workbook.xml": excel_xml("workbook", f"{properties}<sheets>{items}</sheets>"),
+            **{
+                f"xl/worksheets/sheet{index}.xml": content
+                for index, content in enumerate(sheets.values(), start=1)
+            },
+            **(parts or {}),
+        }
+    )
 
 
 def make_pdf(*pages: str) -> bytes:

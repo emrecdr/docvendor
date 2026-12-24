@@ -8,7 +8,7 @@ applyTo: "tests/**/*.py"
 
 - **Keep tests offline and deterministic:** Never make live HTTP or CLI network calls in pytest.
   - Reuse `FakeSource`, `InMemoryStateRepository`, `FakeDocumentWriter`, `make_remote`, and `make_record` from `tests/fakes.py` for domain/application tests.
-  - Build Word, PowerPoint and PDF files in memory with `tests/office_files.py`. Do not commit binary files.
+  - Build Word, PowerPoint, Excel and PDF files in memory with `tests/office_files.py`. Do not commit binary files.
   - Use `respx.mock()` for `httpx` tests and local fakes (`tests/adapters/confluence/fake_cme.py`, `tests/adapters/azure_devops/fake_az.py`) for subprocess adapters. `test_real_cme.py` is the exception: it runs the installed `cme` against a server on `127.0.0.1`.
   - Create symlinks with the `make_symlink` fixture, which skips the test where Windows refuses them.
 - **Test failure & security boundaries:** Cover non-UTF-8 files, YAML/Pydantic schema errors, path traversal/symlink escapes, `3xx` redirects, retries/`Retry-After`, local SHA-256 drift, and interruption handling.

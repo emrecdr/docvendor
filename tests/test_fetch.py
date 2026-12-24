@@ -20,7 +20,15 @@ from docvendor.cli import app
 from docvendor.domain.errors import ConfigurationError
 from docvendor.domain.models import DocumentEntry, OriginStatus, RemoteDocument, SyncStatus
 from tests.confluence_server import TITLE, ConfluenceServer
-from tests.office_files import make_docx, make_pptx, paragraph, picture, relationships
+from tests.office_files import (
+    make_docx,
+    make_pptx,
+    make_xlsx,
+    paragraph,
+    picture,
+    relationships,
+    sheet_xml,
+)
 
 ORG = "https://dev.azure.com/myorg"
 REPO_API = f"{ORG}/proj/_apis/git/repositories/repo"
@@ -257,7 +265,7 @@ def test_a_document_that_cannot_be_checked_fails(repo: FakeRepo, out: Path) -> N
         ("https://me:hunter2\uff20x@example.com/x", None, "Invalid URL"),
         ("https://example.com/pages/1?os_password=hunter2", None, "os_password"),
         ("missing.docx", SHAREPOINT_URL, "not found"),
-        ("table.xlsx", SHAREPOINT_URL, r"\.xlsx"),
+        ("table.xls", SHAREPOINT_URL, r"'\.xls' files; use \.docx, \.pdf, \.pptx, \.xlsx"),
         ("guide.docx", None, "--source-url"),
         ("guide.docx", "contoso/guide.docx", "--source-url"),
         ("guide.docx", "https://me:hunter2@contoso.com/guide.docx", "--source-url"),
@@ -272,7 +280,7 @@ def test_a_document_that_cannot_be_checked_fails(repo: FakeRepo, out: Path) -> N
 def test_fetch_refuses_bad_input(
     repo: FakeRepo, out: Path, target: str, source_url: str | None, message: str
 ) -> None:
-    for name in ("guide.docx", "table.xlsx"):
+    for name in ("guide.docx", "table.xls"):
         Path(name).write_bytes(b"file")
     with pytest.raises(ConfigurationError, match=message) as refused:
         run_fetch(FetchOptions(target, out, source_url=source_url))
@@ -342,6 +350,28 @@ def test_fetch_file_saves_the_images(repo: FakeRepo, out: Path) -> None:
     saved = sorted(name for name in _files(out) if name.startswith("attachments/"))
     assert saved == ["attachments/deck-pptx/image-1.png", "attachments/deck-pptx/image-2.png"]
     assert "Image is not saved" not in (out / "conversion-report.md").read_text("utf-8")
+
+
+def test_fetch_excel_file(repo: FakeRepo, out: Path) -> None:
+    file = Path("Server_list (2026).xlsx")
+    cells: dict[str, str | float] = {"A1": "Name", "B1": "Cost", "A2": "app|01", "B2": 1200}
+    file.write_bytes(make_xlsx({"Old data": sheet_xml(cells)}, states={"Old data": "hidden"}))
+    options = FetchOptions(str(file), out, source_url=SHAREPOINT_URL)
+    report = run_fetch(options)
+
+    assert report.result.status is SyncStatus.CREATED, report.result.message
+    assert (out / "source.md").read_text(encoding="utf-8") == (
+        "# Server_list (2026)\n\n## Old data\n\n"
+        "| Name | Cost |\n| --- | --- |\n| app\\|01 | 1200 |\n"
+    )
+    assert [finding.text for finding in report.result.findings] == [
+        "Hidden sheets are included: `Old data`"
+    ]
+    provenance = json.loads((out / "provenance.json").read_bytes())
+    assert provenance["title"] == "Server_list (2026)"
+    assert provenance["document_id"] == "server-list-2026-xlsx"
+    assert sorted(provenance["tools"]) == ["docvendor", "lxml"]
+    assert run_fetch(options).result.status is SyncStatus.SKIPPED
 
 
 @pytest.fixture

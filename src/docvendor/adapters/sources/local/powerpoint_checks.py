@@ -10,9 +10,9 @@ from pptx.slide import Slide
 
 from docvendor.adapters.sources.local.office_archive import (
     count_objects,
-    objects_text,
     open_archive,
     sensitivity_labels,
+    unconverted_objects,
 )
 from docvendor.domain.models import Finding, FindingKind
 
@@ -32,8 +32,7 @@ def powerpoint_findings(data: bytes) -> tuple[list[Finding], str]:
         )
     if formulas := sum(1 for slide in slides for _ in slide._element.iter("{*}oMath")):
         objects["formulas"] = formulas
-    if objects:
-        checks.append(f"Not converted: {objects_text(objects)}")
+    checks += unconverted_objects(objects)
     checks += _table_checks(slides)
     texts = [slide._element for slide in slides]
     texts += [slide.notes_slide._element for slide in slides if slide.has_notes_slide]

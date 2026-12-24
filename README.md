@@ -30,7 +30,7 @@ Teams keep architecture docs, runbooks, and service guides scattered across Conf
 - **Built for AI coding agents:** Strips Confluence chrome and noise (breadcrumbs, review comments, TOC/empty-anchor tags, `<font>`, `<mark>`, base64 image blobs, duplicate frontmatter properties, space-padded tables), normalizes Unicode whitespace and Azure DevOps macros (`[[_TOC_]]`, `::: mermaid`), rewrites internal cross-links to relative local `.md` paths, and optionally emits provenance frontmatter, `llms.txt`, and `llms-full.txt`.
 - **Safe by default:** Atomic file and asset installs, SHA-256 local-edit drift detection for documents and their attachments, origin/path-traversal guards, `docvendor ping` to try the sign-in first, `--doctor` pre-flight validation, and `--check` CI gates, also without secrets (`--offline`).
 - **No silent loss:** Each export of a Confluence page is compared with the stored page. The run names macros, merged cells and words that the Markdown file does not have.
-- **Traceable migrations:** `docvendor fetch` saves one Confluence page, Azure DevOps file, or downloaded Word, PowerPoint or PDF file, with its origin and a report of what the conversion lost. `docvendor status` later tells you if an original changed.
+- **Traceable migrations:** `docvendor fetch` saves one Confluence page, Azure DevOps file, or downloaded Word, PowerPoint, Excel or PDF file, with its origin and a report of what the conversion lost. `docvendor status` later tells you if an original changed.
 - **Frictionless Azure DevOps auth:** Uses your existing Azure CLI login (`az login`) by default locally or workload identity federation (`AzureCLI@2`) in pipelines—no PAT required unless you want one.
 
 ### How It Works
@@ -67,7 +67,7 @@ Go from zero to synced local documentation in 5 steps.
 - **Option B — Run in any other repository (your own project):**
   ```bash
   # Install a release once as a global uv CLI tool:
-  uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.4.0"
+  uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.5.0"
   docvendor --version
 
   # Or from a local copy of this repository:
@@ -79,9 +79,9 @@ Go from zero to synced local documentation in 5 steps.
 
   `--exclude-newer "3 days"` skips dependencies that are younger than three days, so that others can find a harmful version first. `uv` saves the option and uses it for upgrades too.
 
-  To convert Word, PowerPoint and PDF files with `docvendor fetch`, install the optional packages too:
+  To convert Word, PowerPoint, Excel and PDF files with `docvendor fetch`, install the optional packages too:
   ```bash
-  uv tool install --python 3.13 --exclude-newer "3 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.4.0"
+  uv tool install --python 3.13 --exclude-newer "3 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.5.0"
   ```
 
 ### 2. Configure credentials (for the source(s) you use)
@@ -502,19 +502,29 @@ git diff --no-index .local/migration/guide/source.md .local/migration/guide-new/
 
 For a downloaded file, download it again first and use the same `--source-url`. Keep the first `source.md` as it is and edit a copy, or the comparison also shows your own edits. A newer version of docvendor can convert the same content differently; `provenance.json` names the versions that were used.
 
-#### Word, PowerPoint and PDF Files
+#### Word, PowerPoint, Excel and PDF Files
 
-`fetch` converts a downloaded `.docx`, `.pptx` or `.pdf` file on your computer. It sends nothing to a server and does not open links in the file. It also turns off the usage data that ONNX Runtime, a package that MarkItDown needs, sends to Microsoft by default. The conversion needs the optional packages of `docvendor[office]`, see [Install](#1-install).
+`fetch` converts a downloaded `.docx`, `.pptx`, `.xlsx` or `.pdf` file on your computer. It sends nothing to a server and does not open links in the file. It also turns off the usage data that ONNX Runtime, a package that MarkItDown needs, sends to Microsoft by default. The conversion needs the optional packages of `docvendor[office]`, see [Install](#1-install).
 
 `fetch` repairs a Word file before the conversion: it repeats the value of merged rows, adds empty cells for merged columns, removes hidden text and accepts tracked changes. It keeps the headings of a company template when their style is based on a built-in heading or has an outline level. Text such as `<service>` stays visible, because `fetch` writes it as `\<service>`.
+
+An Excel file becomes one table for each sheet, below a heading with the name of the sheet:
+
+- A cell has the text that Excel shows, such as `25%`. Dates have the form `2026-03-01`. A formula has its saved result.
+- A line with only one value above the table becomes a paragraph, because it is mostly a title.
+- The value of a merged cell is repeated in the rows below it. Web links, struck text and line breaks stay. A link to another place in the same file becomes text. Empty columns are left out.
+- Hidden sheets, rows and columns are included. Check them before you share the result.
+- The report does not name the colour of a cell that has a value. When a colour has a meaning, write it down by hand.
+- Only `.xlsx` works. Save an `.xls`, `.xlsb` or `.xlsm` file as `.xlsx` in Excel first.
 
 | File       | The report lists                                                                                                          |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------- |
 | Word       | The sensitivity label, merged cells, tables inside a cell, hidden text, tracked changes, comments, page header and footer text, automatic numbers that are missing or different, formulas, charts, diagrams, embedded files, imported documents, audio and video files, images that were not saved |
 | PowerPoint | The sensitivity label, merged cells, superscript and subscript text, hidden slides, speaker notes, comments, text of the slide master, charts, diagrams, embedded files, audio and video files, formulas |
+| Excel      | The sensitivity label, page header and footer text, hidden sheets, rows and columns, formulas without a saved result, links that a formula builds, links of text boxes, pictures and empty cells, formats that are not supported, pictures in a cell, comments, cells that have only a colour, merged cells, text boxes, charts, images, and a result that is too large for an AI agent to read at once |
 | PDF        | A fixed note, because headings, lists and images are not kept; pages without text; characters that cannot be read          |
 
-For Word and PowerPoint, the report also names words of the file that are missing in `source.md`. A PDF without text fails, because it is probably a scan. A file with a password fails too: save a copy without the password first.
+For Word, PowerPoint and Excel, the report also names words of the file that are missing in `source.md`. A PDF without text fails, because it is probably a scan. A file with a password fails too: save a copy without the password first.
 
 ### Check the Originals Later
 
@@ -617,7 +627,7 @@ Ready-to-use workflow templates live in [examples/ci/](examples/ci/):
 Minimal CI steps:
 
 ```bash
-uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.4.0"
+uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.5.0"
 docvendor --check --offline --format markdown   # in checks of pull requests
 docvendor --format markdown                     # in scheduled sync jobs
 ```

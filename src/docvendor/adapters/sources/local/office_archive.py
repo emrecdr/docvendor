@@ -1,6 +1,7 @@
-"""Opens the ZIP archive inside a Word or PowerPoint file, and names the objects in it."""
+"""Opens the ZIP archive inside an Office file, and names the parts and objects in it."""
 
 import io
+import posixpath
 import re
 import zipfile
 from collections import Counter
@@ -11,11 +12,11 @@ from lxml import etree
 from docvendor.domain.errors import ExportError
 
 MAX_UNPACKED_BYTES = 200 * 1024 * 1024
+XML_TRUE = ("1", "true")
 
 _CHART_LINKS_RE = re.compile(r"/charts/_rels/[^/]+\.rels$")
 _LABEL_INFO = "docMetadata/LabelInfo.xml"
 _CUSTOM_PROPERTIES = "docProps/custom.xml"
-_XML_TRUE = ("1", "true")
 _LABEL_PROPERTY_RE = re.compile(r"MSIP_Label_([0-9a-f-]+)_(Enabled|Name)", re.IGNORECASE)
 _OBJECTS = (
     ("charts", re.compile(r"/charts/chart[^/]*\.xml$")),
@@ -49,7 +50,51 @@ def parse_xml(data: bytes) -> etree._Element:
 
 
 def read_part(archive: zipfile.ZipFile, name: str) -> etree._Element | None:
-    return parse_xml(archive.read(name)) if name in archive.namelist() else None
+    try:
+        data = archive.read(name)
+    except KeyError:
+        return None
+    return parse_xml(data)
+
+
+def _links_name(name: str) -> str:
+    folder, _, base = name.rpartition("/")
+    return f"{folder}/_rels/{base}.rels".lstrip("/")
+
+
+def part_size(archive: zipfile.ZipFile, name: str) -> int:
+    """The unpacked bytes of a part and of the list of its links."""
+    names = (name, _links_name(name))
+    return sum(item.file_size for item in archive.infolist() if item.filename in names)
+
+
+def linked_parts(archive: zipfile.ZipFile, name: str) -> dict[str, tuple[str, str]]:
+    """What `name` links to: `{id: (type, part or address)}`. No name means the file itself."""
+    links = read_part(archive, _links_name(name))
+    if links is None:
+        return {}
+    folder = posixpath.dirname(name)
+    names = set(archive.namelist())
+    same_names = {part.lower(): part for part in names}  # a link can differ in case
+    parts = {}
+    for link in links:
+        target = link.get("Target", "")
+        # A target such as `#Data!A1` is a place in the file, not a part.
+        if link.get("TargetMode") != "External" and not target.startswith("#"):
+            target = posixpath.normpath(posixpath.join("/", folder, target)).lstrip("/")
+            if target not in names:
+                target = same_names.get(target.lower(), target)
+        parts[link.get("Id", "")] = (link.get("Type", "").rpartition("/")[2], target)
+    return parts
+
+
+def main_part(archive: zipfile.ZipFile, program: str, root_name: str) -> tuple[str, etree._Element]:
+    """The name and the content of the part that holds the document, such as `word/document.xml`."""
+    name = dict(linked_parts(archive, "").values()).get("officeDocument", "")
+    root = read_part(archive, name)
+    if root is None or etree.QName(root).localname != root_name:
+        raise ExportError(f"The file contains no {program} {root_name}")
+    return name, root
 
 
 def sensitivity_labels(archive: zipfile.ZipFile) -> list[str]:
@@ -75,7 +120,7 @@ def _active_labels(archive: zipfile.ZipFile) -> list[str]:
         active = [
             label.get("id", "").strip("{}").lower()
             for label in label_info.iter("{*}label")
-            if label.get("enabled") in _XML_TRUE and label.get("removed") not in _XML_TRUE
+            if label.get("enabled") in XML_TRUE and label.get("removed") not in XML_TRUE
         ]
     else:
         active = [
@@ -107,5 +152,7 @@ def count_objects(archive: zipfile.ZipFile) -> Counter[str]:
     )
 
 
-def objects_text(counts: Counter[str]) -> str:
-    return ", ".join(f"{label} ({count})" for label, count in counts.items())
+def unconverted_objects(counts: Counter[str]) -> list[str]:
+    """Return the report text for `counts`, or nothing."""
+    objects = ", ".join(f"{label} ({count})" for label, count in counts.items())
+    return [f"Not converted: {objects}"] if objects else []

@@ -38,7 +38,11 @@ from docvendor.adapters.sources.confluence.source import (
     check_confluence_connection,
     create_confluence_source,
 )
-from docvendor.adapters.sources.local.office import OFFICE_SUFFIXES, OfficeFileSource
+from docvendor.adapters.sources.local.office import (
+    OFFICE_SUFFIXES,
+    OfficeFileSource,
+    converter_package,
+)
 from docvendor.adapters.sources.local.source import (
     LocalSource,
     create_local_source,
@@ -494,10 +498,7 @@ _FETCH_OUTPUTS = (
     _PROVENANCE_FILE,
 )
 # Recorded in provenance.json with their versions.
-_CONVERTER_PACKAGES = {
-    SourceKind.CONFLUENCE: ("confluence-markdown-exporter",),
-    SourceKind.LOCAL: ("markitdown",),
-}
+_CONVERTER_PACKAGES = {SourceKind.CONFLUENCE: ("confluence-markdown-exporter",)}
 _SECRET_KEY_RE = re.compile(
     r"token|sig$|signature|auth$|authkey|api_?key|secret|passw|pwd|jwt|credential", re.IGNORECASE
 )
@@ -660,7 +661,11 @@ def _fetch_into(
 ) -> FetchReport:
     """Build the result in a temporary folder inside `out`, then swap it in."""
     (entry,) = manifest.entries
-    converters = _CONVERTER_PACKAGES.get(entry.source, ())
+    converters = (
+        _CONVERTER_PACKAGES.get(entry.source, ())
+        if input_file is None
+        else (converter_package(input_file),)
+    )
     replaces = any((out / name).exists() for name in _FETCH_OUTPUTS)
     report = ConversionReportProcessor()
     try:

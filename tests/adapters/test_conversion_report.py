@@ -2,7 +2,7 @@
 
 from pathlib import Path, PurePosixPath
 
-from docvendor.adapters.conversion_report import ConversionReportProcessor
+from docvendor.adapters.conversion_report import ConversionReportProcessor, missing_words
 from docvendor.domain.models import (
     DocumentEntry,
     Finding,
@@ -109,3 +109,7 @@ def test_report_layout(tmp_path: Path) -> None:
     assert "No loss was found automatically. Compare source.md with the original." in clean.text
     assert "## Check by hand" not in clean.text
     assert "## Changed" not in clean.text
+
+
+def test_a_character_without_a_form_does_not_make_a_word_missing() -> None:
+    assert missing_words("docu\u200bmen\u00adtation", "documentation") == ()

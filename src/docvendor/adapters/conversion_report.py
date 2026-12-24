@@ -13,6 +13,7 @@ from docvendor.adapters.markdown_utils import (
     is_table_delimiter,
     iter_link_targets,
     iter_markdown_lines,
+    without_invisible_characters,
 )
 from docvendor.domain.models import (
     DocumentEntry,
@@ -32,8 +33,8 @@ _WORDS_SHOWN = 10
 
 
 def _words(text: str) -> Counter[str]:
-    soft_hyphen = "\xad"  # it splits a word on the page only
-    return Counter(_WORD_RE.findall(text.replace(soft_hyphen, "").casefold()))
+    # A soft hyphen, for example, splits a word on the page only.
+    return Counter(_WORD_RE.findall(without_invisible_characters(text).casefold()))
 
 
 def missing_words(text: str, markdown: str) -> tuple[Finding, ...]:

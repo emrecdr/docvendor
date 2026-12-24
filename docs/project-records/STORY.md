@@ -53,3 +53,10 @@ Format:
 - What happened: an unexpected error fails only its document, and a locked file is tried again. docvendor warns about HTML comments, which only an agent sees.
 - What changed our mind: own rules for what is code missed hidden comments in three ways, so a real Markdown parser counts them now.
 - Where we stand now: the company certificate, a real sign-in and Confluence Cloud are still not tested.
+
+## 2026-12-24: Excel files (v0.5.0)
+- Where we stood: `docvendor fetch` refused an Excel file, and MarkItDown writes `NaN` for each empty cell.
+- What we set out to do: convert `.xlsx` files without a silent loss and without a new package.
+- What happened: an own small reader, tested with public files against the export of LibreOffice. The report names what a table cannot show.
+- What changed our mind: the public files hardly use formats such as `0.0,,"M"`. The code review found those faults by reading the rules, not by comparing files. A check of its fixes showed that the cleanup of invisible characters could undo an escape, also in Word, PowerPoint and PDF files. That is corrected too.
+- Where we stand now: it is not tested yet on Windows by hand, or with files of the migration.

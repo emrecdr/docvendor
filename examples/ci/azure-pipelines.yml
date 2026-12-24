@@ -16,7 +16,7 @@ pool:
 
 variables:
   # A release of docvendor. Test a new one before you change this line.
-  DOCVENDOR: "git+https://github.com/emrecdr/docvendor@v0.4.0"
+  DOCVENDOR: "git+https://github.com/emrecdr/docvendor@v0.5.0"
 
 steps:
   - checkout: self

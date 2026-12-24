@@ -10,6 +10,7 @@ import yaml
 from markdown_it import MarkdownIt
 
 from docvendor.adapters.validation import load_yaml
+from docvendor.domain.models import without_tag_characters
 
 # Any indent: fences nested in list items are often indented 4+ spaces.
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
@@ -68,7 +69,13 @@ _MAX_NESTING = 100  # of quotes and lists; the parser drops what is deeper
 IMAGE_SUFFIXES = frozenset(
     {".avif", ".bmp", ".gif", ".ico", ".jpeg", ".jpg", ".png", ".svg", ".webp"}
 )
-_LITERAL_RE = re.compile(r"(?<!\\)(\\*)<(?=[A-Za-z/!?]|\Z)|(?<=\])\(")
+# The start of an HTML tag, and of the target of a link.
+HTML_START_PART = r"<(?=[A-Za-z/!?]|\Z)"
+LINK_TARGET_START_PART = r"(?<=\])\("
+_LITERAL_RE = re.compile(rf"(?<!\\)(\\*){HTML_START_PART}|{LINK_TARGET_START_PART}")
+
+
+_INVISIBLE_CHAR_TABLE = str.maketrans("", "", "\ufeff\u200b\u200c\u2060\u00ad")
 
 
 class LineKind(StrEnum):
@@ -81,17 +88,36 @@ class LineKind(StrEnum):
     FENCE_CLOSE = "fence_close"
 
 
+def without_invisible_characters(text: str) -> str:
+    """Remove the characters that only say where a line can break, such as a soft hyphen."""
+    return text.translate(_INVISIBLE_CHAR_TABLE)
+
+
+def split_hidden(text: str) -> tuple[str, str]:
+    """Return the text as it is after the cleanup, and as many tag characters as it had.
+
+    The cleanup removes some characters. Between `<` and `b>`, that would undo an escape. So
+    escape only the first text, and put the second one after it: the cleanup warns about it.
+    """
+    if text.isascii():
+        return text, ""
+    visible = without_tag_characters(text)
+    return without_invisible_characters(visible), "\U000e0020" * (len(text) - len(visible))
+
+
 def escape_literal_text(line: str) -> str:
     """Escape what Markdown would read as an HTML tag or as the target of a link.
 
     Inline code needs no escape. A backslash in the text before a tag is escaped too.
     """
-    return "".join(
+    visible, hidden = split_hidden(line)
+    chunks = (
         chunk
         if is_code
         else _LITERAL_RE.sub(lambda found: f"{(found[1] or '') * 2}\\{found[0][-1]}", chunk)
-        for is_code, chunk in split_inline_code(line)
+        for is_code, chunk in split_inline_code(visible)
     )
+    return "".join(chunks) + hidden
 
 
 def strip_html_comment_line(stripped: str, in_comment: bool) -> tuple[str, bool]:

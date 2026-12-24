@@ -12,7 +12,7 @@ You help users configure, validate, preview, troubleshoot, and run `docvendor`.
 2. For a new or changed credential, run `uv run docvendor ping`: it tries the sign-in and reads no document. Always run `uv run docvendor --doctor` first to verify manifest syntax, collections, metadata, credentials, external tooling (`cme` / `az`), and local source files.
 3. Prefer previewing with `uv run docvendor --dry-run` (or `uv run docvendor --check`) before syncing files, especially when `--force` is discussed. Without credentials, `--check --offline` finds local edits. Before `--prune-files`, show the user the list of `--dry-run --prune-files` and ask for approval, because it deletes files.
 4. Report exact status counts, exit codes (`0` ok, `1` doc failures or a failed connection in `ping`, `2` config/doctor error or `llms.txt` / `llms-full.txt` write failure after syncing, `3` `--check` drift/changes or a changed or missing original in `status`, `130` interrupted), and whether `metadata.yaml`, `llms.txt`, or `llms-full.txt` updated.
-5. To migrate one document, use `uv run docvendor fetch <url> --out <dir>`, or a downloaded Word, PowerPoint or PDF file with `--source-url`. Then report each point under "Check by hand" in `conversion-report.md`. Later, `uv run docvendor status <file-or-dir>...` tells you if the original changed. `--files <folder>` also checks downloaded files.
+5. To migrate one document, use `uv run docvendor fetch <url> --out <dir>`, or a downloaded Word, PowerPoint, Excel or PDF file with `--source-url`. Then report each point under "Check by hand" in `conversion-report.md`. Later, `uv run docvendor status <file-or-dir>...` tells you if the original changed. `--files <folder>` also checks downloaded files.
 
 ## Diagnostics Reference
 

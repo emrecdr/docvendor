@@ -1,7 +1,6 @@
 """Changes a Word file, so that its conversion keeps the meaning, and reports what is lost."""
 
 import io
-import posixpath
 import re
 import zipfile
 from collections.abc import Iterable, Mapping
@@ -15,14 +14,15 @@ from lxml.builder import ElementMaker
 from docvendor.adapters.markdown_utils import escape_literal_text
 from docvendor.adapters.sources.local.office_archive import (
     count_objects,
-    objects_text,
+    linked_parts,
+    main_part,
     open_archive,
     parse_xml,
     read_part,
     sensitivity_labels,
+    unconverted_objects,
 )
 from docvendor.adapters.sources.local.word_styles import WordStyles, property_value
-from docvendor.domain.errors import ExportError
 from docvendor.domain.models import Finding, FindingKind
 
 _MAX_COLUMNS = 63  # the limit of Word
@@ -345,20 +345,6 @@ def _span(value: str | None, *, default: int) -> int:
     return default if value is None else min(int(value), _MAX_COLUMNS)
 
 
-def _linked_parts(archive: zipfile.ZipFile, name: str) -> dict[str, str]:
-    """The parts that `name` links to, by type, such as `styles`. No name means the file itself."""
-    folder, _, base = name.rpartition("/")
-    links = f"{folder}/_rels/{base}.rels".lstrip("/")
-    if links not in archive.namelist():
-        return {}
-    return {
-        link.get("Type", "").rpartition("/")[2]: posixpath.join(
-            "/", folder, link.get("Target", "")
-        ).lstrip("/")
-        for link in parse_xml(archive.read(links))
-    }
-
-
 def _with_parts(archive: zipfile.ZipFile, parts: Mapping[str, _Part]) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as output:
@@ -443,19 +429,15 @@ def _findings_beside_the_document(
     objects = count_objects(archive)
     if imported := document.count_imported_documents():
         objects["imported documents"] = imported
-    if objects:
-        texts.append(f"Not converted: {objects_text(objects)}")
+    texts += unconverted_objects(objects)
     return [Finding(FindingKind.CHECK, text) for text in dict.fromkeys(texts)]
 
 
 def repair_word(data: bytes) -> RepairedWord:
     """Raise ExportError when the file has no Word document."""
     with open_archive(data) as archive:
-        name = _linked_parts(archive, "").get("officeDocument", "")
-        root = read_part(archive, name)
-        if root is None or etree.QName(root).localname != "document":
-            raise ExportError("The file contains no Word document")
-        linked = _linked_parts(archive, name)
+        name, root = main_part(archive, "Word", "document")
+        linked = dict(linked_parts(archive, name).values())
         names = {
             kind: linked.get(kind, str(PurePosixPath(name).with_name(f"{kind}.xml")))
             for kind in ("styles", "numbering", "footnotes", "endnotes")

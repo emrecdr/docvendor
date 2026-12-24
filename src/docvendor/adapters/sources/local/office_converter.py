@@ -1,4 +1,7 @@
-"""Converts Word, PowerPoint and PDF files with MarkItDown. Needs the extra `docvendor[office]`."""
+"""Converts Office and PDF files. Needs the extra `docvendor[office]`.
+
+MarkItDown converts all types except Excel, see `excel_sheets.py`.
+"""
 
 import base64
 import binascii
@@ -17,6 +20,7 @@ from markitdown.converters import DocxConverter, PdfConverter, PptxConverter
 from docvendor.adapters.conversion_report import missing_words
 from docvendor.adapters.markdown_utils import SLIDE_NUMBER_COMMENT, escape_literal_text
 from docvendor.adapters.sources.local import office_archive
+from docvendor.adapters.sources.local.excel_sheets import convert_excel
 from docvendor.adapters.sources.local.powerpoint_checks import powerpoint_findings
 from docvendor.adapters.sources.local.word_repair import repair_word
 from docvendor.domain.errors import ExportError
@@ -53,7 +57,12 @@ def convert_office_file(
 
     Raise ExportError when the file cannot be converted.
     """
-    convert = {".docx": _convert_word, ".pdf": _convert_pdf, ".pptx": _convert_powerpoint}[suffix]
+    convert = {
+        ".docx": _convert_word,
+        ".pdf": _convert_pdf,
+        ".pptx": _convert_powerpoint,
+        ".xlsx": _convert_excel,
+    }[suffix]
     try:
         markdown, findings = convert(data)
     except ExportError:
@@ -136,6 +145,11 @@ def _convert_word(data: bytes) -> tuple[str, list[Finding]]:
     if lost_images > 0:
         findings.append(_check(f"Images that are not saved, such as linked ones: {lost_images}"))
     return markdown, findings + _missing_words(word.text, markdown)
+
+
+def _convert_excel(data: bytes) -> tuple[str, list[Finding]]:
+    markdown, findings, text = convert_excel(data)
+    return markdown, findings + _missing_words(text, markdown)
 
 
 def _convert_powerpoint(data: bytes) -> tuple[str, list[Finding]]:

@@ -1,6 +1,6 @@
 ---
 name: docvendor-workflow
-description: "Run, validate, troubleshoot, or dry-run documentation syncs using docvendor. Use when syncing Confluence, Azure DevOps, or local Markdown docs, running --doctor pre-flight checks, checking CI drift with --check, deleting the files of removed documents with --prune-files, saving one document or a Word, PowerPoint or PDF file with fetch, checking saved documents with status, trying a connection with ping, or diagnosing sync failures."
+description: "Run, validate, troubleshoot, or dry-run documentation syncs using docvendor. Use when syncing Confluence, Azure DevOps, or local Markdown docs, running --doctor pre-flight checks, checking CI drift with --check, deleting the files of removed documents with --prune-files, saving one document or a Word, PowerPoint, Excel or PDF file with fetch, checking saved documents with status, trying a connection with ping, or diagnosing sync failures."
 argument-hint: "[--doctor | --dry-run | --check [--offline] | --prune-files | --only <glob> | --source <kind>]"
 user-invocable: true
 ---
@@ -42,7 +42,7 @@ Use `fetch` to migrate a single document. It needs no `sources.yaml`:
 
 ```bash
 uv run docvendor fetch <url> --out <dir>
-uv run docvendor fetch <file.docx|.pptx|.pdf> --source-url <address of the original> --out <dir>
+uv run docvendor fetch <file.docx|.pptx|.xlsx|.pdf> --source-url <address of the original> --out <dir>
 ```
 
 - Read `conversion-report.md` in the folder, and give the user each point under "Check by hand".

@@ -10,11 +10,13 @@ from docvendor.adapters.markdown_utils import (
     clean_inline_markdown,
     count_hidden_comments,
     document_title,
+    escape_literal_text,
     extract_first_h1,
     frontmatter_end_index,
     iter_markdown_lines,
     mark_indented_code,
     parse_frontmatter,
+    split_hidden,
     split_inline_code,
     strip_html_comment_line,
     sub_links,
@@ -256,3 +258,21 @@ def test_an_escaped_backtick_starts_no_inline_code(line: str, code: list[str]) -
     chunks = split_inline_code(line)
     assert [text for is_code, text in chunks if is_code] == code
     assert "".join(text for _, text in chunks) == line
+
+
+@pytest.mark.parametrize(
+    ("text", "escaped"),
+    [
+        ("<\u200bb>", "\\<b>"),
+        ("![a]\u00ad(b)", "![a]\\(b)"),
+        ("`<b>`\u2060` c", "`\\<b>`` c"),
+        ("<\U000e0041b> c", "\\<b> c\U000e0020"),
+    ],
+)
+def test_an_escape_sees_the_text_as_it_is_after_the_cleanup(text: str, escaped: str) -> None:
+    assert escape_literal_text(text) == escaped
+
+
+def test_the_flag_of_scotland_is_not_hidden() -> None:
+    flag = "\U0001f3f4" + "".join(chr(0xE0000 + ord(letter)) for letter in "gbsct") + "\U000e007f"
+    assert split_hidden(f"a{flag}\u200bb") == (f"a{flag}b", "")
