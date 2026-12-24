@@ -67,7 +67,7 @@ Go from zero to synced local documentation in 5 steps.
 - **Option B — Run in any other repository (your own project):**
   ```bash
   # Install a release once as a global uv CLI tool:
-  uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.5.0"
+  uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.5.1"
   docvendor --version
 
   # Or from a local copy of this repository:
@@ -81,7 +81,7 @@ Go from zero to synced local documentation in 5 steps.
 
   To convert Word, PowerPoint, Excel and PDF files with `docvendor fetch`, install the optional packages too:
   ```bash
-  uv tool install --python 3.13 --exclude-newer "3 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.5.0"
+  uv tool install --python 3.13 --exclude-newer "3 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.5.1"
   ```
 
 ### 2. Configure credentials (for the source(s) you use)
@@ -627,7 +627,7 @@ Ready-to-use workflow templates live in [examples/ci/](examples/ci/):
 Minimal CI steps:
 
 ```bash
-uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.5.0"
+uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.5.1"
 docvendor --check --offline --format markdown   # in checks of pull requests
 docvendor --format markdown                     # in scheduled sync jobs
 ```
@@ -716,7 +716,7 @@ Explicit `CME_EXPORT__*` and `CME_CONNECTION_CONFIG__*` variables in your proces
 
 - Moving a document's `destination` in `sources.yaml` exports to the new path and logs a warning, leaving the old file in place. [`--prune-files`](#delete-old-files) deletes it.
 - Deleting a Confluence page, Azure DevOps file, or local source file reports `FAILED`; any previously synced destination file stays untouched.
-- For an archived Confluence page, the run logs a warning, and the result of the document says that the page is archived. An unchanged page stays `SKIPPED`, and your file stays as it is. Confluence Cloud refuses to send the attachments of an archived page, so a new or forced export of a page with images reports `FAILED`. Restore the page in Confluence first, or use `docvendor fetch`, which keeps the text and lists the missing images.
+- For an archived Confluence page, the run logs a warning, and the result of the document says that the page is archived. An unchanged page stays `SKIPPED`, and your file stays as it is. Confluence Cloud refuses to send the attachments of an archived page, so a new or forced export of a page with images reports `FAILED`. Restore the page in Confluence first, or use `docvendor fetch`, which keeps the text and lists the missing images. Where Atlassian removed the old API of Confluence Cloud, `fetch` fails too: the exporter then finds a page only through the search, which leaves out archived pages.
 - Confluence does not change a page's version when only an attachment changes (for example a new version of an embedded image or PDF), so the sync treats the page as unchanged until its text is edited. Run `docvendor --force --only <destination>` to refresh it sooner.
 - Links between synced documents are rewritten only when a document is exported. After you add an entry to `sources.yaml`, documents that were already synced keep the upstream link to it until they change upstream; run `docvendor --force` (optionally with `--only`) to rewrite them. The same applies after an upgrade that changes Markdown processing: unchanged documents are not re-exported.
 - `--prune-metadata` cleans stale records in `metadata.yaml` only. Use [`--prune-files`](#delete-old-files) to delete the files too.

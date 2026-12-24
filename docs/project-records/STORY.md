@@ -60,3 +60,10 @@ Format:
 - What happened: an own small reader, tested with public files against the export of LibreOffice. The report names what a table cannot show.
 - What changed our mind: the public files hardly use formats such as `0.0,,"M"`. The code review found those faults by reading the rules, not by comparing files. A check of its fixes showed that the cleanup of invisible characters could undo an escape, also in Word, PowerPoint and PDF files. That is corrected too.
 - Where we stand now: it is not tested yet on Windows by hand, or with files of the migration.
+
+## 2026-12-26: typed text stays text (v0.5.1)
+- Where we stood: Word saves one sentence in several pieces. `![a]` and `(address)` in two pieces became a live image, and a `|` moved values into a wrong column.
+- What we set out to do: keep every typed mark of a Word, PowerPoint or PDF file as text.
+- What happened: each typed mark gets a stand-in before the conversion, and the escape sees the final text. The converter of Word files gets only the parts that docvendor repaired. The exporter `cme` 5.10.1 works on Confluence Cloud sites without the old API.
+- What changed our mind: an escape before the conversion must guess what will stand between two texts. Each check found one more special case, so the mechanism was replaced instead of extended.
+- Where we stand now: code between two typed lines of three backticks still shows some backslashes. Windows is tested only by the automatic tests.
