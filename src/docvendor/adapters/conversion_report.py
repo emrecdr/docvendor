@@ -26,7 +26,8 @@ from docvendor.domain.models import (
 
 _NOTHING_FOUND = "No loss was found automatically. Compare source.md with the original."
 
-_WORD_RE = re.compile(r"\w{2,}")
+# A number keeps its sign and its decimals: without them, `1.5` and `15` would look the same.
+_WORD_RE = re.compile(r"(?:(?<!\w)[-\u2212](?=\d))?\w*\d\w*(?:[.,]\d\w*)*%?|\w{2,}")
 # The star of an escaped "\*" is text.
 _MARKUP_RE = re.compile(r"\\(?=[*_|])|(?<!\\)\*|~~|</?(?:s|sub|sup|u)>")
 _WORDS_SHOWN = 10
@@ -38,12 +39,15 @@ def _words(text: str) -> Counter[str]:
 
 
 def missing_words(text: str, markdown: str) -> tuple[Finding, ...]:
-    """Report words of the original `text` that `markdown` does not have, whatever the reason."""
+    """Report words and numbers of `text` that `markdown` does not have, whatever the reason."""
     missing = _words(text) - _words(_MARKUP_RE.sub("", markdown))
     if not missing:
         return ()
     examples = ", ".join(f"`{word}`" for word in sorted(missing)[:_WORDS_SHOWN])
-    found = f"Words that are not in the Markdown file: {missing.total()}, for example {examples}"
+    found = (
+        f"Words or numbers that are not in the Markdown file: {missing.total()}, for example "
+        f"{examples}"
+    )
     return (Finding(FindingKind.CHECK, found),)
 
 

@@ -2,6 +2,8 @@
 
 from pathlib import Path, PurePosixPath
 
+import pytest
+
 from docvendor.adapters.conversion_report import ConversionReportProcessor, missing_words
 from docvendor.domain.models import (
     DocumentEntry,
@@ -113,3 +115,31 @@ def test_report_layout(tmp_path: Path) -> None:
 
 def test_a_character_without_a_form_does_not_make_a_word_missing() -> None:
     assert missing_words("docu\u200bmen\u00adtation", "documentation") == ()
+
+
+@pytest.mark.parametrize(
+    ("original", "markdown", "lost"),
+    [
+        ("limit 1.5 of 2", "limit 15 of 2", "1.5"),
+        ("at -5 or \u22125", "at 5 or 5", "-5"),
+        ("step 7", "step", "7"),
+        ("40% of 1,000.50", "40 of 1,000", "1,000.50"),
+        ("v1.2.3", "v1.2.4", "v1.2.3"),
+    ],
+)
+def test_a_lost_number_is_reported(original: str, markdown: str, lost: str) -> None:
+    found = "".join(finding.text for finding in missing_words(original, markdown))
+    assert f"`{lost}`" in found
+
+
+@pytest.mark.parametrize(
+    ("original", "markdown"),
+    [
+        ("pages 3-5, on 2026-12-25", "pages 3-5, on 2026-12-25."),
+        ("10 m2 and -5", "10 m<sup>2</sup> and **-5**"),
+        ("total 7.", "| total | 7 |"),
+        ("7", "1. 7"),
+    ],
+)
+def test_a_number_that_is_kept_is_not_reported(original: str, markdown: str) -> None:
+    assert missing_words(original, markdown) == ()

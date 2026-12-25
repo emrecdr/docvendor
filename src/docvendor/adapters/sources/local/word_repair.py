@@ -39,6 +39,7 @@ _CELL_SEPARATOR = " / "
 _EXAMPLE_LENGTH = 40
 _ADDRESS_TABLE = str.maketrans({mark: quote(mark) for mark in "()<>`|\r\n\u2028\u2029"})
 _SYMBOL_MARKS = frozenset("!#%&()*+,./:;<=>?[]_{|}~")  # the same in the font Symbol and in ASCII
+_HEADING_ID_RE = re.compile(r"Heading[1-6]")  # the converter makes a heading of these
 _HEADING_MARK_RE = re.compile(r"\A(\s*)(?=#{1,6}(?:\s|\Z))")
 _WORD_NAMESPACES = frozenset(
     {
@@ -71,6 +72,9 @@ class RepairedWord:
     text: str  # source.md should contain each word of it
     formulas: int
     images: int
+    headings: int
+    tables: int
+    links: int  # to an address outside the document
 
 
 class _Part:
@@ -121,6 +125,31 @@ class _Part:
 
     def count_images(self) -> int:
         return sum(1 for _ in self.root.iter("{*}blip", "{*}imagedata"))
+
+    def count_headings(self) -> int:
+        """After `name_headings`."""
+        names = (
+            property_value(paragraph, "pPr/pStyle")
+            for paragraph in self._all("p")
+            if _has_text(paragraph)
+        )
+        return sum(
+            name is not None and _HEADING_ID_RE.fullmatch(name) is not None for name in names
+        )
+
+    def count_tables(self) -> int:
+        return sum(1 for table in self._all("tbl") if self._own(table, "tr"))
+
+    def count_links(self, targets: Mapping[str, tuple[str, str]]) -> int:
+        """Without those whose text shows the address: a mail address is normal text then."""
+        count = 0
+        for link in self._all("hyperlink"):
+            ids = (key for name, key in link.attrib.items() if etree.QName(name).localname == "id")
+            _, target = targets.get(str(next(ids, "")), ("", ""))
+            text = restore_typed_marks(self._text_in(link))
+            shows_mail = target.startswith("mailto:") and target.removeprefix("mailto:") in text
+            count += bool(text and target) and not shows_mail
+        return count
 
     def count_imported_documents(self) -> int:
         return len(self._all("altChunk"))
@@ -556,4 +585,9 @@ def repair_word(data: bytes) -> RepairedWord:
             text=restore_typed_marks(" ".join(part.text() for part in parts.values())),
             formulas=sum(part.count_formulas() for part in parts.values()),
             images=sum(part.count_images() for part in parts.values()),
+            headings=sum(part.count_headings() for part in parts.values()),
+            tables=sum(part.count_tables() for part in parts.values()),
+            links=sum(
+                part.count_links(linked_parts(archive, name)) for name, part in parts.items()
+            ),
         )

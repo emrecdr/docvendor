@@ -400,7 +400,7 @@ def test_fetch_confluence_reports_every_loss(confluence_env: ConfluenceServer, o
         "Comments: at least 2. They are not copied.",
         "Image is not saved: `attachments/123/502.png`",
         "Macro `roadmap`: 1",
-        "Words that are not in the Markdown file: 2, for example `caption`, `checklist`",
+        "Words or numbers that are not in the Markdown file: 2, for example `caption`, `checklist`",
     ]
 
     assert run_fetch(FetchOptions(confluence_env.page_url, out)).result.status is SyncStatus.SKIPPED

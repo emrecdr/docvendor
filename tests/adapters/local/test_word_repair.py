@@ -224,8 +224,44 @@ def test_text_that_the_converter_drops_is_reported(tmp_path: Path) -> None:
     ruby = "<w:p><w:ruby><w:rubyBase><w:r><w:t>Tokyo Osaka</w:t></w:r></w:rubyBase></w:ruby></w:p>"
     result = _convert(tmp_path, paragraph("Text **a|b** snake_case") + ruby)
     assert result.endswith(
-        "Words that are not in the Markdown file: 2, for example `osaka`, `tokyo`"
+        "Words or numbers that are not in the Markdown file: 2, for example `osaka`, `tokyo`"
     )
+
+
+def test_the_mark_of_a_note_and_an_address_hide_no_lost_number(tmp_path: Path) -> None:
+    parts: dict[str, str | bytes] = {
+        "word/_rels/document.xml.rels": relationships(
+            {"a-footnotes": "footnotes.xml", "one-hyperlink": "https://example.com/7"}
+        ),
+        "word/footnotes.xml": _notes("The note"),
+    }
+    lost = "<w:p><w:ruby><w:rubyBase><w:r><w:t>1 7</w:t></w:r></w:rubyBase></w:ruby></w:p>"
+    body = _runs("Blahdeblah", _reference(2), "1 ", _link("a")) + lost
+    assert _convert(tmp_path, body, parts).endswith(
+        "Words or numbers that are not in the Markdown file: 2, for example `1`, `7`"
+    )
+
+
+def test_kept_words_and_addresses_are_not_reported(tmp_path: Path) -> None:
+    image = picture('r:embed="one-image"', "logo.gif").removeprefix("<w:p>").removesuffix("</w:p>")
+    links = {"one-hyperlink": "mailto:help@example.com", "one-image": "media/a.png"}
+    parts: dict[str, str | bytes] = {
+        "word/_rels/document.xml.rels": relationships(links),
+        "word/media/a.png": b"image",
+    }
+    result = _convert(tmp_path, _runs(image, "Lorem ", _link("help@example.com")), parts)
+    assert result.endswith(")Lorem help@example.com\n== report ==")
+
+
+def test_lost_headings_tables_and_links_are_counted(tmp_path: Path) -> None:
+    links = {"one-hyperlink": "mailto:help@example.com", "two-hyperlink": "https://example.com"}
+    mail = _link("mail")
+    page = mail.replace("one-", "two-").replace("mail<", "page<")
+    body = styled("Title", "") + _runs(mail, " ", page) + _table(_row("a")) + _runs("# typed")
+    parts: dict[str, str | bytes] = {"word/_rels/document.xml.rels": relationships(links)}
+    parts["word/styles.xml"] = word_xml("styles", _style("Title"))
+    result = _convert(tmp_path, body + styled("Title", "The title"), parts)
+    assert result.endswith("== report ==\nLinks: 2 in the file, 1 in source.md")
 
 
 def _style(name: str, content: str = "", *, based_on: str = "", kind: str = "paragraph") -> str:
@@ -308,7 +344,7 @@ def test_footnotes_are_repaired_too(tmp_path: Path) -> None:
     assert report.split("\n") == [
         CHANGES.format(0, 1),
         "Hidden text is removed, passages: 2",
-        "Words that are not in the Markdown file: 1, for example `tokyo`",
+        "Words or numbers that are not in the Markdown file: 1, for example `tokyo`",
     ]
 
 

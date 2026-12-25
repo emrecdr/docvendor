@@ -640,7 +640,7 @@ def test_missing_words_are_reported() -> None:
         parts={"xl/sharedStrings.xml": strings},
     )
     assert _convert(data)[1] == [
-        "Words that are not in the Markdown file: 1, for example `forgotten`"
+        "Words or numbers that are not in the Markdown file: 1, for example `forgotten`"
     ]
 
 

@@ -50,6 +50,11 @@ _NOTE_MARK_RE = re.compile(r"(<sup>)?\[\[(\d+)\]\]\(#(?:foot|end)note-[^()\n]*\)
 _NOTE_MARK_BEFORE_RE = re.compile(r"\[\^\d+\](?=\()|^\[\^\d+\](?=:)", re.MULTILINE)
 _NOTE_RETURN_RE = re.compile(r" ?\[\u2191\]\(#(?:foot|end)note-ref-[^()\n]*\)")
 _LINK_TO_PLACE_RE = re.compile(r"(?<!!)\[((?:[^\[\]]|\[[^\[\]]*\](?:\([^()]*\))?)*)\]\(#[^()\n]*\)")
+_HEADING_RE = re.compile(r"^(?:\d+\. | {4})?#{1,6} ", re.MULTILINE)
+_TABLE_RE = re.compile(r"^.*\| --- \|", re.MULTILINE)
+_LINK_RE = re.compile(r"\]\((?!data:)|<(?:https?|file):")
+# What the converter added to the text of the file: an address, the mark of a note, a comment.
+_ADDED_RE = re.compile(r"(!\[[^\[\]]*)?\]\([^()\n]*\)|\[\^\d+\]|<!--.*?-->")
 _NOTE_INDENT = " " * 4  # of the second and each later line of a note
 
 
@@ -133,7 +138,9 @@ def _save_images(
 
 
 def _missing_words(text: str, markdown: str) -> list[Finding]:
-    return list(missing_words(text, restore_typed_marks(_DATA_URI_RE.sub("", markdown))))
+    # A picture ends a word, but the end of a link does not.
+    markdown = _ADDED_RE.sub(lambda added: f"{added[1]} " if added[1] else "", markdown)
+    return list(missing_words(text, restore_typed_marks(markdown)))
 
 
 def _write_notes(markdown: str) -> str:
@@ -175,12 +182,19 @@ def _convert_word(data: bytes) -> tuple[str, list[Finding]]:
     lost_images = word.images - len(_DATA_URI_RE.findall(markdown))
     if lost_images > 0:
         findings.append(_check(f"Images that are not saved, such as linked ones: {lost_images}"))
+    for name, count, pattern in (
+        ("Headings", word.headings, _HEADING_RE),
+        ("Tables", word.tables, _TABLE_RE),
+        ("Links", word.links, _LINK_RE),
+    ):
+        if (converted := len(pattern.findall(markdown))) < count:
+            findings.append(_check(f"{name}: {count} in the file, {converted} in source.md"))
     return markdown, findings + _missing_words(word.text, markdown)
 
 
 def _convert_excel(data: bytes) -> tuple[str, list[Finding]]:
     markdown, findings, text = convert_excel(data)
-    return markdown, findings + _missing_words(text, markdown)
+    return markdown, [*findings, *missing_words(text, markdown)]
 
 
 class _PowerPointConverter(PptxConverter):

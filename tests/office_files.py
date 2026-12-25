@@ -75,7 +75,7 @@ def relationships(targets: Mapping[str, str]) -> str:
     """The relationships `{id: target}`. The last part of the id is its type: `image`, ..."""
     items = "".join(
         f'<Relationship Id="{key}" Type="{_OFFICE}/relationships/{key.rpartition("-")[2]}" '
-        f'Target="{target}"{' TargetMode="External"' if "://" in target else ""}/>'
+        f'Target="{target}"{' TargetMode="External"' if ":" in target else ""}/>'
         for key, target in targets.items()
     )
     return f'<Relationships xmlns="{_PACKAGE}/relationships">{items}</Relationships>'
