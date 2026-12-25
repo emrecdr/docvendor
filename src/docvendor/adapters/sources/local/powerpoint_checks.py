@@ -15,6 +15,8 @@ from docvendor.adapters.sources.local.office_archive import (
     sensitivity_labels,
     unconverted_objects,
 )
+from docvendor.adapters.sources.local.powerpoint_unseen import unseen_texts
+from docvendor.adapters.sources.local.unseen_text import unseen_text_checks
 from docvendor.adapters.typed_marks import mark_typed, mark_typed_picture_text
 from docvendor.domain.models import Finding, FindingKind
 
@@ -25,7 +27,8 @@ def powerpoint_findings(data: bytes) -> tuple[list[Finding], str]:
         objects = count_objects(archive)
         checks = sensitivity_labels(archive)
         has_comments = any(name.startswith("ppt/comments/") for name in archive.namelist())
-    slides = list(Presentation(io.BytesIO(data)).slides)
+    presentation = Presentation(io.BytesIO(data))
+    slides = list(presentation.slides)
 
     if charts := objects.pop("charts", 0):
         checks.append(
@@ -44,6 +47,9 @@ def powerpoint_findings(data: bytes) -> tuple[list[Finding], str]:
         )
     if hidden := [n for n, slide in enumerate(slides, 1) if slide._element.get("show") == "0"]:
         checks.append(f"Hidden slides are included: {', '.join(map(str, hidden))}")
+    checks += unseen_text_checks(
+        unseen_texts(presentation), "white, very small, hidden or outside the slide"
+    )
     if has_comments:
         checks.append("Comments are not copied.")
     checks += [

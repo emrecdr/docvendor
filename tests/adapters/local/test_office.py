@@ -11,8 +11,16 @@ from pathlib import Path, PurePosixPath
 import pytest
 from pptx import Presentation
 from pptx.chart.data import ChartData
+from pptx.dml.color import RGBColor
+from pptx.dml.fill import FillFormat
 from pptx.enum.chart import XL_CHART_TYPE
-from pptx.util import Inches
+from pptx.enum.dml import MSO_THEME_COLOR
+from pptx.enum.shapes import MSO_SHAPE
+from pptx.presentation import Presentation as PptxPresentation
+from pptx.shapes.autoshape import Shape
+from pptx.slide import Slide
+from pptx.text.text import Font
+from pptx.util import Inches, Pt
 
 from docvendor.adapters.sources.local import office_archive
 from docvendor.adapters.sources.local.office import OfficeFileSource
@@ -160,6 +168,75 @@ def test_content_after_a_chart_is_not_part_of_its_table(tmp_path: Path) -> None:
     table = "| Category | Releases |\n|---|---|\n| Q1 | 3.0 |\n\n"
     assert f"{table}After the chart\n" in markdown
     assert f"{table}![image.png](attachments/deck/image-1.png)" in markdown
+
+
+UNSEEN = (
+    "Text that a reader of the original cannot see well, because it is white, very small, hidden "
+)
+UNSEEN += "or outside the slide: {}, for example `{}`. It is normal text in source.md."
+
+
+def _text_box(slide: Slide, text: str, left: float = 1, top: float = 1) -> Shape:
+    box = slide.shapes.add_textbox(Inches(left), Inches(top), Inches(2), Inches(1))
+    box.text_frame.text = text
+    return box
+
+
+def _font(box: Shape) -> Font:
+    return box.text_frame.paragraphs[0].runs[0].font
+
+
+def _paint(fill: FillFormat) -> None:
+    fill.solid()
+    fill.fore_color.rgb = RGBColor(0, 32, 96)
+
+
+def _unseen(presentation: PptxPresentation, folder: Path) -> list[str]:
+    markdown, findings = _convert(presentation_bytes(presentation), ".pptx", folder)
+    assert "secret" in markdown
+    return [text for text in findings if "cannot see" in text]
+
+
+@pytest.mark.parametrize("kind", ["white", "theme", "small", "hidden", "outside", "group"])
+def test_text_on_a_slide_that_nobody_sees_is_reported(tmp_path: Path, kind: str) -> None:
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    _text_box(slide, "shown", top=4)
+    box = _text_box(slide, "secret", left=-3 if kind in {"outside", "group"} else 1)
+    match kind:
+        case "white":
+            _font(box).color.rgb = RGBColor(255, 255, 255)
+        case "theme":
+            _font(box).color.theme_color = MSO_THEME_COLOR.BACKGROUND_1
+        case "small":
+            _font(box).size = Pt(1)
+        case "hidden":
+            box._element.nvSpPr.cNvPr.set("hidden", "1")
+        case "group":
+            slide.shapes.add_group_shape([box])
+    assert _unseen(presentation, tmp_path) == [UNSEEN.format(1, "secret")]
+
+
+@pytest.mark.parametrize("behind", ["fill", "shape", "layout", "slide", "partly outside"])
+def test_white_text_with_a_colour_behind_it_is_not_reported(tmp_path: Path, behind: str) -> None:
+    presentation = Presentation()
+    layout = presentation.slide_layouts[6]
+    slide = presentation.slides.add_slide(layout)
+    box = _text_box(slide, "no secret", left=-1 if behind == "partly outside" else 1)
+    if behind != "partly outside":
+        _font(box).color.rgb = RGBColor(255, 255, 255)
+    size = Inches(0), Inches(0), Inches(9), Inches(2)
+    match behind:
+        case "fill":
+            _paint(box.fill)
+        case "shape":
+            _paint(slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, *size).fill)
+        case "layout":
+            image = slide.shapes.add_picture(io.BytesIO(make_png(1)), *size)
+            layout.shapes._spTree.append(image._element)
+        case "slide":
+            _paint(slide.background.fill)
+    assert _unseen(presentation, tmp_path) == []
 
 
 def test_powerpoint_content_that_is_lost_is_reported(tmp_path: Path) -> None:

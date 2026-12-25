@@ -1,6 +1,5 @@
 """Finds what only the colours and sizes of a Word file say. source.md has only the text."""
 
-import re
 from collections import Counter
 from collections.abc import Iterator
 from itertools import groupby
@@ -10,21 +9,20 @@ from lxml import etree
 from docvendor.adapters.sources.local.unseen_text import (
     EXAMPLE_LENGTH,
     SMALLEST_READABLE_POINTS,
+    Colour,
     is_light,
+    parse_colour,
     unseen_text_checks,
 )
 from docvendor.adapters.sources.local.word_styles import WordStyles, property_value
 
-type _Colour = tuple[float, ...]  # red, green and blue, each between 0 and 1
-
-_COLOUR_RE = re.compile(r"[0-9A-Fa-f]{6}")
-_GREY_HIGHLIGHTS: dict[str | None, _Colour] = {
+_GREY_HIGHLIGHTS: dict[str | None, Colour] = {
     "black": (0, 0, 0),
     "darkGray": (0.5, 0.5, 0.5),
     "lightGray": (0.75, 0.75, 0.75),
     "white": (1, 1, 1),
 }
-_ANY_HIGHLIGHT: _Colour = (1, 1, 0)
+_ANY_HIGHLIGHT: Colour = (1, 1, 0)
 _GREY = 16 / 255  # with a smaller difference between red, green and blue, a colour looks grey
 _LARGEST_SHARE = 1 / 3  # of the text; a colour with more of it is the design of the document
 
@@ -85,7 +83,7 @@ class WordColours:
         half_points = self._styles.run_value(run, "sz") or ""
         if half_points.isdecimal() and int(half_points) < 2 * SMALLEST_READABLE_POINTS:
             return True
-        colour = _colour(self._styles.run_value(run, "color"))
+        colour = parse_colour(self._styles.run_value(run, "color"))
         return colour is not None and is_light(colour) and not self._has_dark_background(run)
 
     def _has_dark_background(self, run: etree._Element) -> bool:
@@ -109,18 +107,11 @@ def _text(element: etree._Element) -> str:
     return "".join(text.text or "" for text in element.iter("{*}t"))
 
 
-def _colour(value: str | None) -> _Colour | None:
-    """None for no colour, and for `auto`."""
-    if value is None or not _COLOUR_RE.fullmatch(value):
-        return None
-    return tuple(int(value[start : start + 2], 16) / 255 for start in (0, 2, 4))
-
-
-def _is_coloured(colour: _Colour) -> bool:
+def _is_coloured(colour: Colour) -> bool:
     return max(colour) - min(colour) >= _GREY
 
 
-def _backgrounds(area: etree._Element) -> Iterator[_Colour]:
+def _backgrounds(area: etree._Element) -> Iterator[Colour]:
     """The colours of each highlight and background in `area`."""
     for highlight in area.iter("{*}highlight"):
         value = highlight.get(f"{{{etree.QName(highlight).namespace}}}val")
@@ -129,7 +120,7 @@ def _backgrounds(area: etree._Element) -> Iterator[_Colour]:
     for shading in area.iter("{*}shd"):
         name = f"{{{etree.QName(shading).namespace}}}"
         is_solid = shading.get(f"{name}val") == "solid"
-        if colour := _colour(shading.get(f"{name}{'color' if is_solid else 'fill'}")):
+        if colour := parse_colour(shading.get(f"{name}{'color' if is_solid else 'fill'}")):
             yield colour
 
 
@@ -139,7 +130,7 @@ def _look(run: etree._Element) -> tuple[str | None, bool]:
     A link has a colour too, and its text is underlined.
     """
     value = property_value(run, "rPr/color")
-    colour = _colour(value)
+    colour = parse_colour(value)
     is_link = next(run.iterancestors("{*}hyperlink"), None) is not None
     if is_link or colour is None or run.find("{*}rPr/{*}u") is not None or not _is_coloured(colour):
         value = None
