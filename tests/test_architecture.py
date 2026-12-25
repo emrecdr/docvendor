@@ -27,9 +27,10 @@ INFRASTRUCTURE = (
     "markdown_it",
     "markitdown",
     "pdfplumber",
+    "pypdfium2",
     "pptx",
 )
-OFFICE_PACKAGES = ("lxml", "markitdown", "pdfplumber", "pptx")
+OFFICE_PACKAGES = ("lxml", "markitdown", "pdfplumber", "pptx", "pypdfium2")
 FORBIDDEN: dict[str, tuple[str, ...]] = {
     "domain": ("docvendor.application", *OUTER, *INFRASTRUCTURE),
     "application": (*OUTER, *INFRASTRUCTURE),

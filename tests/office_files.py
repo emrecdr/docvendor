@@ -231,8 +231,16 @@ def make_xlsx(
     )
 
 
-def make_pdf(*pages: str) -> bytes:
-    """One page for each text. An empty text gives a page without text, like a scan."""
+_SPOT_COLOUR = (  # here, 1 is full ink, not white
+    "[/Separation /Black /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>]"
+)
+
+
+def make_pdf(*pages: str, properties: Mapping[str, str] | None = None) -> bytes:
+    """One page for each text. An empty text gives a page without text, like a scan.
+
+    A text such as `a) Tj 1 1 1 rg (b` has an instruction between two texts: here, white follows.
+    """
     count = len(pages)
     kids = " ".join(f"{4 + 2 * index} 0 R" for index in range(count))
     objects = [
@@ -245,9 +253,12 @@ def make_pdf(*pages: str) -> bytes:
         stream = f"BT /F1 12 Tf 72 720 Td {lines} ET" if text else ""
         objects += [
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-            f"/Resources << /Font << /F1 3 0 R >> >> /Contents {5 + 2 * index} 0 R >>",
+            f"/Resources << /Font << /F1 3 0 R >> /ColorSpace << /Spot {_SPOT_COLOUR} >> >> "
+            f"/Contents {5 + 2 * index} 0 R >>",
             f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream",
         ]
+    items = " ".join(f"/{name} ({value})" for name, value in (properties or {}).items())
+    objects.append(f"<< {items} >>")
     body = b"%PDF-1.4\n"
     offsets = []
     for number, content in enumerate(objects, start=1):
@@ -255,5 +266,6 @@ def make_pdf(*pages: str) -> bytes:
         body += f"{number} 0 obj\n{content}\nendobj\n".encode()
     size = len(objects) + 1
     table = "".join(f"{offset:010d} 00000 n \n" for offset in offsets)
-    trailer = f"trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{len(body)}\n%%EOF\n"
+    root = f"/Root 1 0 R /Info {size - 1} 0 R"
+    trailer = f"trailer\n<< /Size {size} {root} >>\nstartxref\n{len(body)}\n%%EOF\n"
     return body + f"xref\n0 {size}\n0000000000 65535 f \n{table}{trailer}".encode()

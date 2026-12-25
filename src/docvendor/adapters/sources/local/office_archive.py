@@ -5,6 +5,7 @@ import posixpath
 import re
 import zipfile
 from collections import Counter
+from collections.abc import Iterable, Mapping
 from pathlib import PurePosixPath
 
 from lxml import etree
@@ -104,38 +105,45 @@ def main_part(archive: zipfile.ZipFile, program: str, root_name: str) -> tuple[s
 def sensitivity_labels(archive: zipfile.ZipFile) -> list[str]:
     """Return a report text for each active label of Microsoft Purview, such as `Confidential`."""
     try:
-        return [
-            f"Sensitivity label of the file: {label}. source.md does not have it."
-            for label in _active_labels(archive)
-        ]
-    except etree.XMLSyntaxError:
-        return ["The sensitivity label cannot be read, because its part of the file is damaged"]
-
-
-def _active_labels(archive: zipfile.ZipFile) -> list[str]:
-    properties: dict[tuple[str, str], str] = {}
-    if (custom := read_part(archive, _CUSTOM_PROPERTIES)) is not None:
-        for item in custom.iter("{*}property"):
-            if found := _LABEL_PROPERTY_RE.fullmatch(item.get("name", "")):
-                value = "".join(str(text) for text in item.itertext()).strip()
-                properties[found[1].lower(), found[2].lower()] = value
-    # This part is newer than the properties, but it has no names.
-    if (label_info := read_part(archive, _LABEL_INFO)) is not None:
+        custom = read_part(archive, _CUSTOM_PROPERTIES)
+        items = () if custom is None else custom.iter("{*}property")
+        properties = {
+            item.get("name", ""): "".join(str(text) for text in item.itertext()) for item in items
+        }
+        # This part is newer than the properties, but it has no names.
+        label_info = read_part(archive, _LABEL_INFO)
+        if label_info is None:
+            return label_checks(properties)
         active = [
             label.get("id", "").strip("{}").lower()
             for label in label_info.iter("{*}label")
             if label.get("enabled") in XML_TRUE and label.get("removed") not in XML_TRUE
         ]
-    else:
+        return label_checks(properties, active)
+    except etree.XMLSyntaxError:
+        return ["The sensitivity label cannot be read, because its part of the file is damaged"]
+
+
+def label_checks(properties: Mapping[str, str], active: Iterable[str] | None = None) -> list[str]:
+    """Return a report text for each `active` label, or for each that `properties` enable."""
+    values = {
+        (found[1].lower(), found[2].lower()): value.strip()
+        for name, value in properties.items()
+        if (found := _LABEL_PROPERTY_RE.fullmatch(name))
+    }
+    if active is None:
         active = [
             label
-            for (label, key), value in properties.items()
+            for (label, key), value in values.items()
             if key == "enabled" and value.lower() == "true"
         ]
-    names = {label: properties.get((label, "name")) for label in active}
-    return [
+    names = {label: values.get((label, "name")) for label in active}
+    labels = (
         f"`{name}`" if name else f"`{label}` (the file has no name for it)"
         for label, name in names.items()
+    )
+    return [
+        f"Sensitivity label of the file: {text}. source.md does not have it." for text in labels
     ]
 
 

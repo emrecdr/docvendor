@@ -13,7 +13,6 @@ from pathlib import Path, PurePosixPath
 # MarkItDown loads ONNX Runtime, which sends usage data to Microsoft unless this is set before.
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
-import pdfplumber
 from markitdown import ArchiveLimits, DocumentConverter, MarkItDown, StreamInfo
 from markitdown.converters import DocxConverter, PdfConverter, PptxConverter
 from pptx.chart.chart import Chart
@@ -21,6 +20,7 @@ from pptx.chart.chart import Chart
 from docvendor.adapters.conversion_report import missing_words
 from docvendor.adapters.sources.local import office_archive
 from docvendor.adapters.sources.local.excel_sheets import convert_excel
+from docvendor.adapters.sources.local.pdf_checks import pdf_checks, pdf_text
 from docvendor.adapters.sources.local.powerpoint_checks import powerpoint_findings, with_typed_marks
 from docvendor.adapters.sources.local.word_repair import repair_word
 from docvendor.adapters.typed_marks import escape_typed_marks, mark_typed, restore_typed_marks
@@ -213,15 +213,10 @@ def _convert_pdf(data: bytes) -> tuple[str, list[Finding]]:
     markdown = _to_markdown(data, ".pdf", PdfConverter())
     # The converter writes only the bars of its tables. A typed bar looks the same.
     markdown = "|".join(map(mark_typed, markdown.split("|")))
-    findings = [_check("Headings, lists and images of a PDF are not kept. Compare all pages.")]
-    with pdfplumber.open(io.BytesIO(data)) as pdf:
-        empty = []
-        for page in pdf.pages:
-            if not page.chars:
-                empty.append(str(page.page_number))
-            page.close()  # it would keep all its characters in memory
-    if empty:
-        findings.append(_check(f"Pages without text, probably scans: {', '.join(empty)}"))
+    findings = [_check(text) for text in pdf_checks(data)]
     if unreadable := markdown.count("(cid:"):
         findings.append(_check(f"Characters that cannot be read, shown as `(cid:`: {unreadable}"))
-    return markdown, findings
+    text = pdf_text(data)
+    if text is None:
+        findings.append(_check("The words of this PDF cannot be compared with source.md"))
+    return markdown, findings + _missing_words(text or "", markdown)

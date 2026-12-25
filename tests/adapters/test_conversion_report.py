@@ -117,6 +117,11 @@ def test_a_character_without_a_form_does_not_make_a_word_missing() -> None:
     assert missing_words("docu\u200bmen\u00adtation", "documentation") == ()
 
 
+def test_lost_words_are_named_before_lost_numbers() -> None:
+    (finding,) = missing_words("10 v2 beta -5 alpha", "")
+    assert finding.text.endswith(": 5, for example `alpha`, `beta`, `-5`, `10`, `v2`")
+
+
 @pytest.mark.parametrize(
     ("original", "markdown", "lost"),
     [

@@ -8,10 +8,11 @@ import sys
 import zipfile
 from pathlib import Path, PurePosixPath
 
+import pypdfium2
 import pytest
 from pptx import Presentation
 from pptx.chart.data import ChartData
-from pptx.dml.color import RGBColor
+from pptx.dml.color import ColorFormat, RGBColor
 from pptx.dml.fill import FillFormat
 from pptx.enum.chart import XL_CHART_TYPE
 from pptx.enum.dml import MSO_THEME_COLOR
@@ -188,7 +189,8 @@ def _font(box: Shape) -> Font:
 
 def _paint(fill: FillFormat) -> None:
     fill.solid()
-    fill.fore_color.rgb = RGBColor(0, 32, 96)
+    colour: ColorFormat = fill.fore_color
+    colour.rgb = RGBColor(0, 32, 96)
 
 
 def _unseen(presentation: PptxPresentation, folder: Path) -> list[str]:
@@ -372,6 +374,86 @@ def test_inline_code_in_a_table_of_a_slide_ends_in_its_cell(tmp_path: Path) -> N
     assert "`\\<img src=x>" in markdown
 
 
+PDF_FINDING = "Headings, lists and images of a PDF are not kept. Compare all pages."
+WHITE = "1 1 1 rg"
+AREA = "ET {} 60 700 200 40 re f BT /F1 12 Tf 72 720 Td"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        WHITE,
+        "1 g",
+        "0 0 0 0 k",
+        f"{AREA.format('0.97 0.97 0.97 rg')} {WHITE}",
+        "/F1 1 Tf",
+        "0 1 -1 0 300 300 Tm /F1 1 Tf",
+        "900 0 Td",
+        "0 -900 Td",
+    ],
+)
+def test_text_of_a_pdf_that_nobody_sees_is_reported(tmp_path: Path, change: str) -> None:
+    pages = [f"shown) Tj {change} (se) Tj (cret one", "shown"]
+    _, findings = _convert(make_pdf(*pages), ".pdf", tmp_path)
+    text = "white, very small or outside the page: 1, for example `secret one`."
+    assert [finding for finding in findings if "cannot see" in finding] == [
+        "Text that a reader of the original cannot see well, because it is "
+        f"{text} It is normal text in source.md.",
+    ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        f"{AREA.format('0 0 0.4 rg')} {WHITE}",
+        f"/Spot cs {AREA.format('1 scn')} {WHITE}",
+        "/Spot cs 1 scn",
+        "0 1 -1 0 300 300 Tm",
+        "0.5 g",
+        f"{WHITE} ( ) Tj 0 g",
+    ],
+)
+def test_text_of_a_pdf_that_a_reader_sees_is_not_reported(tmp_path: Path, change: str) -> None:
+    _, findings = _convert(make_pdf(f"a) Tj {change} (fill"), ".pdf", tmp_path)
+    assert not any("cannot see" in finding for finding in findings)
+
+
+def test_lost_words_of_a_pdf_are_reported(tmp_path: Path) -> None:
+    turned = "text) Tj 0 1 -1 0 300 300 Tm (sideways 1.5"
+    markdown, findings = _convert(make_pdf(turned, "text"), ".pdf", tmp_path)
+    assert "sideways" not in markdown
+    lost = "Words or numbers that are not in the Markdown file: 2, for example `sideways`, `1.5`"
+    assert findings == [PDF_FINDING, lost]
+
+
+def test_a_pdf_that_cannot_be_compared_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(data: bytes) -> None:
+        raise pypdfium2.PdfiumError("no")
+
+    monkeypatch.setattr(pypdfium2, "PdfDocument", fail)
+    _, findings = _convert(make_pdf("text"), ".pdf", tmp_path)
+    assert findings == [PDF_FINDING, "The words of this PDF cannot be compared with source.md"]
+
+
+def test_the_sensitivity_label_of_a_pdf_is_reported(tmp_path: Path) -> None:
+    label = "MSIP_Label_0a1b2c3d-0000-0000-0000-000000000000"
+    old = label.replace("0a1b", "ffff")
+    properties = {
+        f"{label}_Enabled": "true",
+        f"{label}_Name": "Confidential",
+        f"{old}_Enabled": "false",
+        f"{old}_Name": "Public",
+        "Title": "Guide",
+    }
+    _, findings = _convert(make_pdf("text", properties=properties), ".pdf", tmp_path)
+    assert findings == [
+        "Sensitivity label of the file: `Confidential`. source.md does not have it.",
+        PDF_FINDING,
+    ]
+
+
 def test_pdf(tmp_path: Path) -> None:
     markdown, findings = _convert(make_pdf("First page", "", "Third page"), ".pdf", tmp_path)
     assert markdown.split() == ["First", "page", "Third", "page"]
@@ -418,7 +500,8 @@ def test_converter_that_cannot_start(tmp_path: Path, monkeypatch: pytest.MonkeyP
     path = tmp_path / "guide.docx"
     path.write_bytes(make_docx(paragraph("Hello")))
     source = OfficeFileSource(path)
-    monkeypatch.delitem(sys.modules, "docvendor.adapters.sources.local.office_converter")
+    for name in ("office_converter", "pdf_checks"):
+        monkeypatch.delitem(sys.modules, f"docvendor.adapters.sources.local.{name}")
     monkeypatch.setitem(sys.modules, "pdfplumber", None)
     with pytest.raises(ConfigurationError, match=r"pdfplumber.*docvendor\[office\]"):
         source.export(ENTRY, source.fetch_remote(ENTRY), tmp_path, PREFIX)

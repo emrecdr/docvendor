@@ -43,7 +43,8 @@ def missing_words(text: str, markdown: str) -> tuple[Finding, ...]:
     missing = _words(text) - _words(_MARKUP_RE.sub("", markdown))
     if not missing:
         return ()
-    examples = ", ".join(f"`{word}`" for word in sorted(missing)[:_WORDS_SHOWN])
+    words = sorted(missing, key=lambda word: (any(map(str.isdigit, word)), word))
+    examples = ", ".join(f"`{word}`" for word in words[:_WORDS_SHOWN])
     found = (
         f"Words or numbers that are not in the Markdown file: {missing.total()}, for example "
         f"{examples}"
