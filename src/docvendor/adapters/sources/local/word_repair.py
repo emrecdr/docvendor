@@ -23,6 +23,7 @@ from docvendor.adapters.sources.local.office_archive import (
     sensitivity_labels,
     unconverted_objects,
 )
+from docvendor.adapters.sources.local.word_colours import WordColours
 from docvendor.adapters.sources.local.word_styles import WordStyles, property_value
 from docvendor.adapters.typed_marks import (
     mark_typed,
@@ -483,7 +484,7 @@ def _link_list(names: Mapping[str, str], links: Iterable[etree._Element]) -> etr
     )
 
 
-def _repair_parts(parts: Iterable[_Part]) -> list[Finding]:
+def _repair_parts(parts: Iterable[_Part], colours: WordColours) -> list[Finding]:
     """Repair the parts in place. The order matters: later steps see the repaired text."""
     inserted = deleted = hidden = nested = merged = 0
     numbers: list[str] = []
@@ -493,6 +494,7 @@ def _repair_parts(parts: Iterable[_Part]) -> list[Finding]:
         inserted += new
         deleted += old
         hidden += part.remove_hidden_text()
+        colours.add(part.root)
         numbers += part.changed_numbers()
         part.name_headings()
         part.keep_all_text()
@@ -532,7 +534,7 @@ def _repair_parts(parts: Iterable[_Part]) -> list[Finding]:
             f"example at `{numbers[0]}`. Check references such as `section 2`."
         )
         findings.append(Finding(FindingKind.CHECK, text))
-    return findings
+    return findings + [Finding(FindingKind.CHECK, text) for text in colours.checks()]
 
 
 def _findings_beside_the_document(
@@ -573,7 +575,7 @@ def repair_word(data: bytes) -> RepairedWord:
         for notes in (names["footnotes"], names["endnotes"]):
             if (notes_root := read_part(archive, notes)) is not None:
                 parts[notes] = _Part(notes_root, styles)
-        findings = _repair_parts(parts.values())
+        findings = _repair_parts(parts.values(), WordColours(styles))
         for part in parts.values():
             part.remove_unused_notes(document)
         findings += _findings_beside_the_document(

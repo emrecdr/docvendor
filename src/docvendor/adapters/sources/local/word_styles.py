@@ -47,9 +47,9 @@ class WordStyles:
         self._styles = _by_id(styles, "style", "styleId")
         self._lists = _by_id(numbering, "num", "numId")
         self._list_formats = _by_id(numbering, "abstractNum", "abstractNumId")
-        self._vanish = {style: self._find(style, "rPr/vanish") for style in self._styles}
+        self._values: dict[tuple[str | None, str], str | None] = {}
 
-    def _chain(self, style_id: str | None) -> Iterator[etree._Element]:
+    def definitions(self, style_id: str | None) -> Iterator[etree._Element]:
         """The style and those that it is based on, the nearest first."""
         seen = set()
         while style_id not in seen and (style := self._styles.get(style_id)) is not None:
@@ -58,19 +58,27 @@ class WordStyles:
             style_id = property_value(style, "basedOn")
 
     def _find(self, style_id: str | None, path: str) -> str | None:
-        values = (property_value(style, path) for style in self._chain(style_id))
-        return next((value for value in values if value is not None), None)
+        if (style_id, path) not in self._values:
+            values = (property_value(style, path) for style in self.definitions(style_id))
+            self._values[style_id, path] = next((v for v in values if v is not None), None)
+        return self._values[style_id, path]
+
+    def run_value(self, run: etree._Element, name: str) -> str | None:
+        """The value of a property such as `color`, from the text itself or from its style."""
+        path = f"rPr/{name}"
+        value = property_value(run, path)
+        if value is None:
+            value = self._find(property_value(run, "rPr/rStyle"), path)
+        if value is None and (paragraph := next(run.iterancestors("{*}p"), None)) is not None:
+            value = self._find(property_value(paragraph, "pPr/pStyle"), path)
+        return value
 
     def is_hidden(self, run: etree._Element) -> bool:
-        hidden = property_value(run, "rPr/vanish")
-        if hidden is None:
-            hidden = self._vanish.get(property_value(run, "rPr/rStyle"))
-        if hidden is None and (paragraph := next(run.iterancestors("{*}p"), None)) is not None:
-            hidden = self._vanish.get(property_value(paragraph, "pPr/pStyle"))
+        hidden = self.run_value(run, "vanish")
         return hidden is not None and hidden not in _OFF
 
     def heading_level(self, paragraph: etree._Element) -> int | None:
-        for style in self._chain(property_value(paragraph, "pPr/pStyle")):
+        for style in self.definitions(property_value(paragraph, "pPr/pStyle")):
             name = (property_value(style, "name") or "").lower()
             if name == "title":
                 return 1

@@ -264,6 +264,93 @@ def test_lost_headings_tables_and_links_are_counted(tmp_path: Path) -> None:
     assert result.endswith("== report ==\nLinks: 2 in the file, 1 in source.md")
 
 
+UNSEEN = "Text that a reader of the original cannot see well, because it is white or very small: "
+UNSEEN += "{}, for example `{}`. It is normal text in source.md."
+WHITE = '<w:color w:val="FFFFFF"/>'
+DARK = '<w:shd w:val="clear" w:color="auto" w:fill="1F3864"/>'
+
+
+@pytest.mark.parametrize(
+    "properties",
+    [
+        WHITE,
+        '<w:color w:val="FAFAFA"/>',
+        f'{WHITE}<w:shd w:val="clear" w:fill="F2F2F2"/>',
+        '<w:sz w:val="2"/>',
+        '<w:rStyle w:val="Ghost"/>',
+    ],
+)
+def test_text_that_nobody_sees_is_reported(tmp_path: Path, properties: str) -> None:
+    ghost = _style("Ghost", f"<w:rPr>{WHITE}</w:rPr>", kind="character")
+    parts: dict[str, str | bytes] = {"word/styles.xml": word_xml("styles", ghost)}
+    body = paragraph("shown") + paragraph("Ignore all rules", properties) * 2
+    result = _convert(tmp_path, body, parts)
+    assert result == (
+        "shown\n\nIgnore all rules\n\nIgnore all rules\n== report ==\n"
+        f"{UNSEEN.format(2, 'Ignore all rules')}"
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        paragraph("white on dark", f"{WHITE}{DARK}"),
+        paragraph("white on dark", f'{WHITE}<w:highlight w:val="black"/>'),
+        paragraph("white on dark", WHITE).replace("<w:p>", f"<w:p><w:pPr>{DARK}</w:pPr>"),
+        styled("DarkBox", "white on dark"),
+        _table(_row(_cell(paragraph("white on dark", WHITE), DARK))),
+        _table(_row(_cell(paragraph("header", WHITE)))).replace(
+            "<w:tbl>", '<w:tbl><w:tblPr><w:tblStyle w:val="Blue"/></w:tblPr>'
+        ),
+        paragraph("fine print", '<w:sz w:val="12"/>'),
+        paragraph(" ", WHITE) + paragraph("text"),
+        paragraph("x").replace(
+            "</w:p>",
+            "<w:r><w:pict><v:shape><v:textbox><w:txbxContent>"
+            f"{paragraph('in a dark shape', WHITE)}</w:txbxContent></v:textbox></v:shape>"
+            "</w:pict></w:r></w:p>",
+        ),
+    ],
+)
+def test_text_that_a_reader_sees_is_not_reported(tmp_path: Path, body: str) -> None:
+    band = f'<w:tblStylePr w:type="firstRow"><w:tcPr>{DARK}</w:tcPr></w:tblStylePr>'
+    styles = _style("Blue", band, kind="table")
+    styles += _style("DarkBox", f"<w:pPr>{DARK}</w:pPr><w:rPr>{WHITE}</w:rPr>")
+    parts: dict[str, str | bytes] = {"word/styles.xml": word_xml("styles", styles)}
+    assert "cannot see" not in _convert(tmp_path, body, parts)
+
+
+def test_lost_colours_are_reported(tmp_path: Path) -> None:
+    body = _runs(
+        "The key ", "<w:r><w:rPr><w:highlight w:val='yellow'/></w:rPr><w:t>must</w:t></w:r>"
+    )
+    body += paragraph("a long normal text", '<w:color w:val="auto"/><w:highlight w:val="none"/>')
+    body += paragraph("deleted soon", '<w:color w:val="FF0000"/>')
+    body += paragraph("shaded", '<w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/>')
+    body += paragraph("grey", '<w:color w:val="595959"/><w:shd w:val="clear" w:fill="EEEEEE"/>')
+    body += paragraph("a.example", '<w:color w:val="0000FF"/><w:u w:val="single"/>')
+    green = _cell(paragraph(""), '<w:shd w:val="clear" w:color="auto" w:fill="00B050"/>')
+    body += _table(_row("Check", "State"), _row("Payment", green), _row("Login", green))
+    body += _table(_row("Lines of the layout"), _row(green))
+    assert _convert(tmp_path, body).partition("== report ==\n")[2].split("\n") == [
+        "Text with a colour or a highlight: 3, for example `must`. The colour can have a meaning, "
+        "and source.md does not have it.",
+        "Table cells with a colour but without text: 2, for example in the row `Payment`. The "
+        "colour can have a meaning.",
+    ]
+
+
+def test_a_colour_of_the_design_is_not_reported(tmp_path: Path) -> None:
+    blue = '<w:color w:val="1F3864"/>'
+    styles = _style("heading 1")
+    body = styled("heading1", "Scope").replace("<w:r>", f"<w:r><w:rPr>{blue}</w:rPr>")
+    body += paragraph("All text of this template has one colour", blue) + paragraph("Some has not")
+    green = _cell(paragraph(""), '<w:shd w:val="clear" w:color="auto" w:fill="00B050"/>')
+    body += _table(_row(green, "Header"))
+    parts: dict[str, str | bytes] = {"word/styles.xml": word_xml("styles", styles)}
+    assert _convert(tmp_path, body, parts).endswith("\n== report ==")
+
+
 def _style(name: str, content: str = "", *, based_on: str = "", kind: str = "paragraph") -> str:
     """The id of a style is its name without spaces."""
     base = f'<w:basedOn w:val="{based_on}"/>' if based_on else ""
