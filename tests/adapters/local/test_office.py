@@ -10,6 +10,8 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 from pptx import Presentation
+from pptx.chart.data import ChartData
+from pptx.enum.chart import XL_CHART_TYPE
 from pptx.util import Inches
 
 from docvendor.adapters.sources.local import office_archive
@@ -133,13 +135,31 @@ def test_powerpoint(tmp_path: Path) -> None:
     assert markdown.count("](attachments/deck/image-1.png)") == 2
     assert markdown.count("](attachments/deck/image-2.png)") == 1
     assert findings == [
-        "Charts: 1. Each one is a table in source.md, or `[unsupported chart]`. Text after a "
-        "chart can be part of its last table row.",
+        "Charts: 1. Each one is a table in source.md, or `[unsupported chart]`.",
         "Merged table cells: 1. Only the first cell has the value.",
         "Hidden slides are included: 2",
         "Bullet points and their levels are plain lines in source.md.",
         "Speaker notes are included, below the heading `Notes:`",
     ]
+
+
+def test_content_after_a_chart_is_not_part_of_its_table(tmp_path: Path) -> None:
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    data = ChartData()
+    data.categories = ["Q1"]
+    data.add_series("Releases", (3,))
+    size = Inches(1), Inches(1)
+    for top in (1, 3):
+        slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(0), Inches(top), *size, data)
+    slide.shapes.add_textbox(Inches(0), Inches(2), *size).text_frame.text = "After the chart"
+    slide.shapes.add_picture(io.BytesIO(make_png(1)), Inches(0), Inches(4), *size)
+
+    markdown, _ = _convert(presentation_bytes(presentation), ".pptx", tmp_path)
+
+    table = "| Category | Releases |\n|---|---|\n| Q1 | 3.0 |\n\n"
+    assert f"{table}After the chart\n" in markdown
+    assert f"{table}![image.png](attachments/deck/image-1.png)" in markdown
 
 
 def test_powerpoint_content_that_is_lost_is_reported(tmp_path: Path) -> None:

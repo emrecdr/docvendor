@@ -14,7 +14,7 @@ from docvendor.adapters.markdown_utils import (
     without_invisible_characters,
 )
 
-_MARKS = "\\`<[]!|"
+_MARKS = "\\`<[]!|$"
 _FORMULA_MARKS = "`<[]|"
 _STAND_INS = "".join(map(chr, range(0xFDD0, 0xFDD0 + len(_MARKS + _FORMULA_MARKS))))
 _FOREIGN = dict.fromkeys(map(ord, _STAND_INS), "\ufffd")  # a damaged text can have a noncharacter
@@ -25,12 +25,13 @@ _PICTURE = str.maketrans({"[": "(", "]": ")", "`": "'"})
 _ORIGINALS = str.maketrans(_STAND_INS, _MARKS + _FORMULA_MARKS)
 _STAND_IN_RE = re.compile(f"[{_STAND_INS}]")
 
-_BACKSLASH, _BACKTICK, _LESS, _OPEN, _CLOSE, _EXCLAMATION, _BAR = _MARKS.translate(_TEXT)
+_BACKSLASH, _BACKTICK, _LESS, _OPEN, _CLOSE, _EXCLAMATION, _BAR, _ = _MARKS.translate(_TEXT)
 _FORMULA_BACKTICK, _FORMULA_LESS, _FORMULA_OPEN, _FORMULA_CLOSE, _FORMULA_BAR = (
     _FORMULA_MARKS.translate(_FORMULA)
 )
 
 _CODE = "\0"  # stands for a piece of inline code
+_CONVERTED = r"\]\(|\[\^"  # the target of a link, and the mark of a note
 # The start of a tag, an image mark before a link of the converter, and the target of a link.
 _LIVE = rf"{_LESS}(?=[A-Za-z/!?{_EXCLAMATION}])|{_EXCLAMATION}(?=\[)|(?<={_CLOSE})\("
 _ROW_RE = re.compile(r"\s*(?:\d+\.\s+)?\|")  # a row that the converter wrote, also as a list item
@@ -106,8 +107,9 @@ def _escape_line(line: str, live: str, *, is_table: bool) -> str:
     line = _LONE_TAG_RE.sub(r"\g<0>\\", line)
     is_row = _ROW_RE.match(line) is not None
     line = _escape_formulas(line, bar=r"\vert " if is_row else "|")
-    # A picture or link of the converter must not become code. A typed table splits its cells first.
-    no_code = re.compile(rf"\]\(|[|{_BAR}]" if is_table and not is_row else r"\]\(")
+    # A picture, link or note mark of the converter must not become code. A typed table splits its
+    # cells first.
+    no_code = re.compile(rf"{_CONVERTED}|[|{_BAR}]" if is_table and not is_row else _CONVERTED)
     code: list[str] = []
 
     def mask(text: str) -> str:

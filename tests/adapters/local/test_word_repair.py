@@ -170,6 +170,26 @@ def test_formulas_are_counted(tmp_path: Path, second: str, converted: int) -> No
     assert f"Formulas: 2 in the file, {converted} in source.md" in result
 
 
+INDEX = "<m:sSub><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sub><m:r><m:t>i</m:t></m:r></m:sub></m:sSub>"
+
+
+def test_a_formula_has_no_escape_of_markdown(tmp_path: Path) -> None:
+    formula = _formula(INDEX, "+a*b+c_d+$5")
+    body = _runs("If ", formula, " costs $a_b*c$ or $5") + _table(_row(_cell(_runs(formula)), "b"))
+    markdown, report = _convert(tmp_path, body).split("\n== report ==\n")
+    expected = r"$x_{i}+a*b+c\_d+\$5$"
+    assert markdown.split("\n\n") == [
+        rf"If {expected} costs $a\_b\*c$ or $5",
+        f"| {expected} | b |\n| --- | --- |",
+    ]
+    assert report == "Formulas: 2 in the file, 2 in source.md"
+
+
+def test_a_formula_in_its_own_line_has_no_escape_of_markdown(tmp_path: Path) -> None:
+    body = f"<w:p><m:oMathPara>{_formula(INDEX)}</m:oMathPara></w:p>"
+    assert _convert(tmp_path, body).startswith("$$x_{i}$$\n")
+
+
 def test_word_findings(tmp_path: Path) -> None:
     inserted = "<w:p><w:ins><w:r><w:t>new</w:t></w:r></w:ins>"
     deleted = "<w:del><w:r><w:delText>old</w:delText></w:r></w:del></w:p>"
@@ -281,7 +301,7 @@ def test_footnotes_are_repaired_too(tmp_path: Path) -> None:
         },
     )
     markdown, report = result.split("== report ==\n")
-    assert "Text 10 m<sup>2</sup>[[1]](#footnote-2)" in markdown
+    assert "Text 10 m<sup>2</sup>[^1]" in markdown
     assert "Run \\<tool>" in markdown
     assert "draft" not in markdown
     assert "old" not in markdown
@@ -290,6 +310,95 @@ def test_footnotes_are_repaired_too(tmp_path: Path) -> None:
         "Hidden text is removed, passages: 2",
         "Words that are not in the Markdown file: 1, for example `tokyo`",
     ]
+
+
+def _reference(number: int, kind: str = "footnote") -> str:
+    raised = '<w:rPr><w:vertAlign w:val="superscript"/></w:rPr>'
+    return f'<w:r>{raised}<w:{kind}Reference w:id="{number}"/></w:r>'
+
+
+def _notes(*texts: str, kind: str = "footnote") -> str:
+    """The first note has the id 2. A text that starts with `<` is the XML of the note."""
+    items = (
+        f'<w:{kind} w:id="{number}">{text if text.startswith("<") else paragraph(text)}</w:{kind}>'
+        for number, text in enumerate(texts, start=2)
+    )
+    return word_xml(f"{kind}s", "".join(items))
+
+
+NOTE_LINKS = relationships(
+    {"a-footnotes": "footnotes.xml", "a-endnotes": "endnotes.xml", "a-numbering": "numbering.xml"}
+)
+
+
+def test_notes_have_the_form_of_markdown(tmp_path: Path) -> None:
+    parts: dict[str, str | bytes] = {
+        "word/_rels/document.xml.rels": NOTE_LINKS,
+        "word/footnotes.xml": _notes(
+            paragraph("First [note]") + paragraph("its second part"), "In a cell", ""
+        ),
+        "word/endnotes.xml": _notes("At the end", kind="endnote"),
+    }
+    link = _reference(2, "endnote")
+    body = _runs("Text", _reference(2), " and", _reference(3), link, "(more) [1]")
+    body += _runs(_reference(2), ": typed") + _table(_row(_cell(_runs("a", _reference(4)))))
+    body += "".join(_item(text, 1) for text in ("one", "two"))
+    parts["word/numbering.xml"] = word_xml("numbering", NUMBERING)
+    result = _convert(tmp_path, body, parts)
+    assert result == (
+        r"Text[^1] and[^2][^3]\(more) [1]"
+        "\n\n[^4]\\: typed\n\n| a[^5] |\n| --- |\n\n1. one\n2. two\n\n"
+        "[^1]: First [note]\n\n    its second part\n"
+        "[^2]: In a cell\n"
+        "[^3]: At the end\n"
+        "[^4]: First [note]\n\n    its second part\n"
+        "[^5]:\n== report =="
+    )
+
+
+def test_the_first_note_can_be_empty(tmp_path: Path) -> None:
+    parts: dict[str, str | bytes] = {
+        "word/_rels/document.xml.rels": NOTE_LINKS,
+        "word/footnotes.xml": _notes("", "The second"),
+    }
+    markdown = _convert(tmp_path, _runs("a", _reference(2), "b", _reference(3)), parts)
+    assert markdown.startswith("a[^1]b[^2]\n\n[^1]:\n[^2]: The second\n")
+
+
+def test_a_note_mark_in_typed_code_stays_a_mark(tmp_path: Path) -> None:
+    parts: dict[str, str | bytes] = {
+        "word/_rels/document.xml.rels": NOTE_LINKS,
+        "word/footnotes.xml": _notes("The note"),
+    }
+    markdown = _convert(tmp_path, _runs("Use `a", _reference(2), "`"), parts)
+    assert markdown.startswith(r"Use \`a[^1]\`" "\n\n[^1]: The note\n")
+
+
+def test_links_inside_the_document_are_text(tmp_path: Path) -> None:
+    def link(*texts: str) -> str:
+        return _link(*texts).replace('r:id="one-hyperlink"', 'w:anchor="_Toc1"')
+
+    field = "".join(
+        f"<w:r>{content}</w:r>"
+        for content in (
+            '<w:fldChar w:fldCharType="begin"/>',
+            '<w:instrText xml:space="preserve"> HYPERLINK \\l "_Toc2" </w:instrText>',
+            '<w:fldChar w:fldCharType="separate"/>',
+            "<w:t>Chapter 2</w:t>",
+            '<w:fldChar w:fldCharType="end"/>',
+        )
+    )
+    image = picture('r:embed="one-image"', "logo").removeprefix("<w:p>").removesuffix("</w:p>")
+    parts: dict[str, str | bytes] = {
+        "word/_rels/document.xml.rels": relationships({"one-image": "media/a.png"}),
+        "word/media/a.png": b"image",
+    }
+    body = _runs(link("Chapter [1]")) + _runs(field) + _runs(link(image)) + _runs("[a](#b)")
+    assert _convert(tmp_path, body, parts) == (
+        "Chapter [1]\n\nChapter 2\n\n![logo](attachments/guide/image-1.png)\n\n"
+        "[a]\\(#b)\n== report ==\n"
+        "Links to a place in the document are normal text in source.md: 3"
+    )
 
 
 @pytest.mark.parametrize(
@@ -479,10 +588,11 @@ def test_an_address_does_not_end_its_link(tmp_path: Path, address: str, expected
     marks = [f'<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>' for kind in ("begin", "separate")]
     code = f"<w:r><w:instrText>{field}</w:instrText></w:r>"
     end = '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
-    anchor = f'<w:hyperlink w:anchor="{address}"><w:r><w:t>c</w:t></w:r></w:hyperlink>'
+    anchor = _link("c").replace("w:hyperlink ", f'w:hyperlink w:anchor="{address}" ', 1)
     for link in (_link("a"), f"{marks[0]}{code}{marks[1]}<w:r><w:t>a</w:t></w:r>{end}"):
         assert f"[a]({expected})" in _convert(tmp_path, _runs(link), parts)
-    assert f"[c](#{expected})" in _convert(tmp_path, _runs(anchor))
+    place = {"word/_rels/document.xml.rels": relationships({"one-hyperlink": "https://b.example"})}
+    assert f"[c](https://b.example#{expected})" in _convert(tmp_path, _runs(anchor), {**place})
 
 
 def test_only_the_key_of_a_link_makes_an_address(tmp_path: Path) -> None:
@@ -492,7 +602,7 @@ def test_only_the_key_of_a_link_makes_an_address(tmp_path: Path) -> None:
     }
     link = '<w:hyperlink w:anchor="one-image"><w:r><w:t>a</w:t></w:r></w:hyperlink>'
     result = _convert(tmp_path, _runs(link) + picture('r:embed="one-image"', "b"), parts)
-    assert result.startswith("[a](#one-image)\n\n![b](attachments/guide/image-1.png)\n")
+    assert result.startswith("a\n\n![b](attachments/guide/image-1.png)\n")
 
 
 def test_an_address_stays_in_its_line(tmp_path: Path) -> None:

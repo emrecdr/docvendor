@@ -29,8 +29,7 @@ def powerpoint_findings(data: bytes) -> tuple[list[Finding], str]:
 
     if charts := objects.pop("charts", 0):
         checks.append(
-            f"Charts: {charts}. Each one is a table in source.md, or `[unsupported chart]`. Text "
-            "after a chart can be part of its last table row."
+            f"Charts: {charts}. Each one is a table in source.md, or `[unsupported chart]`."
         )
     if formulas := sum(1 for slide in slides for _ in slide._element.iter("{*}oMath")):
         objects["formulas"] = formulas

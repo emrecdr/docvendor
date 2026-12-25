@@ -16,6 +16,7 @@ os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 import pdfplumber
 from markitdown import ArchiveLimits, DocumentConverter, MarkItDown, StreamInfo
 from markitdown.converters import DocxConverter, PdfConverter, PptxConverter
+from pptx.chart.chart import Chart
 
 from docvendor.adapters.conversion_report import missing_words
 from docvendor.adapters.sources.local import office_archive
@@ -42,9 +43,14 @@ _IMAGE_SUFFIXES = {
 }
 _SHOWN_IN_BROWSERS = frozenset({".bmp", ".gif", ".jpg", ".png", ".svg", ".webp"})
 _DATA_URI_RE = re.compile(r"\]\(data:([^;,()\s]*);base64,([A-Za-z0-9+/=]*)")
-_NOTE_LINK_RE = re.compile(r"<sup>(\[\[\d+\]\]\(#(?:foot|end)note-\d+\))</sup>")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f]")
-_FORMULA_RE = re.compile(r"\$\$.+?\$\$|(?<!\$)\$(?![\s$])[^$\n]*(?<!\s)\$(?!\d)", re.DOTALL)
+# The converter of Word files wrote each mark that these patterns find. A typed one is a stand-in.
+_FORMULA_RE = re.compile(r"\$\$(?:\\.|[^$\\])+\$\$|\$(?:\\.|[^$\\\n])+\$")
+_NOTE_MARK_RE = re.compile(r"(<sup>)?\[\[(\d+)\]\]\(#(?:foot|end)note-[^()\n]*\)(?(1)</sup>)")
+_NOTE_MARK_BEFORE_RE = re.compile(r"\[\^\d+\](?=\()|^\[\^\d+\](?=:)", re.MULTILINE)
+_NOTE_RETURN_RE = re.compile(r" ?\[\u2191\]\(#(?:foot|end)note-ref-[^()\n]*\)")
+_LINK_TO_PLACE_RE = re.compile(r"(?<!!)\[((?:[^\[\]]|\[[^\[\]]*\](?:\([^()]*\))?)*)\]\(#[^()\n]*\)")
+_NOTE_INDENT = " " * 4  # of the second and each later line of a note
 
 
 def convert_office_file(
@@ -130,11 +136,39 @@ def _missing_words(text: str, markdown: str) -> list[Finding]:
     return list(missing_words(text, restore_typed_marks(_DATA_URI_RE.sub("", markdown))))
 
 
+def _write_notes(markdown: str) -> str:
+    """Write each footnote and endnote as `[^1]` with the text `[^1]: ...`.
+
+    The converter writes a numbered list after the document, and links that have no target.
+    """
+    first = _NOTE_RETURN_RE.search(markdown)
+    if first is None:
+        return markdown
+    start = markdown.rfind("\n1. ", 0, first.end()) + 1
+    body = _NOTE_MARK_RE.sub(r"[^\2]", markdown[:start])
+    # Markdown would read `[^1](` as a link, and `[^1]:` at the start of a line as the text.
+    body = _NOTE_MARK_BEFORE_RE.sub(r"\g<0>\\", body)
+    notes: list[str] = []
+    number = 0
+    for line in _NOTE_RETURN_RE.sub("", markdown[start:]).split("\n"):
+        if line.startswith(f"{number + 1}."):
+            number += 1
+            notes.append(f"[^{number}]:{line.removeprefix(f'{number}.')}".rstrip())
+        else:
+            text = line.removeprefix(" " * len(f"{number}. "))
+            notes.append(f"{_NOTE_INDENT}{text}" if text else "")
+    return body + "\n".join(notes)
+
+
 def _convert_word(data: bytes) -> tuple[str, list[Finding]]:
     word = repair_word(data)
     markdown = _to_markdown(word.data, ".docx", DocxConverter())
-    markdown = _NOTE_LINK_RE.sub(r"\1", markdown)
+    markdown = _FORMULA_RE.sub(lambda found: re.sub(r"\\([_*])", r"\1", found[0]), markdown)
+    markdown, places = _LINK_TO_PLACE_RE.subn(r"\1", _write_notes(markdown))
     findings = [*word.findings]
+    if places:
+        text = f"Links to a place in the document are normal text in source.md: {places}"
+        findings.append(Finding(FindingKind.CHANGED, text))
     if word.formulas:
         converted = len(_FORMULA_RE.findall(markdown))
         findings.append(_check(f"Formulas: {word.formulas} in the file, {converted} in source.md"))
@@ -149,9 +183,15 @@ def _convert_excel(data: bytes) -> tuple[str, list[Finding]]:
     return markdown, findings + _missing_words(text, markdown)
 
 
+class _PowerPointConverter(PptxConverter):
+    def _convert_chart_to_markdown(self, chart: Chart) -> str:
+        # Without an empty line, the text or picture after the chart is a row of its table.
+        return f"{super()._convert_chart_to_markdown(chart)}\n\n"
+
+
 def _convert_powerpoint(data: bytes) -> tuple[str, list[Finding]]:
     findings, text = powerpoint_findings(data)
-    markdown = _to_markdown(with_typed_marks(data), ".pptx", PptxConverter())
+    markdown = _to_markdown(with_typed_marks(data), ".pptx", _PowerPointConverter())
     return markdown, findings + _missing_words(text, markdown)
 
 
