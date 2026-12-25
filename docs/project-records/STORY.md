@@ -67,3 +67,10 @@ Format:
 - What happened: each typed mark gets a stand-in before the conversion, and the escape sees the final text. The converter of Word files gets only the parts that docvendor repaired. The exporter `cme` 5.10.1 works on Confluence Cloud sites without the old API.
 - What changed our mind: an escape before the conversion must guess what will stand between two texts. Each check found one more special case, so the mechanism was replaced instead of extended.
 - Where we stand now: code between two typed lines of three backticks still shows some backslashes. Windows is tested only by the automatic tests.
+
+## 2026-12-25: a conversion says what it lost (not released yet)
+- Where we stood: a review of the project found losses without a message. A formula lost a backslash, white text became normal text, and a PDF had only a fixed note.
+- What we set out to do: repair what has a clear correct result, and name the rest in the report.
+- What happened: the report compares numbers, headings, tables and links too, and it compares a PDF with a second program. It names text that only an AI agent sees. The sync names images that were not saved, and files that agents follow as instructions.
+- What changed our mind: public files decided each rule. The first rule for white text in a PDF warned about normal files, because 1 means full ink in some colour spaces.
+- Where we stand now: it is not tested yet with files of the migration.
