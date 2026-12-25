@@ -126,6 +126,22 @@ def confluence_link_findings(markdown: str, wiki_url: str) -> tuple[Finding, ...
     )
 
 
+def unsaved_images(markdown: str, wiki_url: str) -> tuple[Finding, ...]:
+    """Report images that cme did not save, because it found no attachment for them."""
+    images = dict.fromkeys(
+        target.partition("?")[0]  # the rest can contain a token, and the text goes into a log
+        for is_image, target in iter_link_targets(markdown)
+        if is_image and _is_below(target, wiki_url)
+    )
+    if not images:
+        return ()
+    text = (
+        f"Images that are not saved and still point to Confluence: {len(images)}, "
+        f"for example `{next(iter(images))}`"
+    )
+    return (Finding(FindingKind.CHECK, text),)
+
+
 def _is_below(target: str, wiki_url: str) -> bool:
     wiki = urlsplit(wiki_url)
     try:

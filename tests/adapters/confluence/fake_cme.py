@@ -79,7 +79,10 @@ def _write_lockfile(output: Path, page_id: str, attachment_paths: list[str]) -> 
     attachments = {
         f"att{n}": {"version": 1, "path": path} for n, path in enumerate(attachment_paths)
     }
-    page = {"title": "Demo", "version": 1, "export_path": f"{page_id}.md"}
+    page = {"title": "Demo", "export_path": f"{page_id}.md"}
+    # Real cme always writes the version. This stand-in does not know the version of the test.
+    if version := os.environ.get("FAKE_CME_PAGE_VERSION"):
+        page["version"] = json.loads(version)
     lock = {
         "lockfile_version": 2,
         "last_export": "",

@@ -23,6 +23,7 @@ from docvendor.adapters.sources.confluence.api_client import (
 from docvendor.adapters.sources.confluence.cme_exporter import (
     CmeExporter,
     check_cme_starts,
+    check_page_version,
     cme_config_file,
     resolve_cme_command,
 )
@@ -31,6 +32,7 @@ from docvendor.adapters.sources.confluence.page_checks import (
     confluence_link_findings,
     lost_text_findings,
     storage_findings,
+    unsaved_images,
 )
 from docvendor.adapters.sources.confluence.settings import (
     ConfluenceSettings,
@@ -135,6 +137,7 @@ class ConfluenceSource:
         assets_prefix: PurePosixPath,
     ) -> StagedDocument:
         staged = self._exporter.export(entry.url, remote.document_id, staging_dir, assets_prefix)
+        check_page_version(staging_dir, remote.document_id, remote.revision)
         markdown = _add_origin(read_utf8(staged.markdown_file), self._public_origin)
         write_utf8(staged.markdown_file, markdown)
         findings = self._conversion_findings(
@@ -176,8 +179,9 @@ class ConfluenceSource:
                 findings.extend(check())
             except RemoteDocumentError as exc:
                 findings.append(Finding(FindingKind.CHECK, f"Not checked: {name} ({exc})"))
-        if self._conversion_details:
-            findings.extend(confluence_link_findings(markdown, self._settings.wiki_url))
+        # The report of `fetch` names each image that is not saved.
+        check_links = confluence_link_findings if self._conversion_details else unsaved_images
+        findings.extend(check_links(markdown, self._settings.wiki_url))
         return tuple(findings)
 
 

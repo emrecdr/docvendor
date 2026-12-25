@@ -8,10 +8,11 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from importlib.metadata import entry_points
 from pathlib import Path, PurePosixPath
+from typing import Self
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -166,6 +167,7 @@ class _LockAttachment(BaseModel):
 
 
 class _LockPage(BaseModel):
+    version: int | None = None
     attachments: dict[str, _LockAttachment] = Field(default_factory=dict)
 
 
@@ -178,18 +180,40 @@ class _LockOrg(BaseModel):
 
 
 class _CmeLock(BaseModel):
-    """The part of cme's lockfile we read: every attachment cme tried to download."""
+    """The part of cme's lockfile we read: each page, and every attachment cme tried to download."""
 
     orgs: dict[str, _LockOrg] = Field(default_factory=dict)
 
+    @classmethod
+    def read(cls, staging_dir: Path) -> Self:
+        """Raise OSError or ValidationError without a readable lockfile."""
+        return cls.model_validate_json((staging_dir / _CME_LOCKFILE_NAME).read_bytes())
+
+    def pages(self) -> Iterator[tuple[str, _LockPage]]:
+        for org in self.orgs.values():
+            for space in org.spaces.values():
+                yield from space.pages.items()
+
     def attachment_paths(self) -> set[str]:
-        return {
-            attachment.path
-            for org in self.orgs.values()
-            for space in org.spaces.values()
-            for page in space.pages.values()
-            for attachment in page.attachments.values()
-        }
+        return {item.path for _, page in self.pages() for item in page.attachments.values()}
+
+
+def check_page_version(staging_dir: Path, page_id: str, revision: str) -> None:
+    """Raise ExportError when cme read an older page than `revision`.
+
+    Just after an edit, Confluence can still give the old page. docvendor would record it as the
+    new one, and no later run would correct the text. A page without a version is not compared.
+    """
+    try:
+        pages = dict(_CmeLock.read(staging_dir).pages())
+    except (OSError, ValidationError):
+        return
+    page = pages.get(page_id)
+    if page is not None and page.version is not None and page.version < int(revision):
+        raise ExportError(
+            f"cme read version {page.version} of the page, but version {revision} exists; "
+            "the page is retried on the next run"
+        )
 
 
 def _missing_attachments(staging_dir: Path, assets_prefix: PurePosixPath) -> list[str]:
@@ -198,9 +222,8 @@ def _missing_attachments(staging_dir: Path, assets_prefix: PurePosixPath) -> lis
     cme logs a failed download as a warning and still links the file. Its lockfile lists every
     attachment it attempted, so a listed file that is missing failed to download.
     """
-    lockfile = staging_dir / _CME_LOCKFILE_NAME
     try:
-        lock = _CmeLock.model_validate_json(lockfile.read_bytes())
+        lock = _CmeLock.read(staging_dir)
     except (OSError, ValidationError) as exc:  # e.g. a future cme format
         logger.warning(
             "Cannot check if all attachments in %s were saved, because the lockfile of cme is "

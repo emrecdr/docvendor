@@ -13,6 +13,7 @@ from pydantic import SecretStr
 from docvendor.adapters.sources.confluence.cme_exporter import (
     CmeExporter,
     _run_cme,
+    check_page_version,
     cme_config_file,
     resolve_cme_command,
 )
@@ -53,6 +54,9 @@ def test_real_cme_exports_with_a_windows_console_encoding(
     markdown = _export(confluence, tmp_path, use_system_ca=False)
     assert f"# {TITLE}" in markdown
     assert "Body text" in markdown
+    check_page_version(tmp_path, "123", "1")
+    with pytest.raises(ExportError, match="cme read version 1 of the page"):
+        check_page_version(tmp_path, "123", "2")
 
 
 @pytest.mark.parametrize("use_system_ca", [False, True])

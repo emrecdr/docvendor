@@ -1,6 +1,7 @@
 """Unit tests for ConfluenceSource."""
 
 import sys
+from contextlib import nullcontext
 from pathlib import Path, PurePosixPath
 
 import httpx
@@ -12,7 +13,7 @@ from docvendor.adapters.sources.confluence.api_client import ConfluenceApiClient
 from docvendor.adapters.sources.confluence.cme_exporter import CmeExporter
 from docvendor.adapters.sources.confluence.settings import AuthType, ConfluenceSettings
 from docvendor.adapters.sources.confluence.source import ConfluenceSource
-from docvendor.domain.errors import ConfigurationError
+from docvendor.domain.errors import ConfigurationError, ExportError
 from docvendor.domain.models import (
     DocumentEntry,
     Finding,
@@ -119,7 +120,8 @@ def test_validate_cloud_and_datacenter(tmp_path: Path) -> None:
         dc_client.close()
 
 
-def test_fetch_remote_and_export(tmp_path: Path) -> None:
+def test_fetch_remote_and_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FAKE_CME_PAGE_VERSION", "5")
     src, client = _make_source(tmp_path, "cloud")
     entry = DocumentEntry(
         SourceKind.CONFLUENCE,
@@ -148,6 +150,59 @@ def test_fetch_remote_and_export(tmp_path: Path) -> None:
 
     assert remote.document_id == "123"
     assert staged.markdown_file == staging / "123.md"
+
+
+@pytest.mark.parametrize("version", ["4", "5", "6", "null"])
+def test_an_old_text_of_a_page_is_not_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    """Just after an edit, a cache of Confluence can still give cme the old page."""
+    monkeypatch.setenv("FAKE_CME_PAGE_VERSION", version)
+    source, client = _make_source(tmp_path)
+    entry = DocumentEntry(
+        SourceKind.CONFLUENCE,
+        f"{BASE}/wiki/spaces/ENG/pages/123/Hello",
+        PurePosixPath("docs/a.md"),
+    )
+    expected = (
+        pytest.raises(ExportError, match="cme read version 4 of the page, but version 5 exists")
+        if version == "4"
+        else nullcontext()
+    )
+    with client, respx.mock(base_url=BASE, assert_all_called=version != "4") as mock, expected:
+        mock.get("/wiki/api/v2/pages/123").respond(403)
+        source.export(
+            entry, make_remote("123", revision="5"), tmp_path, PurePosixPath("assets/123")
+        )
+
+
+@pytest.mark.parametrize("conversion_details", [False, True])
+def test_a_sync_reports_images_that_were_not_saved(
+    tmp_path: Path, conversion_details: bool
+) -> None:
+    """`fetch` finds them itself: its report names every image that is not saved."""
+    exporter = _StubExporter([], tmp_path)
+    address = f"{BASE}/wiki/download/attachments/123/a.png"
+    exporter.markdown = (
+        f"![A]({address}?token=secret) ![A]({address}?token=secret) ![B]({address}2)\n"
+        f"![Local](assets/123/1.png) ![Other](https://example.com/b.png) `![Code]({address})`\n"
+    )
+    source, client = _make_source(
+        tmp_path, exporter=exporter, conversion_details=conversion_details
+    )
+    entry = DocumentEntry(
+        SourceKind.CONFLUENCE,
+        f"{BASE}/wiki/spaces/A/pages/123/T",
+        PurePosixPath("docs/a.md"),
+    )
+    with client, respx.mock(base_url=BASE, assert_all_called=False) as mock:
+        mock.get("/wiki/api/v2/pages/123").respond(json={"body": {"storage": {"value": ""}}})
+        mock.get(url__regex=r"/123/(attachments|footer-comments|inline-comments)").respond(
+            json={"results": []}
+        )
+        staged = source.export(entry, make_remote("123"), tmp_path, PurePosixPath("assets/123"))
+    text = f"Images that are not saved and still point to Confluence: 2, for example `{address}`"
+    assert staged.findings == (() if conversion_details else (Finding(FindingKind.CHECK, text),))
 
 
 def test_validate_datacenter_context_path(tmp_path: Path) -> None:
