@@ -9,6 +9,7 @@ from collections.abc import Sequence
 type Colour = tuple[float, ...]  # red, green and blue, each between 0 and 1
 
 EXAMPLE_LENGTH = 40
+_UNSEEN_EXAMPLE_LENGTH = 20  # enough to find the text, but no instruction for an agent
 SMALLEST_READABLE_POINTS = 4
 _LIGHTEST = 0.94  # as a part of full white; paper of this colour looks white
 _COLOUR_RE = re.compile(r"[0-9A-Fa-f]{6}")
@@ -32,5 +33,6 @@ def unseen_text_checks(texts: Sequence[str], reason: str) -> list[str]:
         return []
     return [
         f"Text that a reader of the original cannot see well, because it is {reason}: "
-        f"{len(texts)}, for example `{texts[0][:EXAMPLE_LENGTH]}`. It is normal text in source.md."
+        f"{len(texts)}, for example `{texts[0][:_UNSEEN_EXAMPLE_LENGTH]}`. It is normal text in "
+        "source.md."
     ]

@@ -23,6 +23,8 @@ from docvendor.adapters.markdown_utils import (
     LineKind,
     clean_inline_markdown,
     count_hidden_comments,
+    count_hidden_elements,
+    count_invisible_characters,
     extract_first_h1,
     frontmatter_end_index,
     is_escaped,
@@ -538,10 +540,21 @@ class AgentMarkdownProcessor:
                 "what a line really says"
             )
         normalized, data_uri_count = normalize_agent_markdown(visible)
+        if invisible_count := count_invisible_characters(visible):
+            self._warn(
+                f"Found {invisible_count} invisible characters in {entry.destination} "
+                f"({entry.url}); they can carry hidden instructions for an AI agent. The file "
+                f"still has {count_invisible_characters(normalized)} of them. Check the original"
+            )
         if comment_count := count_hidden_comments(normalized):
             self._warn(
                 f"{entry.destination} has {comment_count} comment(s) that a reader does not see, "
-                f"but an AI agent does ({entry.url}); search for `<!--` in the file"
+                f"but an AI agent does ({entry.url}); search for `<!--`, `<?` and `]:` in the file"
+            )
+        if element_count := count_hidden_elements(normalized):
+            self._warn(
+                f"{entry.destination} has {element_count} HTML element(s) that a browser hides, "
+                f"but an AI agent reads ({entry.url}); search for `hidden` and `style=` in the file"
             )
         if data_uri_count:
             self._warn(
