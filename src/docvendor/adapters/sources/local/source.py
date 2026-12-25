@@ -54,6 +54,10 @@ _ATTACHMENT_EXTENSIONS = IMAGE_SUFFIXES | {
     ".drawio",
     ".zip",
 }
+# An agent loads such a file from any folder. Lower case, because Windows and macOS ignore case.
+_AGENT_INSTRUCTION_FILES = frozenset(
+    {"agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md"}
+)
 
 
 def parse_local_uri(url: str) -> PurePosixPath:
@@ -251,11 +255,19 @@ class LocalSource:
 
             for match in matched:
                 rel_from_root = PurePosixPath(match.relative_to(self._source_root).as_posix())
+                destination = _collection_destination(col, rel_from_root)
+                if destination.name.lower() in _AGENT_INSTRUCTION_FILES:
+                    logger.warning(
+                        "AI agents follow the text of a file with this name as instructions: %s. "
+                        "Check %s, or change the glob of the collection",
+                        destination,
+                        rel_from_root,
+                    )
                 expanded.append(
                     DocumentEntry(
                         source=SourceKind.LOCAL,
                         url=f"{LOCAL_URI_PREFIX}{rel_from_root.as_posix()}",
-                        destination=_collection_destination(col, rel_from_root),
+                        destination=destination,
                     )
                 )
         return tuple(expanded)

@@ -370,6 +370,25 @@ def test_local_source_expand_collections_and_check_files_exist(
         )
 
 
+def test_a_collection_names_the_files_that_agents_follow(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (tmp_path / "raw/sub").mkdir(parents=True)
+    for name in ("sub/CLAUDE.md", "agents.md", "agents-guide.md", "sub/guide.md"):
+        (tmp_path / "raw" / name).write_text("# A\n", encoding="utf-8")
+    source = LocalSource(tmp_path, tmp_path)
+    collection = LocalCollection(PurePosixPath("raw"), PurePosixPath("docs/imported"))
+    assert len(source.expand_collections((collection,))) == 4
+    text = (
+        "AI agents follow the text of a file with this name as instructions: {}. "
+        "Check raw/{}, or change the glob of the collection"
+    )
+    assert caplog.messages == [
+        text.format("docs/imported/agents.md", "agents.md"),
+        text.format("docs/imported/sub/CLAUDE.md", "sub/CLAUDE.md"),
+    ]
+
+
 def test_unusable_link_targets_fail_or_skip_per_document(tmp_path: Path) -> None:
     src_root = tmp_path / "src"
     src_root.mkdir()
