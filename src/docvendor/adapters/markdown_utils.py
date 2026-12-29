@@ -108,6 +108,11 @@ def without_invisible_characters(text: str) -> str:
     return text.translate(_INVISIBLE_CHAR_TABLE)
 
 
+def inline_code(text: str) -> str:
+    """Text of a document for a report or a message. A backtick in it would end the code."""
+    return f"`{' '.join(text.replace('`', "'").split())}`"
+
+
 def split_hidden(text: str) -> tuple[str, str]:
     """Return the text as it is after the cleanup, and as many tag characters as it had.
 

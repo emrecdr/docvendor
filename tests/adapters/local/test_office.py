@@ -1,6 +1,7 @@
 """Tests for the conversion of Word, PowerPoint and PDF files."""
 
 import hashlib
+import html
 import io
 import os
 import subprocess
@@ -40,6 +41,7 @@ from tests.office_files import (
     presentation_bytes,
     relationships,
     styled,
+    word_xml,
 )
 
 PREFIX = PurePosixPath("attachments/deck")
@@ -583,3 +585,37 @@ def test_sensitivity_label_is_reported(
     found = _label_findings(tmp_path, suffix, parts)
     expected = f"Sensitivity label of the file: {label}. source.md does not have it."
     assert found == ([] if label is None else [expected])
+
+
+LEAVES_THE_CODE = "a` <img src=x> `b"
+
+
+def _label_properties(name: str) -> str:
+    return _custom_properties(
+        {f"MSIP_Label_{LABEL_ID}_Enabled": "true", f"MSIP_Label_{LABEL_ID}_Name": name}
+    )
+
+
+def test_text_of_a_word_file_stays_code_in_the_report(tmp_path: Path) -> None:
+    text = html.escape(LEAVES_THE_CODE)
+    data = make_docx(
+        paragraph("Normal text of the document")
+        + paragraph(text, '<w:color w:val="FFFFFF"/>')
+        + paragraph(text, '<w:color w:val="FF0000"/>'),
+        {
+            "docProps/custom.xml": _label_properties(text),
+            "word/header1.xml": word_xml("hdr", paragraph(text)),
+        },
+    )
+    _, findings = _convert(data, ".docx", tmp_path)
+    assert sum("img src" in finding for finding in findings) == 4
+    assert live_elements("\n".join(findings)) == set()
+
+
+def test_text_of_a_slide_stays_code_in_the_report(tmp_path: Path) -> None:
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    _font(_text_box(slide, LEAVES_THE_CODE)).size = Pt(1)
+    _, findings = _convert(presentation_bytes(presentation), ".pptx", tmp_path)
+    assert sum("img src" in finding for finding in findings) == 1
+    assert live_elements("\n".join(findings)) == set()

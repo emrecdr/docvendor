@@ -7,6 +7,7 @@ from itertools import groupby
 
 from lxml import etree
 
+from docvendor.adapters.markdown_utils import inline_code
 from docvendor.adapters.sources.local.unseen_text import (
     EXAMPLE_LENGTH,
     SMALLEST_READABLE_POINTS,
@@ -75,13 +76,13 @@ class WordColours:
         if marked := [text for colour, text in self._marked if colour not in design]:
             checks.append(
                 f"Text with a colour or a highlight: {len(marked)}, for example "
-                f"`{marked[0][:EXAMPLE_LENGTH]}`. The colour can have a meaning, and source.md "
-                "does not have it."
+                f"{inline_code(marked[0][:EXAMPLE_LENGTH])}. The colour can have a meaning, and "
+                "source.md does not have it."
             )
         if rows := self._empty_cells:
             checks.append(
                 f"Table cells with a colour but without text: {len(rows)}, for example in the row "
-                f"`{rows[0][:EXAMPLE_LENGTH]}`. The colour can have a meaning."
+                f"{inline_code(rows[0][:EXAMPLE_LENGTH])}. The colour can have a meaning."
             )
         return checks
 

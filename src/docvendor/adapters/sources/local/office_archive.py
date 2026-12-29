@@ -10,6 +10,7 @@ from pathlib import PurePosixPath
 
 from lxml import etree
 
+from docvendor.adapters.markdown_utils import inline_code
 from docvendor.domain.errors import ExportError
 
 MAX_UNPACKED_BYTES = 200 * 1024 * 1024
@@ -139,7 +140,7 @@ def label_checks(properties: Mapping[str, str], active: Iterable[str] | None = N
         ]
     names = {label: values.get((label, "name")) for label in active}
     labels = (
-        f"`{name}`" if name else f"`{label}` (the file has no name for it)"
+        inline_code(name) if name else f"`{label}` (the file has no name for it)"
         for label, name in names.items()
     )
     return [

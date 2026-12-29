@@ -16,6 +16,7 @@ from lxml import etree
 from docvendor.adapters.markdown_utils import (
     HTML_START_PART,
     LINK_TARGET_START_PART,
+    inline_code,
     split_hidden,
     split_inline_code,
 )
@@ -146,7 +147,7 @@ class _Workbook:
             root = read_part(self._archive, part)
             name = item.get("name", "")
             if root is None:
-                raise ExportError(f"The sheet {_quoted(name)} is missing in the file")
+                raise ExportError(f"The sheet {inline_code(name)} is missing in the file")
             sheet = _Sheet(self, name, is_hidden=item.get("state", "visible") != "visible")
             links = linked_parts(self._archive, part)
             sheet.read(root, links)
@@ -398,11 +399,11 @@ class _Sheet:
 
 def _checks(sheets: list[_Sheet]) -> Iterator[str]:
     for text in dict.fromkeys(text for sheet in sheets for text in sheet.page_texts):
-        yield f"Page header or footer text is not in source.md: {_quoted(text)}"
-    if hidden := [_quoted(s.name) for s in sheets if s.is_hidden and s.has_text]:
+        yield f"Page header or footer text is not in source.md: {inline_code(text)}"
+    if hidden := [inline_code(s.name) for s in sheets if s.is_hidden and s.has_text]:
         yield f"Hidden sheets are included: {', '.join(hidden)}"
     if parts := [
-        f"{_quoted(sheet.name)} ({sheet.hidden_rows} row(s), {sheet.hidden_columns} column(s))"
+        f"{inline_code(sheet.name)} ({sheet.hidden_rows} row(s), {sheet.hidden_columns} column(s))"
         for sheet in sheets
         if sheet.hidden_rows or sheet.hidden_columns
     ]:
@@ -427,7 +428,7 @@ def _checks(sheets: list[_Sheet]) -> Iterator[str]:
     if links := [address for sheet in sheets for address in sheet.lost_links]:
         yield (
             f"Links of text boxes, pictures and empty cells: {len(links)}, for example "
-            f"{_quoted(links[0])}. source.md does not have them."
+            f"{inline_code(links[0])}. source.md does not have them."
         )
     if comments := sum(sheet.comments for sheet in sheets):
         yield f"Comments: {comments}. They are not copied."
@@ -442,7 +443,7 @@ def _examples(sheets: list[_Sheet], cells: Callable[[_Sheet], list[str]]) -> str
         return ""
     name, found = places[0]
     count = sum(len(found) for _, found in places)
-    return f"{count}, for example {_quoted(f'{name}!{found[0]}')}"
+    return f"{count}, for example {inline_code(f'{name}!{found[0]}')}"
 
 
 def _changes(sheets: list[_Sheet]) -> Iterator[str]:
@@ -462,7 +463,7 @@ def _linked_part(archive: zipfile.ZipFile, name: str | None) -> etree._Element |
     if name is None:
         return None
     if (root := read_part(archive, name)) is None:
-        raise ExportError(f"The part {_quoted(name)} is missing in the file")
+        raise ExportError(f"The part {inline_code(name)} is missing in the file")
     return root
 
 
@@ -480,7 +481,7 @@ def _area(reference: str) -> _Area:
 def _position(reference: str) -> tuple[int, int]:
     found = _REFERENCE_RE.fullmatch(reference)
     if found is None:
-        raise ExportError(f"The file has an unknown cell reference: {_quoted(reference)}")
+        raise ExportError(f"The file has an unknown cell reference: {inline_code(reference)}")
     column = 0
     for letter in found[1]:
         column = column * 26 + ord(letter) - ord("A") + 1
@@ -616,8 +617,3 @@ def _paragraph(text: str) -> str:
 
 def _table_row(cells: Iterable[str]) -> str:
     return f"| {' | '.join(cells)} |"
-
-
-def _quoted(text: str) -> str:
-    """Text from the file for the report. A backtick in it would end the inline code."""
-    return f"`{' '.join(text.replace('`', "'").split())}`"

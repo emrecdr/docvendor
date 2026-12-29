@@ -9,6 +9,7 @@ from pptx.opc.package import XmlPart
 from pptx.shapes.autoshape import Shape
 from pptx.slide import Slide
 
+from docvendor.adapters.markdown_utils import inline_code
 from docvendor.adapters.sources.local.office_archive import (
     count_objects,
     open_archive,
@@ -53,7 +54,8 @@ def powerpoint_findings(data: bytes) -> tuple[list[Finding], str]:
     if has_comments:
         checks.append("Comments are not copied.")
     checks += [
-        f"Text of the slide master is not in source.md: `{text}`" for text in _master_texts(slides)
+        f"Text of the slide master is not in source.md: {inline_code(text)}"
+        for text in _master_texts(slides)
     ]
 
     changes = ["Bullet points and their levels are plain lines in source.md."]

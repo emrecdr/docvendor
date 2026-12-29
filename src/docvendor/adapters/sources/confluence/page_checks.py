@@ -9,7 +9,7 @@ from urllib.parse import unquote, urlsplit
 
 from docvendor.adapters.conversion_report import missing_words
 from docvendor.adapters.http import url_origin
-from docvendor.adapters.markdown_utils import iter_link_targets
+from docvendor.adapters.markdown_utils import inline_code, iter_link_targets
 from docvendor.adapters.sources.confluence.api_client import PageAttachment
 from docvendor.domain.models import Finding, FindingKind
 
@@ -66,7 +66,7 @@ def storage_findings(storage: str) -> tuple[Finding, ...]:
     names += re.findall(r"<ac:(adf-extension)\b", markup)
     macros = Counter(name for name in names if name not in _SAFE_MACROS)
     findings = [
-        Finding(FindingKind.CHECK, f"Macro `{name}`: {count}")
+        Finding(FindingKind.CHECK, f"Macro {inline_code(name)}: {count}")
         for name, count in sorted(macros.items())
     ]
     merged = sum(
@@ -105,10 +105,10 @@ def attachment_findings(
         file_name = next((name for key, name in saved.items() if key in ids), None)
         if file_name is None:
             unlinked = "" if ids & linked else "not linked in source.md and "
-            texts.append(f"Attachment is {unlinked}not saved: `{attachment.title}`")
+            texts.append(f"Attachment is {unlinked}not saved: {inline_code(attachment.title)}")
         elif not ids & linked:
             texts.append(
-                f"Attachment is not linked in source.md: `{attachment.title}`, "
+                f"Attachment is not linked in source.md: {inline_code(attachment.title)}, "
                 f"saved as `{assets_prefix / file_name}`"
             )
     return tuple(Finding(FindingKind.CHECK, text) for text in texts)
@@ -122,7 +122,8 @@ def confluence_link_findings(markdown: str, wiki_url: str) -> tuple[Finding, ...
         if not is_image and _is_below(target, wiki_url)
     )
     return tuple(
-        Finding(FindingKind.CHECK, f"Link still points to Confluence: `{link}`") for link in links
+        Finding(FindingKind.CHECK, f"Link still points to Confluence: {inline_code(link)}")
+        for link in links
     )
 
 
@@ -137,7 +138,7 @@ def unsaved_images(markdown: str, wiki_url: str) -> tuple[Finding, ...]:
         return ()
     text = (
         f"Images that are not saved and still point to Confluence: {len(images)}, "
-        f"for example `{next(iter(images))}`"
+        f"for example {inline_code(next(iter(images)))}"
     )
     return (Finding(FindingKind.CHECK, text),)
 

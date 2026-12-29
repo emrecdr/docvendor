@@ -13,6 +13,7 @@ from urllib.parse import quote
 from lxml import etree
 from lxml.builder import ElementMaker
 
+from docvendor.adapters.markdown_utils import inline_code
 from docvendor.adapters.sources.local.office_archive import (
     count_objects,
     linked_parts,
@@ -529,7 +530,7 @@ def _repair_parts(parts: Iterable[_Part], styles: WordStyles) -> list[Finding]:
     if numbers:
         text = (
             f"Automatic numbers that are missing or different in source.md: {len(numbers)}, for "
-            f"example at `{numbers[0]}`. Check references such as `section 2`."
+            f"example at {inline_code(numbers[0])}. Check references such as `section 2`."
         )
         findings.append(Finding(FindingKind.CHECK, text))
     return findings + [Finding(FindingKind.CHECK, text) for text in colours.checks()]
@@ -543,7 +544,7 @@ def _findings_beside_the_document(
     for name in filter(margins.fullmatch, sorted(archive.namelist(), reverse=True)):
         text = _Part(parse_xml(archive.read(name)), styles).text()
         if any(character.isalpha() for character in text):  # not only a page number
-            texts.append(f"Page header or footer text is not in source.md: `{text}`")
+            texts.append(f"Page header or footer text is not in source.md: {inline_code(text)}")
     comments = f"{folder}/comments.xml"
     if comments in archive.namelist():
         count = sum(1 for _ in parse_xml(archive.read(comments)).iter("{*}comment"))

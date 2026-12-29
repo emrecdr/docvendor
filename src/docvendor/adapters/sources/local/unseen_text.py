@@ -8,6 +8,8 @@ from collections.abc import Sequence
 
 from lxml import etree
 
+from docvendor.adapters.markdown_utils import inline_code
+
 type Box = tuple[float, float, float, float]  # left, top, right, bottom
 type Colour = tuple[float, ...]  # red, green and blue, each between 0 and 1
 
@@ -43,8 +45,8 @@ def unseen_text_checks(texts: Sequence[str], reason: str) -> list[str]:
     """Return the report text for the passages `texts`, or nothing. A person must decide."""
     if not texts:
         return []
+    example = inline_code(texts[0][:_UNSEEN_EXAMPLE_LENGTH])
     return [
         f"Text that a reader of the original cannot see well, because it is {reason}: "
-        f"{len(texts)}, for example `{texts[0][:_UNSEEN_EXAMPLE_LENGTH]}`. It is normal text in "
-        "source.md."
+        f"{len(texts)}, for example {example}. It is normal text in source.md."
     ]

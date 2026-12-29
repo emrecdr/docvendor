@@ -10,6 +10,7 @@ from docvendor.adapters.filesystem import is_file, read_utf8
 from docvendor.adapters.markdown_utils import (
     LineKind,
     frontmatter_end_index,
+    inline_code,
     is_table_delimiter,
     iter_link_targets,
     iter_markdown_lines,
@@ -69,8 +70,12 @@ def _target_problem(is_image: bool, target: str, root: Path) -> str | None:
     if target.startswith(("#", "data:")) or _is_saved(target, root):
         return None
     if is_image:
-        return f"Image is not saved: `{target}`"
-    return None if _is_external(target) else f"The target of this link was not fetched: `{target}`"
+        return f"Image is not saved: {inline_code(target)}"
+    return (
+        None
+        if _is_external(target)
+        else f"The target of this link was not fetched: {inline_code(target)}"
+    )
 
 
 def _section(title: str, bullet: str, findings: Sequence[Finding], kind: FindingKind) -> str:

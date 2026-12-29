@@ -12,6 +12,7 @@ from docvendor.adapters.sources.confluence.page_checks import (
     storage_findings,
 )
 from docvendor.domain.models import Finding, FindingKind
+from tests.office_files import live_elements
 
 
 def _texts(findings: tuple[Finding, ...], kind: FindingKind = FindingKind.CHECK) -> list[str]:
@@ -92,6 +93,16 @@ def test_attachment_findings(tmp_path: Path) -> None:
         "Attachment is not linked in source.md and not saved: `not saved.png`",
         "Attachment is not linked in source.md: `saved.xlsx`, saved as `attachments/123/5.xlsx`",
     ]
+
+
+def test_a_name_on_confluence_stays_code_in_the_report(tmp_path: Path) -> None:
+    name = "a` <img src=x> `b"
+    macro = f'<ac:structured-macro ac:name="{name}"/>'
+    attachment = PageAttachment("1", None, name)
+    findings = attachment_findings([attachment], "", tmp_path, PurePosixPath("attachments/1"))
+    texts = _texts(storage_findings(macro) + findings)
+    assert len(texts) == 2
+    assert live_elements("\n".join(texts)) == set()
 
 
 def test_attachment_findings_without_a_folder(tmp_path: Path) -> None:
