@@ -3,3 +3,4 @@
 pyproject.toml
 src/docvendor/application/ports.py
 .github/workflows/**
+docs/project-records/HARD_RULES.md

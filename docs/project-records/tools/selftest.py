@@ -25,7 +25,7 @@ date: 2026-01-01
 applies_to:
   - "src/orders/**"
 rejected:
-  - "DynamoDB: no joins, tried in a spike"
+  - "DynamoDB - no joins, tried in a spike"
 revisit_when: "Orders need offline writes"
 supersedes: []
 superseded_by:
@@ -359,7 +359,7 @@ class DocsTest(unittest.TestCase):
         self.write("src/orders/api.py", "x = 3\n")
         self.commit("Cap retries\n\nDecision:retry five times\nRejected:endless retry - blocked the queue")
         output = self.docs("for", "src/orders/api.py")[1]
-        for text in ("Use Postgres", "DynamoDB: no joins", "retry five times", "blocked the queue"):
+        for text in ("Use Postgres", "DynamoDB - no joins", "retry five times", "blocked the queue"):
             self.assertIn(text, output)
         self.assertIn("No record governs", self.docs("for", "src/users.py")[1])
 
@@ -372,6 +372,25 @@ class DocsTest(unittest.TestCase):
         output = self.docs("for", "src/orders/api.py")[1]
         self.assertIn("retry five times", output)
         self.assertNotIn("an example", output)
+
+    def test_find_says_when_it_hides_older_small_decisions(self):
+        for number in range(7):
+            self.write("src/orders/api.py", "x = 1{}\n".format(number))
+            self.commit("Change\n\nDecision: choice {}".format(number))
+        for target in ("src/orders/api.py", "choice"):
+            output = self.docs("for", target)[1]
+            self.assertIn("choice 6", output)
+            self.assertNotIn("choice 1", output)
+            self.assertIn("older commits not shown: 2", output)
+            self.assertIn("records.py for --all " + target, output)
+            everything = self.docs("for", "--all", target)[1]
+            self.assertIn("choice 0", everything)
+            self.assertNotIn("not shown", everything)
+
+    def test_find_names_a_record_that_it_cannot_read(self):
+        self.write(FIRST, "# notes\n")
+        for command in (("for", "src/orders/api.py"), ("for", "dynamodb"), ("list",)):
+            self.assertIn("CANNOT READ " + FIRST, self.docs(*command)[1])
 
     def test_name_finds_a_rejected_option_from_any_folder(self):
         self.write("src/orders/api.py", "x = 2\n")

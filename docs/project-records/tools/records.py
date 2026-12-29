@@ -2,7 +2,7 @@
 """Create, find and check the project records.
 
   records.py new decision|incident|lesson SLUG   create a record from its template
-  records.py for PATH|NAME...                    show what governs a path, or what mentions a name
+  records.py for [--all] PATH|NAME...            show what governs a path, or what mentions a name
   records.py list                                show every record that is in force
   records.py check [--base REF] [--strict]       validate format, size, links and history
   records.py gate --base REF                     fail if a decision is missing or not yet accepted
@@ -478,8 +478,11 @@ def mentions(text, name):
     return re.search(r"(?<!\w)" + re.escape(name) + end, text, re.I) is not None
 
 
-def commit_decisions(*scope, name=""):
-    """Small decisions live in the git log; return the recent ones in this scope that mention this name."""
+def commit_decisions(target, *scope, name="", every=False):
+    """Small decisions live in the git log; return the recent ones in this scope that mention this name.
+
+    Say when older ones are left out, or an agent takes a rejected option for a new idea.
+    """
     log = git("log", "--format=%h%x00%B%x01", *scope, check=False)
     commits = []
     for entry in log.split("\x01"):
@@ -488,7 +491,12 @@ def commit_decisions(*scope, name=""):
                  for key, text in decision_lines(message) if key != "Docs-Impact"]
         if lines and (not name or mentions("\n".join(lines), name)):
             commits.append(lines)
-    return [line for lines in commits[:COMMIT_DECISIONS_SHOWN] for line in lines]
+    shown = commits if every else commits[:COMMIT_DECISIONS_SHOWN]
+    hidden = len(commits) - len(shown)
+    lines = [line for commit in shown for line in commit]
+    if hidden:
+        lines.append("(older commits not shown: {}. See them: {} for --all {})".format(hidden, COMMAND, target))
+    return lines
 
 
 def relative(path, start="."):
@@ -498,34 +506,40 @@ def relative(path, start="."):
         return None
 
 
-def notes_for(paths):
+def notes_for(paths, every=False):
     """Return the text of each record and each small decision for these paths, without repeats."""
     notes = []
     for path in paths:
         # Do not add --grep: git then skips the commit that renamed the file, and loses all older ones.
-        notes += [describe(record) for record in governing(path)] + commit_decisions("--follow", "--", path)
+        notes += [describe(record) for record in governing(path)]
+        notes += commit_decisions(path, "--follow", "--", path, every=every)
     return list(dict.fromkeys(notes))
 
 
-def notes_about(name):
+def notes_about(name, every=False):
     """A rejected option can come back in a folder that its decision does not govern, so search everywhere."""
     found = [record for record in in_force() if mentions((ROOT / record.path).read_text(encoding="utf-8"), name)]
-    return list(map(describe, found)) + commit_decisions("-E", "--grep=^(Decision|Rejected):", name=name)
+    return list(map(describe, found)) + commit_decisions(
+        name, "-E", "--grep=^(Decision|Rejected):", name=name, every=every)
 
 
-def show_for(targets):
+def unreadable():
+    return ["CANNOT READ {}. It can still apply.".format(error) for error in load()[1]]
+
+
+def show_for(targets, every=False):
     words = [target for target in targets if not re.search(r"[/\\]", target) and not Path(target).is_file()]
     # A word that is also a folder counts as both, so a rejected option never stays hidden.
     paths = [target for target in targets if target not in words or Path(target).is_dir()]
-    notes = notes_for(filter(None, map(relative, paths)))
+    notes = notes_for(filter(None, map(relative, paths)), every)
     for name in words:
-        notes += notes_about(name)
-    print("\n".join(dict.fromkeys(notes)) or "No record governs these paths or mentions these names.")
+        notes += notes_about(name, every)
+    print("\n".join(dict.fromkeys(notes + unreadable())) or "No record governs these paths or mentions these names.")
     return 0
 
 
 def show_all():
-    print("\n".join(map(describe, in_force())) or "No records yet.")
+    print("\n".join([*map(describe, in_force()), *unreadable()]) or "No records yet.")
     return 0
 
 
@@ -689,7 +703,9 @@ def main():
     make = commands.add_parser("new")
     make.add_argument("kind", choices=sorted(KINDS))
     make.add_argument("slug")
-    commands.add_parser("for").add_argument("targets", nargs="+", metavar="PATH|NAME")
+    find = commands.add_parser("for")
+    find.add_argument("targets", nargs="+", metavar="PATH|NAME")
+    find.add_argument("--all", action="store_true", help="show every small decision, also the older ones")
     commands.add_parser("list")
     checker = commands.add_parser("check")
     checker.add_argument("--base", default="HEAD", help="commit to compare with (default: HEAD)")
@@ -703,7 +719,7 @@ def main():
     if args.command == "new":
         return new(args.kind, args.slug)
     if args.command == "for":
-        return show_for(args.targets)
+        return show_for(args.targets, args.all)
     if args.command == "list":
         return show_all()
     if args.command == "check":

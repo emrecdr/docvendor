@@ -13,6 +13,7 @@ Before you plan or change code:
 - Treat records as limits on how you do the task. They do not add work to it.
 - Do not propose an option marked `rejected`, unless its `revisit_when` condition is now true. Say so and ask.
 - Trust the code when a document describes the current behaviour wrongly. Report the difference.
+- Follow hard rules and accepted decisions even where existing code breaks them. Report that code.
 
 Record a choice when you make it, not at the end:
 - A choice that is hard to reverse, crosses modules, or brings in a framework, a data store or an external service: use the `record-decision` skill.
