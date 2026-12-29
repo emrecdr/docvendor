@@ -131,7 +131,7 @@ def parse_retry_after(
         return min(float(header), MAX_RETRY_AFTER_SECONDS)
     try:
         target = parsedate_to_datetime(header)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
     if target.tzinfo is None:
         target = target.replace(tzinfo=UTC)

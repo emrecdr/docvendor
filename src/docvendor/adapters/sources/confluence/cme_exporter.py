@@ -206,7 +206,7 @@ def check_page_version(staging_dir: Path, page_id: str, revision: str) -> None:
     """
     try:
         pages = dict(_CmeLock.read(staging_dir).pages())
-    except (OSError, ValidationError):
+    except OSError, ValidationError:
         return
     page = pages.get(page_id)
     if page is not None and page.version is not None and page.version < int(revision):

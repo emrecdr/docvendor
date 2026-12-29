@@ -1,15 +1,15 @@
 [project]
 name = "docvendor"
-version = "0.6.0"
+version = "0.7.0"
 description = "Sync documentation from Confluence, Azure DevOps Git repositories, and local Markdown files into AI-ready local Markdown files."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Emre Camdere" }]
-requires-python = ">=3.13"
+requires-python = ">=3.14"
 dependencies = [
     "certifi>=2026.11.20",
-    "confluence-markdown-exporter>=5.10.1,<6",
+    "confluence-markdown-exporter>=5.9.0,<6",
     "httpx>=0.29.0",
     "markdown-it-py>=4.3.0",
     "pydantic>=2.14.4",
@@ -33,7 +33,7 @@ requires = ["uv_build>=0.13.13,<0.14.0"]
 build-backend = "uv_build"
 
 [tool.uv]
-exclude-newer = "P3D"
+exclude-newer = "P12D"
 required-version = ">=0.12"
 
 [tool.uv.sources]
@@ -90,7 +90,7 @@ docstring-code-format = true
 [tool.pyrefly]
 project-includes = ["src", "tests"]
 search-path = ["src", "."]
-python-version = "3.13"
+python-version = "3.14"
 
 [tool.pytest.ini_options]
 minversion = "9.0"

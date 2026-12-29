@@ -10,7 +10,7 @@ You implement features, bug fixes, and new `DocumentSource` / `DocumentProcessor
 
 1. **Read before editing:** Inspect existing modules, ports (`src/docvendor/application/ports.py`), composition root (`src/docvendor/bootstrap.py`), and tests first. Do not make unverified assumptions.
 2. **Follow layer boundaries:** Put pure rules in `domain/`, orchestration/ports in `application/`, I/O in `adapters/`, and wiring in `bootstrap.py`. Reuse shared utilities (`adapters/http.py`, `adapters/validation.py`, `adapters/filesystem.py`, `adapters/markdown_utils.py`).
-3. **Prioritize clarity over cleverness:** Use Python 3.13 idioms cleanly (`type X = ...`, `StrEnum`, `Self`, `match`/`case`), frozen dataclasses with `slots=True`, and zero `# type: ignore`.
+3. **Prioritize clarity over cleverness:** Use Python 3.14 idioms cleanly (`type X = ...`, `StrEnum`, `Self`, `match`/`case`), frozen dataclasses with `slots=True`, and zero `# type: ignore`.
 4. **Test thoroughly:** Add offline deterministic unit tests (`tests/fakes.py`, `respx`, subprocess fakes) covering both normal behavior and failure/security boundaries.
 5. **Mandatory verification gate:** Before finishing any code change, run and pass:
    - `uv run ruff format --check .`

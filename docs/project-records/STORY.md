@@ -74,3 +74,10 @@ Format:
 - What happened: the report compares numbers, headings, tables and links too, and it compares a PDF with a second program. It names text that only an AI agent sees. The sync names images that were not saved, and files that agents follow as instructions.
 - What changed our mind: public files decided each rule. The first rule for white text in a PDF warned about normal files, because 1 means full ink in some colour spaces. The review before the release then found ways to hide text from each check, so each one has a test now.
 - Where we stand now: it is not tested yet with files of the migration.
+
+## 2026-12-29: Python 3.14 and a longer waiting time (v0.7.0)
+- Where we stood: docvendor used Python 3.13, and new packages had a waiting time of three days.
+- What we set out to do: use Python 3.14, and give others more time to find a harmful package version.
+- What happened: Python 3.14 is the minimum, and new packages wait 12 days. Only the style of the code changed.
+- What changed our mind: the waiting time blocks the exporter `cme` 5.10.1 until 4 January 2027, so 5.9.0 is the minimum again. New installations take 5.10.1 by themselves after that day.
+- Where we stand now: until then, a page from a Confluence Cloud site without the old API is `FAILED`. The test on Windows with a company certificate is still open.

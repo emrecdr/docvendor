@@ -189,7 +189,7 @@ class _Part:
             _replace(run, [])
         return len(paragraphs)
 
-    def remove_unused_notes(self, document: "_Part") -> None:
+    def remove_unused_notes(self, document: _Part) -> None:
         """The converter writes only notes with a reference. Hidden text can take it away."""
         key = f"{self._w}id"
         used = {

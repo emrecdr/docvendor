@@ -141,7 +141,7 @@ class _Workbook:
             self.add_work(part_size(self._archive, name))
         self._used_parts.add(name)
 
-    def sheets(self) -> Iterator["_Sheet"]:
+    def sheets(self) -> Iterator[_Sheet]:
         for item in self._root.iterfind("{*}sheets/{*}sheet"):
             kind, part = self._links.get(_link_id(item), ("worksheet", ""))
             if kind != "worksheet":

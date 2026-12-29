@@ -121,7 +121,7 @@ def _read_manifest_doc(entry: DocumentEntry, root: Path) -> str | None:
         return None
     try:
         return local_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+    except OSError, UnicodeDecodeError:
         return None
 
 

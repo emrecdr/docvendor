@@ -8,8 +8,8 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 
 ## Toolchain & Rules
 
-- **Python:** 3.13 only. Use `type X = ...`, `StrEnum`, `Self`, and `match`/`case` where they improve clarity.
-- **Dependencies:** `uv` only (never call `pip`). Preserve `[tool.uv] exclude-newer = "P3D"` in `pyproject.toml`.
+- **Python:** 3.14 only. Use `type X = ...`, `StrEnum`, `Self`, and `match`/`case` where they improve clarity.
+- **Dependencies:** `uv` only (never call `pip`). Preserve `[tool.uv] exclude-newer = "P12D"` in `pyproject.toml`.
 - **Quality gate (run after code edits):**
   - `uv run ruff format --check .`
   - `uv run ruff check .`
@@ -72,7 +72,7 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 - Support Windows, macOS and Linux: run `cme` only through `_run_cme` (forces UTF-8 output), write staged files with `write_utf8`, and pass `newline="\n"` to every other `write_text` call.
 - Do **not** modify `docs/gemini-code-1796981350689.md` (original immutable spec).
 - When CLI options, exit codes, or env vars change, update `README.md`, `.env.example`, and `sources.example.yaml` to match `src/docvendor/cli.py`, the source `settings.py` modules, and `adapters/http.py` (`SSL_CERT_FILE`, `DOCVENDOR_USE_SYSTEM_CA`).
-- `uv tool install` reads neither `uv.lock` nor `[tool.uv]` of this project. Every install command in `README.md` and `examples/ci/` therefore names the current release tag and `--exclude-newer "3 days"` (enforced by `tests/test_release.py`). The steps are in `README.md`, section "Publish a Release".
+- `uv tool install` reads neither `uv.lock` nor `[tool.uv]` of this project. Every install command in `README.md` and `examples/ci/` therefore names the current release tag and `--exclude-newer "12 days"` (enforced by `tests/test_release.py`). The steps are in `README.md`, section "Publish a Release".
 - Before asking the user a question or requesting a decision, research, analyze, and validate the codebase first; present meaningful options with trade-offs and a clear, reasoned recommendation.
 
 ## Project records

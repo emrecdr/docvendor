@@ -2,7 +2,7 @@
 
 Sync documentation from **Confluence** (Cloud & Data Center), **Azure DevOps Git repositories**, and **local Markdown files** into repository-local, **AI-agent-friendly Markdown** files — with incremental change detection, SHA-256 drift checks, atomic writes, and clean Git diffs.
 
-`Python 3.13` · `Confluence Cloud & Data Center` · `Azure DevOps Git` · `Local Markdown Import` · `AI-Ready Markdown & llms.txt` · `No Local Database`
+`Python 3.14` · `Confluence Cloud & Data Center` · `Azure DevOps Git` · `Local Markdown Import` · `AI-Ready Markdown & llms.txt` · `No Local Database`
 
 ---
 
@@ -51,7 +51,7 @@ Go from zero to synced local documentation in 5 steps.
 
 ### Prerequisites
 
-- **Python 3.13**
+- **Python 3.14**
 - **uv** (`>= 0.12`) — [install uv](https://docs.astral.sh/uv/getting-started/installation/) (`confluence-markdown-exporter` / `cme` is installed automatically with `uv sync`; no manual Confluence CLI setup required)
 - **Windows, macOS or Linux** — on Windows, also see [Windows checkouts](#windows-checkouts)
 - **Azure CLI (`az`)** — *only if syncing Azure DevOps URLs without a PAT* (`az login`)
@@ -67,21 +67,21 @@ Go from zero to synced local documentation in 5 steps.
 - **Option B — Run in any other repository (your own project):**
   ```bash
   # Install a release once as a global uv CLI tool:
-  uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.6.0"
+  uv tool install --python 3.14 --exclude-newer "12 days" "git+https://github.com/emrecdr/docvendor@v0.7.0"
   docvendor --version
 
   # Or from a local copy of this repository:
-  uv tool install --python 3.13 --exclude-newer "3 days" /path/to/docvendor
+  uv tool install --python 3.14 --exclude-newer "12 days" /path/to/docvendor
 
   # Or run directly without global install:
   uv run --project /path/to/docvendor docvendor --sources ./sources.yaml --doctor
   ```
 
-  `--exclude-newer "3 days"` skips dependencies that are younger than three days, so that others can find a harmful version first. `uv` saves the option and uses it for upgrades too.
+  `--exclude-newer "12 days"` skips dependencies that are younger than 12 days, so that others can find a harmful version first. `uv` saves the option and uses it for upgrades too.
 
   To convert Word, PowerPoint, Excel and PDF files with `docvendor fetch`, install the optional packages too:
   ```bash
-  uv tool install --python 3.13 --exclude-newer "3 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.6.0"
+  uv tool install --python 3.14 --exclude-newer "12 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.7.0"
   ```
 
 ### 2. Configure credentials (for the source(s) you use)
@@ -629,13 +629,13 @@ Ready-to-use workflow templates live in [examples/ci/](examples/ci/):
 Minimal CI steps:
 
 ```bash
-uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.6.0"
+uv tool install --python 3.14 --exclude-newer "12 days" "git+https://github.com/emrecdr/docvendor@v0.7.0"
 docvendor --check --offline --format markdown   # in checks of pull requests
 docvendor --format markdown                     # in scheduled sync jobs
 ```
 
 - Install a release tag, or a full commit hash when your rules need a version that nobody can move. A branch name would run new code without a review.
-- Keep `--exclude-newer "3 days"`. `uv tool install` does not read the lock file of docvendor. Without the option, it can install a dependency that is only minutes old.
+- Keep `--exclude-newer "12 days"`. `uv tool install` does not read the lock file of docvendor. Without the option, it can install a dependency that is only minutes old.
 - Exit code `1` means that some documents failed. The others are complete, so both examples publish them first and fail in their last step.
 - `--check` without `--offline` also finds changes at the source. It needs the credentials, and a changed page then stops pull requests that have nothing to do with it.
 

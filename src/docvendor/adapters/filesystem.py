@@ -169,7 +169,7 @@ class LocalDocumentWriter:
         try:
             self._ensure_within_root(target, "destination file", allow_root=False)
             return target.read_bytes() if target.is_file() else None
-        except (OSError, ExportError):
+        except OSError, ExportError:
             return None
 
     def assets_sha256(self, assets_destination: PurePosixPath) -> str | None:
@@ -187,7 +187,7 @@ class LocalDocumentWriter:
                 with path.open("rb") as file:
                     content = hashlib.file_digest(file, "sha256").hexdigest()
                 hasher.update(f"{name}\0{content}\0".encode())
-        except (OSError, ExportError):
+        except OSError, ExportError:
             return "unreadable"  # equals no hash, so it counts as a difference
         return hasher.hexdigest() if files else None
 

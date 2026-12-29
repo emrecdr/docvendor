@@ -19,11 +19,23 @@ INSTALL_COMMAND_RE = re.compile(r"uv tool install .*")
 def test_install_commands_name_the_current_release_and_a_waiting_time(path: str) -> None:
     """`uv tool install` reads neither `uv.lock` nor `[tool.uv]` of this project."""
     text = (ROOT / path).read_text(encoding="utf-8")
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    project = config["project"]
     assert set(INSTALL_REF_RE.findall(text)) == {f"v{project['version']}"}
     commands = INSTALL_COMMAND_RE.findall(text)
     assert commands
-    assert [c for c in commands if '--exclude-newer "3 days"' not in c] == []
+    days = config["tool"]["uv"]["exclude-newer"].removeprefix("P").removesuffix("D")
+    assert [c for c in commands if f'--exclude-newer "{days} days"' not in c] == []
+    # An older Python than `requires-python` would stop the installation.
+    python = project["requires-python"].removeprefix(">=")
+    assert [c for c in commands if f"--python {python} " not in c] == []
+
+
+def test_every_setting_names_the_same_python() -> None:
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    python = (ROOT / ".python-version").read_text(encoding="utf-8").strip()
+    assert config["project"]["requires-python"] == f">={python}"
+    assert config["tool"]["pyrefly"]["python-version"] == python
 
 
 def test_package_has_the_licence() -> None:

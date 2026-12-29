@@ -16,7 +16,7 @@ pool:
 
 variables:
   # A release of docvendor. Test a new one before you change this line.
-  DOCVENDOR: "git+https://github.com/emrecdr/docvendor@v0.6.0"
+  DOCVENDOR: "git+https://github.com/emrecdr/docvendor@v0.7.0"
 
 steps:
   - checkout: self
@@ -25,12 +25,12 @@ steps:
 
   - task: UsePythonVersion@0
     inputs:
-      versionSpec: "3.13"
+      versionSpec: "3.14"
 
   - script: |
       set -euo pipefail
       python -m pip install --upgrade uv
-      uv tool install --python 3.13 --exclude-newer "3 days" "$DOCVENDOR"
+      uv tool install --python 3.14 --exclude-newer "12 days" "$DOCVENDOR"
       echo "##vso[task.prependpath]$(uv tool dir --bin)"
     displayName: Install docvendor with uv
 
