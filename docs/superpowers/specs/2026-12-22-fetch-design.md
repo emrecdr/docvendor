@@ -51,7 +51,7 @@ docvendor fetch <file.docx|.pptx|.pdf> --source-url <url> --out <folder>
 ```
 
 Other options: `--force`, `--format`, `--use-system-ca` and `--verbose`, with the same meaning as today.
-`--quiet` came later, in version 0.3.0. `--skip-hidden-sheets` and the question about hidden Excel sheets came in version 0.9.0.
+`--quiet` came later, in version 0.3.0, and `.xlsx` files in version 0.5.0. `--skip-hidden-sheets` and the question about hidden Excel sheets came in version 0.9.0.
 
 ```text
 .local/migration/MIG-001/

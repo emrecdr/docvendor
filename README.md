@@ -55,6 +55,7 @@ Go from zero to synced local documentation in 5 steps.
 - **uv** (`>= 0.12`) — [install uv](https://docs.astral.sh/uv/getting-started/installation/) (`confluence-markdown-exporter` / `cme` is installed automatically with `uv sync`; no manual Confluence CLI setup required)
 - **Windows, macOS or Linux** — on Windows, also see [Windows checkouts](#windows-checkouts)
 - **Azure CLI (`az`)** — *only if syncing Azure DevOps URLs without a PAT* (`az login`)
+- **Microsoft Edge or Google Chrome** — *only to fetch [SharePoint documents](#sharepoint-documents)*
 
 ### 1. Install
 
@@ -67,7 +68,7 @@ Go from zero to synced local documentation in 5 steps.
 - **Option B — Run in any other repository (your own project):**
   ```bash
   # Install a release once as a global uv CLI tool:
-  uv tool install --python 3.14 --exclude-newer "10 days" "git+https://github.com/emrecdr/docvendor@v0.9.0"
+  uv tool install --python 3.14 --exclude-newer "10 days" "git+https://github.com/emrecdr/docvendor@v0.9.1"
   docvendor --version
 
   # Or from a local copy of this repository:
@@ -79,9 +80,9 @@ Go from zero to synced local documentation in 5 steps.
 
   `--exclude-newer "10 days"` skips dependencies that are younger than 10 days, so that others can find a harmful version first. `uv` saves the option and uses it for upgrades too.
 
-  To convert Word, PowerPoint, Excel and PDF files with `docvendor fetch`, install the optional packages too:
+  To convert Word, PowerPoint, Excel and PDF files with `docvendor fetch`, also from SharePoint, install the optional packages too:
   ```bash
-  uv tool install --python 3.14 --exclude-newer "10 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.9.0"
+  uv tool install --python 3.14 --exclude-newer "10 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.9.1"
   ```
 
 ### 2. Configure credentials (for the source(s) you use)
@@ -520,10 +521,10 @@ For a downloaded file, download it again first and use the same `--source-url`. 
 
 #### SharePoint Documents
 
-`fetch` downloads a Word, PowerPoint, Excel or PDF file from SharePoint or OneDrive for work with Microsoft Edge. Without Edge, it uses Google Chrome. You need no token and no registered app: the browser uses your own access.
+`fetch` downloads a Word, PowerPoint, Excel or PDF file from SharePoint or OneDrive for work with Microsoft Edge. Without Edge, it uses Google Chrome. You need no token and no registered app: the browser uses your own access. The conversion needs the optional packages of `docvendor[office]`, see [Install](#1-install).
 
 1. The first time, a browser window opens. Sign in as usual, and select **Yes** at "Stay signed in?".
-2. The download starts, and docvendor closes the window. If the download does not start, open the document in that window and download it yourself. In Word, Excel and PowerPoint, select **File**, **Create a Copy**, **Download a Copy**.
+2. The download starts, and docvendor closes the window. If the download does not start, open the document in that window and download it yourself. In Word, Excel and PowerPoint, select **File**, **Create a Copy**, **Download a Copy**. docvendor waits up to 10 minutes for the file.
 3. Later downloads need no window, until the sign-in ends. Then the window opens again.
 
 After the first download on a computer, Edge can need up to 40 seconds to close. docvendor waits for it, or Edge would forget the sign-in.
@@ -668,7 +669,7 @@ Ready-to-use workflow templates live in [examples/ci/](examples/ci/):
 Minimal CI steps:
 
 ```bash
-uv tool install --python 3.14 --exclude-newer "10 days" "git+https://github.com/emrecdr/docvendor@v0.9.0"
+uv tool install --python 3.14 --exclude-newer "10 days" "git+https://github.com/emrecdr/docvendor@v0.9.1"
 docvendor --check --offline --format markdown   # in checks of pull requests
 docvendor --format markdown                     # in scheduled sync jobs
 ```
@@ -752,6 +753,8 @@ Explicit `CME_EXPORT__*` and `CME_CONNECTION_CONFIG__*` variables in your proces
 | `cme cannot start (...)`                                  | `cme` is installed but does not run, for example because one of its packages is damaged | Delete `.venv` and run `uv sync`, or reinstall docvendor |
 | `DRIFTED` for every document on Windows only              | Git changed the line endings at checkout                             | Add the rule from [Windows checkouts](#windows-checkouts), then check out the files again |
 | `this computer does not trust the certificate of the server` | The certificate of your company is not installed on this computer, or the operating system refuses the certificate of the server | Follow the advice in the message, see [Corporate Proxies](#corporate-proxies--custom-cas) |
+| `The Edge of docvendor is still open`                       | An Edge that an earlier `fetch` started uses the profile of docvendor. It can run without a window | Close its window. If there is no window, sign out of Windows and sign in again |
+| `Edge saved no file where docvendor looks`                 | The download did not start, or a setting of your company sends each download to another folder | Look in your Downloads folder. Convert the file with `docvendor fetch <file> --source-url <SharePoint URL>` |
 | `Invalid SSL_CERT_FILE`                                    | The file does not exist, or is not a PEM file                        | Correct the path in `SSL_CERT_FILE`                                                       |
 
 ### Known Limitations
@@ -786,7 +789,7 @@ uv run pytest --cov=docvendor --cov-report=term-missing --cov-fail-under=90
 uv lock --check
 ```
 
-[.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same checks on Linux and Windows for every push. [.github/workflows/dependency-audit.yml](.github/workflows/dependency-audit.yml) looks for known vulnerabilities in the packages of `uv.lock`, each week and after each change of that file.
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same checks on Linux and Windows for every push. One test starts the installed Edge or Chrome without a window, and is skipped when there is none. [.github/workflows/dependency-audit.yml](.github/workflows/dependency-audit.yml) looks for known vulnerabilities in the packages of `uv.lock`, each week and after each change of that file.
 
 ### Publish a Release
 

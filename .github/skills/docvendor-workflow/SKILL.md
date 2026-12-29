@@ -1,6 +1,6 @@
 ---
 name: docvendor-workflow
-description: "Run, validate, troubleshoot, or dry-run documentation syncs using docvendor. Use when syncing Confluence, Azure DevOps, or local Markdown docs, running --doctor pre-flight checks, checking CI drift with --check, deleting the files of removed documents with --prune-files, saving one document or a Word, PowerPoint, Excel or PDF file with fetch, checking saved documents with status, trying a connection with ping, or diagnosing sync failures."
+description: "Run, validate, troubleshoot, or dry-run documentation syncs using docvendor. Use when syncing Confluence, Azure DevOps, or local Markdown docs, running --doctor pre-flight checks, checking CI drift with --check, deleting the files of removed documents with --prune-files, saving one document, also from SharePoint, or a Word, PowerPoint, Excel or PDF file with fetch, checking saved documents with status, trying a connection with ping, or diagnosing sync failures."
 argument-hint: "[--doctor | --dry-run | --check [--offline] | --prune-files | --only <glob> | --source <kind>]"
 user-invocable: true
 ---
@@ -61,3 +61,4 @@ uv run docvendor status <file-or-dir>... [--files <folder with new downloads>]
 
 - Exit code `3` means that an original changed, is gone or is not current any more. Exit code `1` means that a check failed.
 - Give the user each document that is not `UNCHANGED`. A downloaded file is `NOT_CHECKED` without `--files`: ask the user to download it again into a new, empty folder, and name the folder.
+- `status` does not check SharePoint. For a document that `fetch` downloaded from there, run the same `fetch` again for the same folder, without `--force`: `SKIPPED` means unchanged, and it stops with exit code `2` when the document changed.

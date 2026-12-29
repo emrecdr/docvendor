@@ -23,7 +23,9 @@ def main() -> None:
     is_hidden = "--headless" in options
     with file.with_name("starts.txt").open("a", encoding="utf-8", newline="\n") as starts:
         starts.write(f"{'hidden' if is_hidden else 'window'} {sys.argv[-1]}\n")
-    if mode == "closed":
+    if mode == "restarted":  # it works on in another process, and Windows shows it with this file
+        Path(options["--user-data-dir"], "lockfile").touch()
+    if mode in {"closed", "restarted"}:
         return
     if mode == "ok" or (mode == "signed_out" and not is_hidden):
         target = Path(downloads(options), file.name)

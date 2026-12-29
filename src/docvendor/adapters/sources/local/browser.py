@@ -32,8 +32,11 @@ _POLL_SECONDS = 0.2
 _PARTIAL_SUFFIXES = frozenset({".crdownload", ".tmp"})
 _PROFILES = "browser"
 _WINDOWS_FOLDERS = ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")
-_WITHOUT_BROWSER = (
-    "download the file yourself, then run: docvendor fetch <file> --source-url <SharePoint URL>"
+_FETCH_FILE = "docvendor fetch <file> --source-url <SharePoint URL>"
+_WITHOUT_BROWSER = f"download the file yourself, then run: {_FETCH_FILE}"
+_NO_FILE = (
+    "look in your Downloads folder, because a company setting can send files there, or "
+    f"{_WITHOUT_BROWSER}"
 )
 
 
@@ -178,6 +181,9 @@ def _run(
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-background-mode",
+            # Windows can mark a program that is new on the computer, and all that it starts. Edge
+            # then starts itself again without the mark, and docvendor would watch the old process.
+            "--edge-skip-compat-layer-relaunch",
             *(() if with_window else ("--headless=new",)),
             url,
         ],
@@ -193,10 +199,22 @@ def _run(
         file = _wait_for_file(
             process, downloads, _WINDOW_SECONDS if with_window else _START_SECONDS
         )
+        has_ended = process.poll() is not None
     finally:
         _close(process)
     if process.returncode == run_browser.NOT_STARTED:
         raise ConfigurationError(f"Cannot use the browser: {command[0]} does not start")
+    if file is None and has_ended:
+        # Only Windows has this file, and deletes it when the browser ends.
+        if (profile / "lockfile").exists():
+            raise ConfigurationError(
+                f"The {profile.name} of docvendor is still open. Close its window. If there is no "
+                "window, sign out of Windows and sign in again. Then run the same command again"
+            )
+        if with_window:
+            raise RemoteDocumentError(
+                f"{profile.name} was closed before it saved a file; {_NO_FILE}"
+            )
     return file
 
 
@@ -225,13 +243,14 @@ def _download(url: str, downloads: Path, *, open_window: bool) -> Path:
         f"{name} opens in a window. Sign in there if it asks you, and select Yes at "
         '"Stay signed in?". If the download does not start, open the document in that window and '
         "download it yourself. In Word, Excel and PowerPoint: File > Create a Copy > Download a "
-        f"Copy. Press Ctrl+C here to stop. {name} keeps the sign-in in {profile}, and "
+        "Copy. Press Ctrl+C here to stop. If the file goes to your Downloads folder, stop, and run "
+        f"{_FETCH_FILE}. {name} keeps the sign-in in {profile}, and "
         "`docvendor sign-out` deletes it."
     )
     with progress.step(f"Waiting for the download in {name}"):
         file = _run(command, url, profile, downloads, with_window=True)
     if file is None:
-        raise RemoteDocumentError(f"{name} saved no file; {_WITHOUT_BROWSER}")
+        raise RemoteDocumentError(f"{name} saved no file where docvendor looks; {_NO_FILE}")
     return file
 
 

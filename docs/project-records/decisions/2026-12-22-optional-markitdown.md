@@ -39,3 +39,7 @@ The connector was considered only. Other converters were not compared.
 ## Consequences
 
 Nobody needs access rights for SharePoint in docvendor. A person downloads each file by hand. The Word repair is our own code, and a new MarkItDown version can change what it needs. The tests convert real files, so they show such a change. The word check does not cover PDF files.
+
+## Updates
+
+- 2026-12-29: Since version 0.6.0, the word check covers PDF files too: a second program reads their text. Since version 0.9.0, the browser of the user can download the file from SharePoint, see decision `2026-12-29-sharepoint-own-browser-profile`. The connector with Microsoft Graph stays rejected.

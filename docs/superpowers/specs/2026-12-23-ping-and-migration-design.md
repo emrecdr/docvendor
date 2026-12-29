@@ -2,6 +2,7 @@
 
 Status: approved and built. Size: five small changes. They build on [`docvendor fetch`](2026-12-22-fetch-design.md)
 and [`docvendor status`](2026-12-22-status-design.md).
+Excel files came later, in version 0.5.0, and SharePoint documents in version 0.9.0.
 
 ## Why
 

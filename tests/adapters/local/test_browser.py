@@ -114,20 +114,38 @@ def test_nobody_can_sign_in_without_a_terminal(
 
 
 @pytest.mark.usefixtures("short_limits")
-@pytest.mark.parametrize("mode", ["closed", "nothing"])
+@pytest.mark.parametrize(
+    ("mode", "reason"), [("closed", "was closed before"), ("nothing", "Downloads folder")]
+)
 def test_a_window_without_a_download_is_an_error(
-    sharepoint_file: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+    sharepoint_file: Path, monkeypatch: pytest.MonkeyPatch, mode: str, reason: str
 ) -> None:
     monkeypatch.setattr(browser, "_WINDOW_SECONDS", 0.3 if mode == "nothing" else 60)
     monkeypatch.setenv("FAKE_BROWSER_MODE", mode)
     started = time.monotonic()
     with (
-        pytest.raises(RemoteDocumentError, match="--source-url"),
+        pytest.raises(RemoteDocumentError, match=f"{reason}.*--source-url"),
         downloaded_file(URL, open_window=True),
     ):
         pytest.fail("no file")
     assert time.monotonic() - started < 30
     assert _starts(sharepoint_file) == ["window"]
+
+
+@pytest.mark.usefixtures("short_limits")
+def test_a_window_that_stays_open_is_named(
+    sharepoint_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new browser gives the address to the open one, and ends without a download."""
+    monkeypatch.setattr(browser, "_START_SECONDS", 60)
+    monkeypatch.setenv("FAKE_BROWSER_MODE", "restarted")
+    for _ in range(2):
+        with (
+            pytest.raises(ConfigurationError, match="still open"),
+            downloaded_file(URL, open_window=True),
+        ):
+            pytest.fail("no file")
+    assert _starts(sharepoint_file) == ["window", "hidden"]
 
 
 @pytest.mark.usefixtures("short_limits")
@@ -338,5 +356,7 @@ def test_the_installed_browser_saves_the_file(
     monkeypatch.setattr(browser, "find_browser", lambda: (name, [*command, "--use-mock-keychain"]))
     (app_data / f"browser/{name}").mkdir(parents=True)  # no window in a test
     monkeypatch.setattr(browser, "_START_SECONDS", 90)  # the first start on a new computer
+    # Windows marks a program that is new on the computer in this way. Edge must not start again.
+    monkeypatch.setenv("__COMPAT_LAYER", "DetectorsAppHealth")
     with downloaded_file(f"{sign_in_server}/{name_of_file}", open_window=False) as file:
         assert (file.name, file.read_bytes()) == (name_of_file, b"content")

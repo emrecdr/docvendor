@@ -93,5 +93,12 @@ Format:
 - Where we stood: a SharePoint document needed a download by hand. Hidden sheets of an Excel file were in the result without a question.
 - What we set out to do: download from SharePoint with the access that the user already has, without the IT department. Ask before private sheets get into a Markdown file.
 - What happened: Edge downloads the file in a profile that only docvendor uses, after one sign-in in a window. `fetch` names the hidden sheets and asks, and it marks them in the result.
-- What changed our mind: each kind of token needs an approval by an administrator, so the browser is the only way that needs nobody else. The review before the release found an address that opened another website in the signed-in browser. It also found that a killed docvendor left the browser open, which blocked each later download.
+- What changed our mind: each kind of token needs an approval by an administrator, so the browser is the only way that needs nobody else. The review before the release found an address that opened another website in the signed-in browser. It also found that a killed docvendor left the browser open, which blocked each later download. A test with the real Edge on Windows then showed that it forgot a new sign-in when docvendor stopped it too early.
 - Where we stand now: the profile, the sign-in and a download by hand work on the Windows computer of the user. The download addresses are not tested on a real SharePoint yet.
+
+## 2026-12-29: Edge that starts itself again (v0.9.1)
+- Where we stood: on the first use with a real SharePoint, docvendor stopped with "Edge saved no file".
+- What we set out to do: find the cause without access to the computer of the user.
+- What happened: Windows can mark a program that is new on the computer. Edge then starts itself again without the mark, and docvendor watched the old process. On Windows computers of GitHub, this gave the same error. One option of Edge stops this. The error now names which of three things happened.
+- What changed our mind: the test with the real Edge passed on the computers of GitHub, because the Windows service that sets the mark does not run there. The test sets the mark itself now.
+- Where we stand now: a setting of the company can still send each download to another folder. docvendor says so, and the user gives the file to `fetch`. The user has not confirmed the cause or a complete download from a real SharePoint yet.

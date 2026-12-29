@@ -51,3 +51,4 @@ On 2026-12-29, the user opened a document with a second Edge profile on the Wind
 ## Updates
 
 - 2026-12-29: On Windows, the installed Edge was tried on the computers of GitHub, with a window and a local server. When docvendor stopped it after 10 seconds, Edge forgot the sign-in in one of three rounds. With 40 seconds, it kept the sign-in in all eight rounds. A second request to close did not make Edge faster.
+- 2026-12-29: On the computer of the user, version 0.9.0 stopped with "Edge saved no file". The cause there is likely, but not confirmed. On three Windows computers of GitHub, Edge started itself again in each of 12 tries when `__COMPAT_LAYER` was set, as Windows can do for a program that is new on the computer. With the option `--edge-skip-compat-layer-relaunch`, it did not in 12 tries. With the policy `DownloadDirectory`, Edge saved the file in the folder of the policy, and docvendor did not find it.
