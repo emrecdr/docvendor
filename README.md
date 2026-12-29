@@ -67,7 +67,7 @@ Go from zero to synced local documentation in 5 steps.
 - **Option B — Run in any other repository (your own project):**
   ```bash
   # Install a release once as a global uv CLI tool:
-  uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.5.1"
+  uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.6.0"
   docvendor --version
 
   # Or from a local copy of this repository:
@@ -81,7 +81,7 @@ Go from zero to synced local documentation in 5 steps.
 
   To convert Word, PowerPoint, Excel and PDF files with `docvendor fetch`, install the optional packages too:
   ```bash
-  uv tool install --python 3.13 --exclude-newer "3 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.5.1"
+  uv tool install --python 3.13 --exclude-newer "3 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.6.0"
   ```
 
 ### 2. Configure credentials (for the source(s) you use)
@@ -524,7 +524,7 @@ An Excel file becomes one table for each sheet, below a heading with the name of
 | Excel      | The sensitivity label, page header and footer text, hidden sheets, rows and columns, formulas without a saved result, links that a formula builds, links of text boxes, pictures and empty cells, formats that are not supported, pictures in a cell, comments, cells that have only a colour, merged cells, text boxes, charts, images, and a result that is too large for an AI agent to read at once |
 | PDF        | A fixed note, because headings, lists and images are not kept; the sensitivity label; pages without text; characters that cannot be read; text that is hard to see |
 
-Text is hard to see when it is white, very small, or outside the page or slide. A person does not read it, but an AI agent does. It stays in `source.md`, so check it.
+Text is hard to see when it is white, very small, or outside the page or slide. A person does not read it, but an AI agent does. It stays in `source.md`, so check it. White text on a PDF page with a colour gradient is not reported, because docvendor cannot tell what is behind it.
 
 For each file, the report also names words and numbers that are missing in `source.md`. For a PDF, a second program reads the text for this comparison. A long list means that words run together or that a page is turned: compare this PDF by hand. A PDF without text fails, because it is probably a scan. A file with a password fails too: save a copy without the password first.
 
@@ -629,7 +629,7 @@ Ready-to-use workflow templates live in [examples/ci/](examples/ci/):
 Minimal CI steps:
 
 ```bash
-uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.5.1"
+uv tool install --python 3.13 --exclude-newer "3 days" "git+https://github.com/emrecdr/docvendor@v0.6.0"
 docvendor --check --offline --format markdown   # in checks of pull requests
 docvendor --format markdown                     # in scheduled sync jobs
 ```

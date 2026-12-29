@@ -68,9 +68,9 @@ Format:
 - What changed our mind: an escape before the conversion must guess what will stand between two texts. Each check found one more special case, so the mechanism was replaced instead of extended.
 - Where we stand now: code between two typed lines of three backticks still shows some backslashes. Windows is tested only by the automatic tests.
 
-## 2026-12-25: a conversion says what it lost (not released yet)
+## 2026-12-29: a conversion says what it lost (v0.6.0)
 - Where we stood: a review of the project found losses without a message. A formula lost a backslash, white text became normal text, and a PDF had only a fixed note.
 - What we set out to do: repair what has a clear correct result, and name the rest in the report.
 - What happened: the report compares numbers, headings, tables and links too, and it compares a PDF with a second program. It names text that only an AI agent sees. The sync names images that were not saved, and files that agents follow as instructions.
-- What changed our mind: public files decided each rule. The first rule for white text in a PDF warned about normal files, because 1 means full ink in some colour spaces.
+- What changed our mind: public files decided each rule. The first rule for white text in a PDF warned about normal files, because 1 means full ink in some colour spaces. The review before the release then found ways to hide text from each check, so each one has a test now.
 - Where we stand now: it is not tested yet with files of the migration.
