@@ -486,7 +486,7 @@ Without `--out`, `fetch` shows a folder and asks if you agree. With `n`, it stop
 | macOS   | `~/Library/Application Support/docvendor/fetched/<name>`      |
 | Linux   | `~/.local/share/docvendor/fetched/<name>`, or in `XDG_DATA_HOME` |
 
-The name is the title or the file name in the address, and a short code, for example `Architecture-Overview-3f2a91c07b`. The code stands for the document, so a second `fetch` finds the first result, also when the page has a new title or the downloaded file has a new name.
+The name is the title or the file name in the address, and a short code, for example `Architecture-Overview-3f2a91c07b`. The code stands for the document, so a second `fetch` finds the first result, also when the downloaded file has a new name or the page has a new title. One exception: an address such as `/display/<SPACE>/<Title>` has no page id, so a page with a new title gets a new folder.
 
 An AI agent, a pipeline and some terminals, such as Git Bash on Windows, cannot answer a question. There, `fetch` stops with exit code `2` and names the folder that you can give to `--out`.
 

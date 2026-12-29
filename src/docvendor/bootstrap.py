@@ -605,6 +605,7 @@ def default_fetch_folder(target: str, source_url: str | None = None) -> Path:
 
     The name comes from the address, not from the title at the source. Its last part stands for
     the document, so a later fetch finds the earlier result, also with a new title or file name.
+    Only a Confluence address without a page id gives another folder for a new title.
     """
     entry = _fetch_entry(target, source_url)
     match entry.source:
