@@ -21,7 +21,7 @@ Record a choice when you make it, not at the end:
   `Decision: retry webhooks five times`
   `Rejected: endless retry - one bad payload blocked the queue`
 - Code that looks wrong but is intentional: write the reason in a comment at that line.
-- Production broke, or an approach failed after real effort: use the `record-problem` skill.
+- Production broke, or an approach failed after real effort: use the `record-problem` skill. Your own memory is not enough: other tools cannot read it.
 - A module boundary, an external system or a main data flow changed: update `docs/project-records/ARCHITECTURE.md` in the same change.
 
 The skills are in `.github/skills/`. When your tool does not list them, read `.github/skills/NAME/SKILL.md` and follow it.
