@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 > Steps use checkbox (`- [ ]`) syntax for tracking.
+>
+> **Status:** built. This plan is a record and does not follow later changes, such as the Python version or the waiting time for new packages. [CLAUDE.md](../../../CLAUDE.md) has the current rules.
 
 **Goal:** docvendor works on Windows, and it reports a `cme` that cannot start before it processes any page.
 

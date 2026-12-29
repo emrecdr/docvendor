@@ -80,4 +80,4 @@ Format:
 - What we set out to do: use Python 3.14, and give others more time to find a harmful package version.
 - What happened: Python 3.14 is the minimum, and new packages wait 12 days. Only the style of the code changed.
 - What changed our mind: the waiting time blocks the exporter `cme` 5.10.1 until 4 January 2027, so 5.9.0 is the minimum again. New installations take 5.10.1 by themselves after that day.
-- Where we stand now: until then, a page from a Confluence Cloud site without the old API is `FAILED`. The test on Windows with a company certificate is still open.
+- Where we stand now: after the release, the waiting time became 10 days, which allows 5.10.1 from 2 January 2027. Until then, a page from a Confluence Cloud site without the old API is `FAILED`. The test on Windows with a company certificate is still open.

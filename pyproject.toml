@@ -33,7 +33,7 @@ requires = ["uv_build>=0.13.13,<0.14.0"]
 build-backend = "uv_build"
 
 [tool.uv]
-exclude-newer = "P12D"
+exclude-newer = "P10D"
 required-version = ">=0.12"
 
 [tool.uv.sources]

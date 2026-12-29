@@ -34,7 +34,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install docvendor
-        run: uv tool install --python 3.14 --exclude-newer "12 days" "$DOCVENDOR"
+        run: uv tool install --python 3.14 --exclude-newer "10 days" "$DOCVENDOR"
 
       - name: Check the synced files
         run: |
@@ -52,7 +52,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install docvendor
-        run: uv tool install --python 3.14 --exclude-newer "12 days" "$DOCVENDOR"
+        run: uv tool install --python 3.14 --exclude-newer "10 days" "$DOCVENDOR"
 
       - name: Sync remote documentation
         id: sync

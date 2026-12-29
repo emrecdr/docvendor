@@ -12,7 +12,7 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 
 ## Commands
 
-Use `uv` for all environment and package operations (never call `pip`; preserve `[tool.uv] exclude-newer = "P12D"` in `pyproject.toml`):
+Use `uv` for all environment and package operations (never call `pip`; preserve `[tool.uv] exclude-newer = "P10D"` in `pyproject.toml`):
 
 ```bash
 # Install / sync environment (Python 3.14)
@@ -142,7 +142,7 @@ Reuse existing shared helpers instead of duplicating logic:
 - If adding a third-party adapter dependency, update `INFRASTRUCTURE` in `tests/test_architecture.py`.
 - Do not edit `docs/gemini-code-1796981350689.md` (original immutable specification).
 - When CLI options, exit codes, or env vars change, update `README.md`, `.env.example`, and `sources.example.yaml` to match `cli.py`, the source `settings.py` modules, and `adapters/http.py` (`SSL_CERT_FILE`, `DOCVENDOR_USE_SYSTEM_CA`); keep links in `README.md` and `docs/` repository-relative.
-- `uv tool install` reads neither `uv.lock` nor `[tool.uv]` of this project. Every install command in `README.md` and `examples/ci/` therefore names the current release tag and `--exclude-newer "12 days"` (enforced by `tests/test_release.py`). The steps are in `README.md`, section "Publish a Release".
+- `uv tool install` reads neither `uv.lock` nor `[tool.uv]` of this project. Every install command in `README.md` and `examples/ci/` therefore names the current release tag, `--python 3.14` and `--exclude-newer "10 days"` (enforced by `tests/test_release.py`). The steps are in `README.md`, section "Publish a Release".
 - `.github/copilot-instructions.md` and the path-scoped `.github/instructions/*.md` mirror these rules for GitHub Copilot; update them when a rule here changes.
 
 ## Adding a New Source

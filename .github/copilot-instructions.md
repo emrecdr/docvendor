@@ -9,7 +9,7 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 ## Toolchain & Rules
 
 - **Python:** 3.14 only. Use `type X = ...`, `StrEnum`, `Self`, and `match`/`case` where they improve clarity.
-- **Dependencies:** `uv` only (never call `pip`). Preserve `[tool.uv] exclude-newer = "P12D"` in `pyproject.toml`.
+- **Dependencies:** `uv` only (never call `pip`). Preserve `[tool.uv] exclude-newer = "P10D"` in `pyproject.toml`.
 - **Quality gate (run after code edits):**
   - `uv run ruff format --check .`
   - `uv run ruff check .`
@@ -47,6 +47,7 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 3. After the run (never on `--dry-run`/`--check`), state is reloaded and `llms.txt` / `llms-full.txt` are regenerated (written only when their content changed); skipped when `--source` excluded the manifest's `collections`.
 
 - Confluence checks metadata over the REST API (httpx) but exports through the `cme` CLI subprocess, which has its own connection. `run_cme.py` starts it with the certificates of the computer (on by default) and with limited retries. `check_page_version` refuses a page that `cme` read in an older version than expected. Azure DevOps uses the Git REST API for both. Local hashes source bytes plus referenced assets as its `revision`.
+- `fetch_metadata` in `application/sync_service.py` is the only way to call `fetch_remote`: it shows that a slow source still runs.
 - `application/progress.py` (`show`, `step`) gives the messages that a user sees while docvendor works. Put a step around each slow part. The CLI hides them with `--quiet` and `--format json`.
 - With `--concurrency > 1`, step 2 runs on a `ThreadPoolExecutor` sharing one source instance per kind; only the main thread commits state. Keep `fetch_remote`, `export`, and `process` free of shared mutable state.
 - `cme` copies an address without a host from the page, such as `/confluence/spaces/...`; `ConfluenceSource.export` adds the origin. `CONFLUENCE_BASE_URL` can contain a password: use `ConfluenceSource._public_origin`, never `netloc`, in messages and documents.
@@ -72,7 +73,7 @@ This repository ships only `sources.example.yaml` (no `sources.yaml`); the CLI d
 - Support Windows, macOS and Linux: run `cme` only through `_run_cme` (forces UTF-8 output), write staged files with `write_utf8`, and pass `newline="\n"` to every other `write_text` call.
 - Do **not** modify `docs/gemini-code-1796981350689.md` (original immutable spec).
 - When CLI options, exit codes, or env vars change, update `README.md`, `.env.example`, and `sources.example.yaml` to match `src/docvendor/cli.py`, the source `settings.py` modules, and `adapters/http.py` (`SSL_CERT_FILE`, `DOCVENDOR_USE_SYSTEM_CA`).
-- `uv tool install` reads neither `uv.lock` nor `[tool.uv]` of this project. Every install command in `README.md` and `examples/ci/` therefore names the current release tag and `--exclude-newer "12 days"` (enforced by `tests/test_release.py`). The steps are in `README.md`, section "Publish a Release".
+- `uv tool install` reads neither `uv.lock` nor `[tool.uv]` of this project. Every install command in `README.md` and `examples/ci/` therefore names the current release tag, `--python 3.14` and `--exclude-newer "10 days"` (enforced by `tests/test_release.py`). The steps are in `README.md`, section "Publish a Release".
 - Before asking the user a question or requesting a decision, research, analyze, and validate the codebase first; present meaningful options with trade-offs and a clear, reasoned recommendation.
 
 ## Project records

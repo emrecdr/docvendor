@@ -16,7 +16,7 @@ Home stays the single source of truth. `fetch` is a one-off import, not a sync.
 - One command fetches one document into a folder. No `sources.yaml` or `metadata.yaml` is needed.
 - The person who migrates sees everything that conversion lost or changed.
 - `provenance.json` holds enough data to detect a later change at the source.
-- Home can call the same feature as a Python function when it runs Python 3.13. The command works without that.
+- Home can call the same feature as a Python function when it runs the Python version of docvendor. The command works without that.
 
 ## Not included
 
@@ -226,7 +226,7 @@ Each step can be used on its own.
 ## Installing it
 
 Until docvendor is on Nexus, install it from its Git repository with `uv tool install`. uv then gives docvendor its
-own Python 3.13, so Home's Python version does not matter for the command.
+own Python, so Home's Python version does not matter for the command.
 
 ## Confirmed assumption
 

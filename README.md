@@ -67,21 +67,21 @@ Go from zero to synced local documentation in 5 steps.
 - **Option B — Run in any other repository (your own project):**
   ```bash
   # Install a release once as a global uv CLI tool:
-  uv tool install --python 3.14 --exclude-newer "12 days" "git+https://github.com/emrecdr/docvendor@v0.7.0"
+  uv tool install --python 3.14 --exclude-newer "10 days" "git+https://github.com/emrecdr/docvendor@v0.7.0"
   docvendor --version
 
   # Or from a local copy of this repository:
-  uv tool install --python 3.14 --exclude-newer "12 days" /path/to/docvendor
+  uv tool install --python 3.14 --exclude-newer "10 days" /path/to/docvendor
 
   # Or run directly without global install:
   uv run --project /path/to/docvendor docvendor --sources ./sources.yaml --doctor
   ```
 
-  `--exclude-newer "12 days"` skips dependencies that are younger than 12 days, so that others can find a harmful version first. `uv` saves the option and uses it for upgrades too.
+  `--exclude-newer "10 days"` skips dependencies that are younger than 10 days, so that others can find a harmful version first. `uv` saves the option and uses it for upgrades too.
 
   To convert Word, PowerPoint, Excel and PDF files with `docvendor fetch`, install the optional packages too:
   ```bash
-  uv tool install --python 3.14 --exclude-newer "12 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.7.0"
+  uv tool install --python 3.14 --exclude-newer "10 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.7.0"
   ```
 
 ### 2. Configure credentials (for the source(s) you use)
@@ -629,13 +629,13 @@ Ready-to-use workflow templates live in [examples/ci/](examples/ci/):
 Minimal CI steps:
 
 ```bash
-uv tool install --python 3.14 --exclude-newer "12 days" "git+https://github.com/emrecdr/docvendor@v0.7.0"
+uv tool install --python 3.14 --exclude-newer "10 days" "git+https://github.com/emrecdr/docvendor@v0.7.0"
 docvendor --check --offline --format markdown   # in checks of pull requests
 docvendor --format markdown                     # in scheduled sync jobs
 ```
 
 - Install a release tag, or a full commit hash when your rules need a version that nobody can move. A branch name would run new code without a review.
-- Keep `--exclude-newer "12 days"`. `uv tool install` does not read the lock file of docvendor. Without the option, it can install a dependency that is only minutes old.
+- Keep `--exclude-newer "10 days"`. `uv tool install` does not read the lock file of docvendor. Without the option, it can install a dependency that is only minutes old.
 - Exit code `1` means that some documents failed. The others are complete, so both examples publish them first and fail in their last step.
 - `--check` without `--offline` also finds changes at the source. It needs the credentials, and a changed page then stops pull requests that have nothing to do with it.
 
@@ -709,6 +709,7 @@ Explicit `CME_EXPORT__*` and `CME_CONNECTION_CONFIG__*` variables in your proces
 | `must be the address of the organization`                  | `AZURE_DEVOPS_ORG_URL` contains a project                            | Remove the project: `https://dev.azure.com/myorg`                                           |
 | `Local source path cannot equal destination` / overlapping `collections` | `source: local` `path` or `collections` `source_dir` collides with destination | Write migrated docs to a non-overlapping path or move raw files under a separate folder / `LOCAL_DOCS_ROOT` |
 | Exit code `3` / `DRIFTED` status on `--check`          | Upstream changed, an entry was never synced, its files are missing or moved, a setting changed, or the local `.md` or an attachment was edited (`DRIFTED`) | Run `docvendor` and commit the result; for `DRIFTED`, inspect with `git diff`, then revert the file or run `docvendor --force --only <destination>` |
+| `cme finished but did not create <id>.md` for a page of Confluence Cloud | Atlassian removed an old API on some Cloud sites, and exporter 5.9.0 needs it | From 2 January 2027, run `uv tool upgrade docvendor`. It then installs exporter 5.10.1, which works without this API |
 | `cme cannot start (...)`                                  | `cme` is installed but does not run, for example because one of its packages is damaged | Delete `.venv` and run `uv sync`, or reinstall docvendor |
 | `DRIFTED` for every document on Windows only              | Git changed the line endings at checkout                             | Add the rule from [Windows checkouts](#windows-checkouts), then check out the files again |
 | `this computer does not trust the certificate of the server` | The certificate of your company is not installed on this computer, or the operating system refuses the certificate of the server | Follow the advice in the message, see [Corporate Proxies](#corporate-proxies--custom-cas) |
@@ -751,7 +752,7 @@ uv lock --check
 ### Publish a Release
 
 1. Change `version` in [pyproject.toml](pyproject.toml), and run `uv lock`.
-2. Change the version in the install commands of this README and of [examples/ci/](examples/ci/). [tests/test_release.py](tests/test_release.py) fails until they are equal.
+2. Change the version in the install commands of this README and of [examples/ci/](examples/ci/). [tests/test_release.py](tests/test_release.py) fails until they are equal. It also compares the Python version and the waiting time with [pyproject.toml](pyproject.toml).
 3. Merge to `main`, and wait until the CI passes.
 4. Run `gh release create v<version> --target main --title "docvendor <version>" --notes-file <file>`. Name changes that need an action, such as a new `metadata.yaml` field.
 
