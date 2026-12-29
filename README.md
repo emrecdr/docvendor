@@ -526,6 +526,8 @@ For a downloaded file, download it again first and use the same `--source-url`. 
 2. The download starts, and docvendor closes the window. If the download does not start, open the document in that window and download it yourself. In Word, Excel and PowerPoint, select **File**, **Create a Copy**, **Download a Copy**.
 3. Later downloads need no window, until the sign-in ends. Then the window opens again.
 
+After the first download on a computer, Edge can need up to 40 seconds to close. docvendor waits for it, or Edge would forget the sign-in.
+
 - Put the address in quotes, because it can contain `&`. These addresses work: the address of the file, a link from **Copy link**, the address of the Office viewer, and the address of the preview in a library. Folders and SharePoint pages do not work.
 - The browser has its own profile for docvendor, so your normal windows, tabs and settings do not change. docvendor does not read your password or your sign-in.
 - The profile contains your sign-in: `browser` in the data folder of docvendor, for example `%LOCALAPPDATA%\docvendor\browser`. Do not copy it. `docvendor sign-out` deletes it.

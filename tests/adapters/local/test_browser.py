@@ -1,6 +1,7 @@
 """Tests for the download with a browser that has a profile of its own."""
 
 import json
+import mimetypes
 import os
 import subprocess
 import sys
@@ -304,7 +305,9 @@ class _SignInServer(BaseHTTPRequestHandler):
             self.end_headers()
             return
         self.send_response(200)
-        self.send_header("Content-Type", "application/pdf")  # a browser shows it by default
+        # As SharePoint does. Without it, Edge shows a PDF and some Office files.
+        self.send_header("Content-Type", mimetypes.guess_type(self.path)[0] or "")
+        self.send_header("Content-Disposition", "attachment")
         self.send_header("Content-Length", "7")
         self.end_headers()
         self.wfile.write(b"content")
@@ -318,12 +321,13 @@ def sign_in_server() -> Generator[str]:
     with ThreadingHTTPServer(("127.0.0.1", 0), _SignInServer) as server:
         # The default interval makes shutdown() wait.
         Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
-        yield f"http://127.0.0.1:{server.server_port}/guide.pdf"
+        yield f"http://127.0.0.1:{server.server_port}"
         server.shutdown()
 
 
+@pytest.mark.parametrize("name_of_file", ["guide.pdf", "guide.docx"])
 def test_the_installed_browser_saves_the_file(
-    app_data: Path, sign_in_server: str, monkeypatch: pytest.MonkeyPatch
+    app_data: Path, sign_in_server: str, monkeypatch: pytest.MonkeyPatch, name_of_file: str
 ) -> None:
     """The stand-in cannot show if a real browser accepts the options and the settings."""
     try:
@@ -333,5 +337,6 @@ def test_the_installed_browser_saves_the_file(
     # Without it, macOS can ask for the password of the key chain.
     monkeypatch.setattr(browser, "find_browser", lambda: (name, [*command, "--use-mock-keychain"]))
     (app_data / f"browser/{name}").mkdir(parents=True)  # no window in a test
-    with downloaded_file(sign_in_server, open_window=False) as file:
-        assert (file.name, file.read_bytes()) == ("guide.pdf", b"content")
+    monkeypatch.setattr(browser, "_START_SECONDS", 90)  # the first start on a new computer
+    with downloaded_file(f"{sign_in_server}/{name_of_file}", open_window=False) as file:
+        assert (file.name, file.read_bytes()) == (name_of_file, b"content")

@@ -23,8 +23,9 @@ from docvendor.adapters.validation import scrubbed_child_env
 from docvendor.application import progress
 from docvendor.domain.errors import ConfigurationError, RemoteDocumentError
 
-# Until a download starts. Without a window, a sign-in page looks the same as a slow answer.
-_START_SECONDS = 20.0
+# Until a download starts. Without a window, a sign-in page looks the same as a slow answer. On a
+# slow computer, a browser took 13 seconds for its first request (measured).
+_START_SECONDS = 30.0
 _WINDOW_SECONDS = 600.0  # for a person who signs in
 _STALL_SECONDS = 120.0  # for a download that does not grow
 _POLL_SECONDS = 0.2
@@ -113,7 +114,11 @@ def _section(settings: dict[str, object], name: str) -> dict[str, object]:
 
 
 def _prepare(profile: Path, downloads: Path) -> None:
-    """Save each file in `downloads` without a question, also a PDF that the browser can show."""
+    """Save each file in `downloads` without a question.
+
+    Edge on Windows ignores the setting for PDF files. It is only for a PDF that the browser would
+    show: SharePoint marks a file as a download.
+    """
     file = profile / "Default" / "Preferences"
     profile.parent.mkdir(mode=0o700, exist_ok=True)  # other users must not read the sign-in
     try:

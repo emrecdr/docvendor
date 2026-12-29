@@ -10,7 +10,9 @@ import sys
 from pathlib import Path
 from threading import Thread
 
-CLOSE_SECONDS = 10.0
+# A browser saves a new sign-in when it closes, or else about every 30 seconds. After a shorter
+# time, a hard stop would lose it. Edge can need this time after its first start on a computer.
+CLOSE_SECONDS = 40.0
 NOT_STARTED = 3  # exit code
 
 

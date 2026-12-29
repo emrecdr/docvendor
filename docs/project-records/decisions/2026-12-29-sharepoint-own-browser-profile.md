@@ -47,3 +47,7 @@ Microsoft does not document the form of the download addresses. When one changes
 The company can block downloads, a second profile or a browser without a window. docvendor then reports the failure and does not go around it.
 
 On 2026-12-29, the user opened a document with a second Edge profile on the Windows computer of the company, signed in, and downloaded it by hand. Not tested on a real SharePoint: the download addresses that docvendor builds. Several guides use the same addresses for a file and for the Office viewer. The sources disagree if a sharing link starts a download.
+
+## Updates
+
+- 2026-12-29: On Windows, the installed Edge was tried on the computers of GitHub, with a window and a local server. When docvendor stopped it after 10 seconds, Edge forgot the sign-in in one of three rounds. With 40 seconds, it kept the sign-in in all eight rounds. A second request to close did not make Edge faster.
