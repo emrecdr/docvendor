@@ -8,7 +8,9 @@ import binascii
 import io
 import os
 import re
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 # MarkItDown loads ONNX Runtime, which sends usage data to Microsoft unless this is set before.
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"
@@ -22,6 +24,7 @@ from docvendor.adapters.sources.local import office_archive
 from docvendor.adapters.sources.local.excel_sheets import convert_excel
 from docvendor.adapters.sources.local.pdf_checks import pdf_findings
 from docvendor.adapters.sources.local.powerpoint_checks import powerpoint_findings, with_typed_marks
+from docvendor.adapters.sources.local.unseen_text import removed_character_checks
 from docvendor.adapters.sources.local.word_repair import repair_word
 from docvendor.adapters.typed_marks import escape_typed_marks, mark_typed, restore_typed_marks
 from docvendor.domain.errors import ExportError
@@ -56,8 +59,8 @@ _LINK_TO_PLACE_RE = re.compile(
 _ELEMENTS = {
     "Headings": re.compile(r"^(?:\[\^\d+\]: | {4})?#{1,6} ", re.MULTILINE),  # also in a note
     "Tables": re.compile(r"^.*\| --- \|", re.MULTILINE),
-    "Links": re.compile(r"\]\((?!data:)|<(?:https?|file):"),
 }
+_ADDRESS_RE = re.compile(r"\]\(([^()\n]*)\)|<((?:https?|file):[^<>\n]*)>")
 # What the converter added to the text of the file: an address, the mark of a note, a comment.
 _ADDED_RE = re.compile(r"(!\[[^\[\]]*)?\]\([^()\n]*\)|\[\^\d+\]|<!--.*?-->")
 _NOTE_INDENT = " " * 4  # of the second and each later line of a note
@@ -142,10 +145,31 @@ def _save_images(
     return _DATA_URI_RE.sub(save, markdown), list(names.values())
 
 
-def _missing_words(text: str, markdown: str) -> list[Finding]:
+def _removed_characters(text: str) -> list[Finding]:
+    return list(map(_check, removed_character_checks(text)))
+
+
+def _lost_links(addresses: Sequence[str], markdown: str) -> list[Finding]:
+    """Compare the addresses, not the number: the converter also joins links and makes new ones."""
+    kept = {_same_form(one or other) for one, other in _ADDRESS_RE.findall(markdown)}
+    found = sum(_same_form(address) in kept for address in addresses)
+    if found == len(addresses):
+        return []
+    return [_check(f"Links: {len(addresses)} in the file, {found} in source.md")]
+
+
+def _same_form(address: str) -> str:
+    """The converter encodes the path, writes `HTTP:` in small letters and adds an anchor."""
+    try:
+        return unquote(urlunsplit(urlsplit(address)._replace(fragment="")))
+    except ValueError:  # for example a broken IPv6 address
+        return address
+
+
+def _missing_words(text: str, markdown: str, *, has_markup: bool = True) -> list[Finding]:
     # A picture ends a word, but the end of a link does not.
     markdown = _ADDED_RE.sub(lambda added: f"{added[1]} " if added[1] else "", markdown)
-    return list(missing_words(text, restore_typed_marks(markdown)))
+    return list(missing_words(text, restore_typed_marks(markdown), has_markup=has_markup))
 
 
 def _write_notes(markdown: str) -> str:
@@ -191,6 +215,7 @@ def _convert_word(data: bytes) -> tuple[str, list[Finding]]:
         count = word.elements[name]
         if (converted := len(pattern.findall(markdown))) < count:
             findings.append(_check(f"{name}: {count} in the file, {converted} in source.md"))
+    findings += _lost_links(word.links, markdown) + _removed_characters(word.typed_text)
     return markdown, findings + _missing_words(word.text, markdown)
 
 
@@ -201,21 +226,25 @@ def _convert_excel(data: bytes) -> tuple[str, list[Finding]]:
 
 class _PowerPointConverter(PptxConverter):
     def _convert_chart_to_markdown(self, chart: Chart) -> str:
-        # Without an empty line, the text or picture after the chart is a row of its table.
-        return f"{super()._convert_chart_to_markdown(chart)}\n\n"
+        # It returns nothing for a value such as `#N/A`. Without an empty line, the text or picture
+        # after the chart is a row of its table.
+        table = super()._convert_chart_to_markdown(chart) or "\n\n[unsupported chart]"
+        return f"{table}\n\n"
 
 
 def _convert_powerpoint(data: bytes) -> tuple[str, list[Finding]]:
     findings, text = powerpoint_findings(data)
     markdown = _to_markdown(with_typed_marks(data), ".pptx", _PowerPointConverter())
-    return markdown, findings + _missing_words(text, markdown)
+    findings += _removed_characters(text)
+    return markdown, findings + _missing_words(text, markdown, has_markup=False)
 
 
 def _convert_pdf(data: bytes) -> tuple[str, list[Finding]]:
     markdown = _to_markdown(data, ".pdf", PdfConverter())
+    removed = _removed_characters(markdown)
     # The converter writes only the bars of its tables. A typed bar looks the same.
     markdown = "|".join(map(mark_typed, markdown.split("|")))
     findings, text = pdf_findings(data)
     if unreadable := markdown.count("(cid:"):
         findings.append(_check(f"Characters that cannot be read, shown as `(cid:`: {unreadable}"))
-    return markdown, findings + _missing_words(text, markdown)
+    return markdown, findings + removed + _missing_words(text, markdown, has_markup=False)

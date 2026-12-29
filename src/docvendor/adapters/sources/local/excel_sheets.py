@@ -39,6 +39,7 @@ from docvendor.adapters.sources.local.office_archive import (
     sensitivity_labels,
     unconverted_objects,
 )
+from docvendor.adapters.sources.local.unseen_text import removed_character_checks
 from docvendor.domain.errors import ExportError
 from docvendor.domain.models import Finding, FindingKind
 
@@ -83,6 +84,7 @@ def convert_excel(data: bytes) -> tuple[str, list[Finding], str]:
     if images := sum(sheet.images for sheet in sheets):
         objects["images"] = images
     checks += unconverted_objects(objects)
+    checks += removed_character_checks("\n".join([workbook.text, *workbook.other_texts]))
     if len(markdown) > _LARGE_TEXT:
         checks.append(
             f"source.md is large: {len(markdown)} characters. An AI agent can read only a part of "
@@ -113,6 +115,7 @@ class _Workbook:
             if item.find("{*}r") is not None
         }
         self.text = "\n".join(map(_plain_text, items))
+        self.other_texts: list[str] = []  # those that a cell has itself
         self.styles = CellStyles(_linked_part(archive, parts.get("styles")))
         properties = root.find("{*}workbookPr")
         is_old_mac = properties is not None and properties.get("date1904") in XML_TRUE
@@ -325,6 +328,7 @@ class _Sheet:
         is_struck = styles.is_struck(cell)
         item = cell.find("{*}is") if kind == "inlineStr" else None
         if item is not None:
+            self._workbook.other_texts.append(_plain_text(item))
             text = _rich_text(item, is_struck=is_struck)
         elif kind == "s" and value:
             text = self._workbook.string(int(value), is_struck=is_struck)
@@ -343,7 +347,9 @@ class _Sheet:
         if kind == "e" and cell.get("vm"):
             self.saved_as_error.append(reference)
         if kind != "n":
-            return _unescaped(value)
+            text = _unescaped(value)
+            self._workbook.other_texts.append(text)
+            return text
         number = float(value)
         text = shown_number(number, self._workbook.styles.number_format(cell), self._workbook.epoch)
         if text is None:

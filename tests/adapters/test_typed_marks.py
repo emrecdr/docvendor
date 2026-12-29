@@ -37,6 +37,7 @@ from docvendor.adapters.typed_marks import (
         ("[a\nb]: c", "[a\nb]\\: c"),
         ("[a`]: b?`", "[a`]\\: b?`"),
         ("d['k']: e", "d['k']: e"),
+        ("The pattern [^1] or [^a]", "The pattern \\[^1] or [^a]"),
         ("```c++\nif a[0]:\n```", "```c++\nif a[0]:\n```"),
         ("```yaml\nkey: it`s\n```", "```yaml\nkey: it`s\n```"),
         ("``` opens, `a` is code", "\\`\\`\\` opens, `a` is code"),

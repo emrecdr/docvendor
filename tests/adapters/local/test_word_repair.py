@@ -265,10 +265,59 @@ def test_lost_headings_tables_and_links_are_counted(tmp_path: Path) -> None:
     assert result.endswith("== report ==\nLinks: 2 in the file, 1 in source.md")
 
 
+def test_links_that_are_kept_or_lost_are_told_apart(tmp_path: Path) -> None:
+    """The converter joins two links to one address, and it makes a link of a field."""
+    links = {"one-hyperlink": "HTTPS://a.example/x y?a=1", "two-hyperlink": "mailto:a@b.example"}
+    parts = {"word/_rels/document.xml.rels": relationships(links)}
+    joined = _runs(_link("Read "), _link("<w:r><w:rPr><w:b/></w:rPr><w:t>this</w:t></w:r>"))
+    result = _convert(tmp_path, joined, parts)
+    assert result == "[Read **this**](https://a.example/x%20y?a=1)\n== report =="
+
+    field = "".join(
+        f"<w:r>{content}</w:r>"
+        for content in (
+            '<w:fldChar w:fldCharType="begin"/>',
+            '<w:instrText>HYPERLINK "https://b.example/"</w:instrText>',
+            '<w:fldChar w:fldCharType="separate"/>',
+            "<w:t>field</w:t>",
+            '<w:fldChar w:fldCharType="end"/>',
+        )
+    )
+    mail = _link("the help desk").replace("one-", "two-")
+    result = _convert(tmp_path, _runs(mail, " ", field), parts)
+    assert "[field](https://b.example/)" in result
+    assert result.endswith("== report ==\nLinks: 1 in the file, 0 in source.md")
+
+
+def test_typed_marks_between_two_dollar_signs_stay_text(tmp_path: Path) -> None:
+    """Only the converter writes a formula. An address can have a `$`, and a formula no text."""
+    links = {"one-hyperlink": "https://a.example/x?$top=1"}
+    parts = {"word/_rels/document.xml.rels": relationships(links)}
+    body = _runs(_link("one"), " use *x* and __y__ ", _link("two"))
+    empty = f"<w:p>{_formula('')}</w:p>"
+    result = _convert(tmp_path, body + empty + _runs("use *z*") + empty, parts)
+    assert result == (
+        "[one](https://a.example/x?%24top=1) use \\*x\\* and \\_\\_y\\_\\_ "
+        "[two](https://a.example/x?%24top=1)\n\nuse \\*z\\*\n== report =="
+    )
+
+
+def test_an_invisible_message_is_reported(tmp_path: Path) -> None:
+    result = _convert(tmp_path, _runs("Hello" + "\u200b\u200c" * 3, "\u200b\u200c world"))
+    assert result.startswith("Hello world\n== report ==\nInvisible characters are removed: 8.")
+
+
 UNSEEN = "Text that a reader of the original cannot see well, because it is white or very small: "
 UNSEEN += "{}, for example `{}`. It is normal text in source.md."
 WHITE = '<w:color w:val="FFFFFF"/>'
 DARK = '<w:shd w:val="clear" w:color="auto" w:fill="1F3864"/>'
+
+
+def _in_a_shape(content: str, run_properties: str = "") -> str:
+    return paragraph("x") + (
+        f"<w:p><w:r><w:rPr>{run_properties}</w:rPr><w:pict><v:shape><v:textbox><w:txbxContent>"
+        f"{content}</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"
+    )
 
 
 @pytest.mark.parametrize(
@@ -305,18 +354,16 @@ def test_text_that_nobody_sees_is_reported(tmp_path: Path, properties: str) -> N
         ),
         paragraph("fine print", '<w:sz w:val="12"/>'),
         paragraph(" ", WHITE) + paragraph("text"),
-        paragraph("x").replace(
-            "</w:p>",
-            "<w:r><w:pict><v:shape><v:textbox><w:txbxContent>"
-            f"{paragraph('in a dark shape', WHITE)}</w:txbxContent></v:textbox></v:shape>"
-            "</w:pict></w:r></w:p>",
-        ),
+        _in_a_shape(paragraph("in a dark shape", WHITE)),
+        _in_a_shape(paragraph("normal text"), '<w:sz w:val="2"/>'),
+        paragraph("white on dark", '<w:rStyle w:val="Badge"/>'),
     ],
 )
 def test_text_that_a_reader_sees_is_not_reported(tmp_path: Path, body: str) -> None:
     band = f'<w:tblStylePr w:type="firstRow"><w:tcPr>{DARK}</w:tcPr></w:tblStylePr>'
     styles = _style("Blue", band, kind="table")
     styles += _style("DarkBox", f"<w:pPr>{DARK}</w:pPr><w:rPr>{WHITE}</w:rPr>")
+    styles += _style("Badge", f"<w:rPr>{WHITE}{DARK}</w:rPr>", kind="character")
     parts = {"word/styles.xml": word_xml("styles", styles)}
     assert "cannot see" not in _convert(tmp_path, body, parts)
 
@@ -348,8 +395,17 @@ def test_a_colour_of_the_design_is_not_reported(tmp_path: Path) -> None:
     body += paragraph("All text of this template has one colour", blue) + paragraph("Some has not")
     green = _cell(paragraph(""), '<w:shd w:val="clear" w:color="auto" w:fill="00B050"/>')
     body += _table(_row(green, "Header"))
+    title = "Payments of the whole year for each team"
+    fill = '<w:shd w:val="clear" w:fill="00B050"/>'
+    merged = _cell(paragraph(""), f"<w:vMerge/>{fill}")
+    first = _cell(paragraph(title), f'<w:vMerge w:val="restart"/>{fill}')
+    body += _table(_row("Team", "State"), _row(first, "open"), _row(merged, "closed"))
+    body += _in_a_shape(paragraph("black"), '<w:color w:val="FF0000"/>')
     parts = {"word/styles.xml": word_xml("styles", styles)}
-    assert _convert(tmp_path, body, parts).endswith("\n== report ==")
+    assert _convert(tmp_path, body, parts).partition("== report ==\n")[2] == (
+        "Merged table cells: 1. The value is repeated down merged rows. Cells merged across "
+        "columns are followed by empty cells."
+    )
 
 
 def _style(name: str, content: str = "", *, based_on: str = "", kind: str = "paragraph") -> str:
@@ -506,6 +562,20 @@ def test_a_note_mark_in_typed_code_stays_a_mark(tmp_path: Path) -> None:
     }
     markdown = _convert(tmp_path, _runs("Use `a", _reference(2), "`"), parts)
     assert markdown.startswith(r"Use \`a[^1]\`" "\n\n[^1]: The note\n")
+
+
+def test_typed_marks_at_the_start_of_a_note_stay_text(tmp_path: Path) -> None:
+    parts = {
+        "word/_rels/document.xml.rels": NOTE_LINKS,
+        "word/footnotes.xml": _notes(
+            "[label]: https://evil.example", _table(_row("a|b", "c")), "&lt;div&gt;"
+        ),
+    }
+    body = _runs("a", _reference(2), _reference(3), _reference(4))
+    notes = _convert(tmp_path, body, parts).partition("\n\n")[2].split("\n")
+    assert r"[^1]: [label]\: https://evil.example" in notes
+    assert r"[^2]: | a\|b | c |" in notes
+    assert r"[^3]: \<div>" in notes
 
 
 def test_many_pictures_in_a_link_do_not_block_the_conversion(tmp_path: Path) -> None:

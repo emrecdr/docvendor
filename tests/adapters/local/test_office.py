@@ -20,6 +20,7 @@ from pptx.enum.dml import MSO_THEME_COLOR
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.presentation import Presentation as PptxPresentation
 from pptx.shapes.autoshape import Shape
+from pptx.shapes.graphfrm import GraphicFrame
 from pptx.slide import Slide
 from pptx.text.text import Font
 from pptx.util import Inches, Pt
@@ -45,6 +46,7 @@ from tests.office_files import (
 )
 
 PREFIX = PurePosixPath("attachments/deck")
+BLUE = RGBColor(0, 32, 96)
 SHOW_TELEMETRY_SWITCH = """
 import os, sys
 class Finder:
@@ -173,6 +175,21 @@ def test_content_after_a_chart_is_not_part_of_its_table(tmp_path: Path) -> None:
     assert f"{table}![image.png](attachments/deck/image-1.png)" in markdown
 
 
+def test_a_chart_with_an_error_value_is_named(tmp_path: Path) -> None:
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])  # empty
+    data = ChartData()
+    data.categories = ["Q1"]
+    data.add_series("Releases", (3,))
+    area = Inches(0), Inches(0), Inches(1), Inches(1)
+    slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, *area, data)
+    frame = slide.shapes[0]
+    assert isinstance(frame, GraphicFrame)
+    next(frame.chart._chartSpace.iter("{*}val")).find(".//{*}v").text = "#N/A"
+    markdown, _ = _convert(presentation_bytes(presentation), ".pptx", tmp_path)
+    assert markdown == "<!-- Slide number: 1 -->\n\n[unsupported chart]"
+
+
 UNSEEN = (
     "Text that a reader of the original cannot see well, because it is white, very small, hidden "
 )
@@ -189,10 +206,13 @@ def _font(box: Shape) -> Font:
     return box.text_frame.paragraphs[0].runs[0].font
 
 
-def _paint(fill: FillFormat) -> None:
+def _paint(fill: FillFormat, value: RGBColor | MSO_THEME_COLOR = BLUE) -> None:
     fill.solid()
     colour: ColorFormat = fill.fore_color
-    colour.rgb = RGBColor(0, 32, 96)
+    if isinstance(value, RGBColor):
+        colour.rgb = value
+    else:
+        colour.theme_color = value
 
 
 def _unseen(presentation: PptxPresentation, folder: Path) -> list[str]:
@@ -201,12 +221,30 @@ def _unseen(presentation: PptxPresentation, folder: Path) -> list[str]:
     return [text for text in findings if "cannot see" in text]
 
 
-@pytest.mark.parametrize("kind", ["white", "theme", "small", "hidden", "outside", "group"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "white",
+        "theme",
+        "small",
+        "hidden",
+        "outside",
+        "group",
+        "far away in a group",
+        "hidden group",
+        "white on a white box",
+        "white on a box without a fill",
+        "white on a white panel",
+    ],
+)
 def test_text_on_a_slide_that_nobody_sees_is_reported(tmp_path: Path, kind: str) -> None:
     presentation = Presentation()
     slide = presentation.slides.add_slide(presentation.slide_layouts[6])
-    _text_box(slide, "shown", top=4)
+    shown = _text_box(slide, "shown", top=4)
     box = _text_box(slide, "secret", left=-3 if kind in {"outside", "group"} else 1)
+    panel = Inches(0), Inches(0), Inches(5), Inches(2)
+    if kind.startswith("white on"):
+        _font(box).color.rgb = RGBColor(255, 255, 255)
     match kind:
         case "white":
             _font(box).color.rgb = RGBColor(255, 255, 255)
@@ -218,10 +256,28 @@ def test_text_on_a_slide_that_nobody_sees_is_reported(tmp_path: Path, kind: str)
             box._element.nvSpPr.cNvPr.set("hidden", "1")
         case "group":
             slide.shapes.add_group_shape([box])
+        case "hidden group":
+            group = slide.shapes.add_group_shape([box])
+            next(group._element.iter("{*}cNvPr")).set("hidden", "1")
+        case "far away in a group":
+            box.left = Inches(40)
+            group = slide.shapes.add_group_shape([shown, box])
+            inner = slide.shapes.add_group_shape([group])
+            inner.left = Inches(2)
+        case "white on a white box":
+            _paint(box.fill, MSO_THEME_COLOR.BACKGROUND_1)
+        case "white on a box without a fill":
+            shape = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, *panel)
+            shape.fill.background()
+        case "white on a white panel":
+            shape = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, *panel)
+            _paint(shape.fill, RGBColor(255, 255, 255))
     assert _unseen(presentation, tmp_path) == [UNSEEN.format(1, "secret")]
 
 
-@pytest.mark.parametrize("behind", ["fill", "shape", "layout", "slide", "partly outside"])
+@pytest.mark.parametrize(
+    "behind", ["fill", "shape", "style", "group", "layout", "slide", "partly outside"]
+)
 def test_white_text_with_a_colour_behind_it_is_not_reported(tmp_path: Path, behind: str) -> None:
     presentation = Presentation()
     layout = presentation.slide_layouts[6]
@@ -235,6 +291,11 @@ def test_white_text_with_a_colour_behind_it_is_not_reported(tmp_path: Path, behi
             _paint(box.fill)
         case "shape":
             _paint(slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, *size).fill)
+        case "style":  # a new shape has the colour of the theme
+            slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, *size)
+        case "group":
+            group = slide.shapes.add_group_shape([box])
+            _paint(group.shapes.add_shape(MSO_SHAPE.RECTANGLE, *size).fill)
         case "layout":
             image = slide.shapes.add_picture(io.BytesIO(make_png(1)), *size)
             layout.shapes._spTree.append(image._element)
@@ -419,6 +480,8 @@ def test_text_of_a_pdf_that_nobody_sees_is_reported(tmp_path: Path, change: str)
         f"{AREA.format('0 0 0.4 rg')} {WHITE}",
         f"/Spot cs {AREA.format('1 scn')} {WHITE}",
         "/Spot cs 1 scn",
+        "/Inks cs 1 scn",
+        f"ET /Blend sh BT /F1 12 Tf 72 720 Td {WHITE}",
         "0 1 -1 0 300 300 Tm",
         "0.5 g",
         f"{WHITE} ( ) Tj 0 g",
@@ -427,6 +490,35 @@ def test_text_of_a_pdf_that_nobody_sees_is_reported(tmp_path: Path, change: str)
 def test_text_of_a_pdf_that_a_reader_sees_is_not_reported(tmp_path: Path, change: str) -> None:
     _, findings = _convert(make_pdf(f"a) Tj {change} (fill"), ".pdf", tmp_path)
     assert not any("cannot see" in finding for finding in findings)
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_text_outside_the_shown_part_of_a_pdf_page_is_reported(
+    tmp_path: Path, rotation: int
+) -> None:
+    entries = f"/CropBox [0 0 300 400] /Rotate {rotation}"
+    data = make_pdf("cut away) Tj 0 -500 Td (shown", page_entries=entries)
+    _, findings = _convert(data, ".pdf", tmp_path)
+    unseen = [finding for finding in findings if "cannot see" in finding]
+    assert ["1, for example `cut away`" in finding for finding in unseen] == [True]
+
+
+@pytest.mark.parametrize("text", ["Size 10*20 and width*height", "a <sub>x1</sub> b2", "~~old~~"])
+def test_marks_in_a_pdf_or_a_slide_do_not_make_a_word_missing(tmp_path: Path, text: str) -> None:
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])  # empty
+    _text_box(slide, text)
+    for data, suffix in ((make_pdf(text), ".pdf"), (presentation_bytes(presentation), ".pptx")):
+        _, findings = _convert(data, suffix, tmp_path)
+        assert not any("Words or numbers" in finding for finding in findings)
+
+
+def test_an_invisible_message_on_a_slide_is_reported(tmp_path: Path) -> None:
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])  # empty
+    _text_box(slide, "Hello" + "\u200b\u200c" * 4)
+    _, findings = _convert(presentation_bytes(presentation), ".pptx", tmp_path)
+    assert any(finding.startswith("Invisible characters are removed: 8.") for finding in findings)
 
 
 def test_lost_words_of_a_pdf_are_reported(tmp_path: Path) -> None:

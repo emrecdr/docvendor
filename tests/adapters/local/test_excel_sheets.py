@@ -255,6 +255,18 @@ def test_tag_characters_stay_for_the_warning_of_the_cleanup() -> None:
     assert len(table) - len(without_tag_characters(table)) == 2
 
 
+def test_an_invisible_message_is_reported() -> None:
+    message = "\u200b\u200c" * 2
+    formula = f'<row r="2"><c r="A2" t="str"><f>B2</f><v>c{message}</v></c></row>'
+    sheet = sheet_xml({"A1": f"a{message}"}).replace("</sheetData>", f"{formula}</sheetData>")
+    markdown, findings = _convert(make_xlsx({"Data": sheet}))
+    assert "\u200b" not in markdown
+    assert [finding.partition(".")[0] for finding in findings] == [
+        "Invisible characters are removed: 8",
+        "Formulas: 1",
+    ]
+
+
 @pytest.mark.parametrize("empty", ["", "\u200b", "\U000e0041"])
 @pytest.mark.parametrize(
     ("first", "second"),

@@ -44,14 +44,14 @@ class WordColours:
         self._is_dark_area = cache(self._find_dark_area)
 
     def add(self, root: etree._Element) -> None:
-        runs = [run for run in root.iter("{*}r") if text_in(run)]
+        runs = [run for run in root.iter("{*}r") if _own_text(run)]
         for paragraph, found in groupby(runs, _paragraph):
             passage = list(found)
-            if unseen := "".join(text_in(run) for run in passage if self._is_unseen(run)).strip():
+            if unseen := "".join(_own_text(run) for run in passage if self._is_unseen(run)).strip():
                 self._unseen.append(unseen)
             is_heading = self._styles.heading_level(paragraph) is not None
             for (colour, is_marked), same in groupby(passage, _look):
-                text = "".join(map(text_in, same))
+                text = "".join(map(_own_text, same))
                 self._lengths[colour] += len(text)
                 if is_marked and text.strip() and not is_heading:
                     self._marked.append((colour, text.strip()))
@@ -61,7 +61,9 @@ class WordColours:
                     self._empty_cells += [
                         text
                         for cell in row.iterfind("{*}tc")
-                        if not text_in(cell).strip() and any(map(_is_coloured, _backgrounds(cell)))
+                        if not text_in(cell).strip()
+                        and not _continues_a_cell(cell)
+                        and any(map(_is_coloured, _backgrounds(cell)))
                     ]
 
     def checks(self) -> list[str]:
@@ -97,6 +99,7 @@ class WordColours:
         paragraph = _paragraph(run)
         return (
             any(map(_is_dark, (run, *paragraph.iterfind("{*}pPr"))))
+            or self._is_dark_style(property_value(run, "rPr/rStyle"))
             or self._is_dark_style(property_value(paragraph, "pPr/pStyle"))
             or any(map(self._is_dark_area, run.iterancestors("{*}tc", "{*}tbl", "{*}txbxContent")))
         )
@@ -116,6 +119,17 @@ class WordColours:
 
 def _paragraph(run: etree._Element) -> etree._Element:
     return next(run.iterancestors("{*}p"), run)
+
+
+def _own_text(run: etree._Element) -> str:
+    """Without the text of a shape in the run: the shape has its own runs."""
+    return "".join(text.text or "" for text in run.iterfind("{*}t"))
+
+
+def _continues_a_cell(cell: etree._Element) -> bool:
+    """True for a cell that is merged with the cell above it, which has the text."""
+    merge = cell.find("{*}tcPr/{*}vMerge")
+    return merge is not None and attribute(merge, "val") != "restart"
 
 
 def _is_coloured(colour: Colour) -> bool:

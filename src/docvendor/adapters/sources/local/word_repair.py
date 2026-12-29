@@ -40,7 +40,7 @@ from docvendor.domain.models import Finding, FindingKind
 _MAX_COLUMNS = 63  # the limit of Word
 _MAX_HEADING_LEVEL = 6  # the limit of Markdown
 _CELL_SEPARATOR = " / "
-_ADDRESS_TABLE = str.maketrans({mark: quote(mark) for mark in "()<>`|\r\n\u2028\u2029"})
+_ADDRESS_TABLE = str.maketrans({mark: quote(mark) for mark in "()<>`|$\r\n\u2028\u2029"})
 _SYMBOL_MARKS = frozenset("!#%&()*+,./:;<=>?[]_{|}~")  # the same in the font Symbol and in ASCII
 _HEADING_ID_RE = re.compile(r"Heading[1-6]")  # the converter makes a heading of these
 _HEADING_MARK_RE = re.compile(r"\A(\s*)(?=#{1,6}(?:\s|\Z))")
@@ -73,9 +73,11 @@ class RepairedWord:
     data: bytes
     findings: tuple[Finding, ...]
     text: str  # source.md should contain each word of it
+    typed_text: str  # before the repair
     formulas: int
     images: int
-    elements: Counter[str]  # source.md should have as many headings, tables and links
+    elements: Counter[str]  # source.md should have as many headings and tables
+    links: tuple[str, ...]  # the addresses that source.md should have
 
 
 class _Part:
@@ -127,7 +129,7 @@ class _Part:
     def count_images(self) -> int:
         return sum(1 for _ in self.root.iter("{*}blip", "{*}imagedata"))
 
-    def count_elements(self, targets: Mapping[str, tuple[str, str]]) -> Counter[str]:
+    def count_elements(self) -> Counter[str]:
         """After `name_headings`."""
         return Counter(
             Headings=sum(
@@ -137,18 +139,19 @@ class _Part:
                 for paragraph in self._all("p")
             ),
             Tables=sum(1 for table in self._all("tbl") if self._own(table, "tr")),
-            Links=self._count_links(targets),
         )
 
-    def _count_links(self, targets: Mapping[str, tuple[str, str]]) -> int:
-        """Without those whose text shows the address: a mail address is normal text then."""
-        count = 0
+    def addresses(self, links: etree._Element | None) -> list[str]:
+        """Without those that the text shows: a mail address is normal text then."""
+        targets = {link.get("Id"): link.get("Target", "") for link in self.encoded_links(links)}
+        found = []
         for link in self._all("hyperlink"):
-            _, target = targets.get(next(_link_ids(link), ""), ("", ""))
+            target = targets.get(next(_link_ids(link), ""), "")
             text = restore_typed_marks(self._text_in(link))
             shows_mail = target.startswith("mailto:") and target.removeprefix("mailto:") in text
-            count += bool(text and target) and not shows_mail
-        return count
+            if text and target and not shows_mail:
+                found.append(target)
+        return found
 
     def count_imported_documents(self) -> int:
         return len(self._all("altChunk"))
@@ -168,6 +171,12 @@ class _Part:
         for element in deleted:
             _replace(element, [])
         return len(inserted), len(deleted)
+
+    def remove_empty_formulas(self) -> None:
+        """The converter writes `$$` for them, and two of these look like one long formula."""
+        for formula in list(self.root.iter("{*}oMath")):
+            if not _has_text(formula) and next(formula.iter("{*}chr"), None) is None:
+                _replace(formula, [])
 
     def remove_hidden_text(self) -> int:
         """Return the number of paragraphs with hidden text."""
@@ -421,7 +430,7 @@ def _has_text(element: etree._Element) -> bool:
 
 
 def _encode_address(address: str) -> str:
-    """Encode what would end the address in Markdown."""
+    """Encode what would end the address in Markdown, or start a formula."""
     return address.translate(_ADDRESS_TABLE)
 
 
@@ -493,6 +502,7 @@ def _repair_parts(parts: Iterable[_Part], styles: WordStyles) -> list[Finding]:
         inserted += new
         deleted += old
         hidden += part.remove_hidden_text()
+        part.remove_empty_formulas()
         colours.add(part.root)
         numbers += part.changed_numbers()
         part.name_headings()
@@ -574,6 +584,7 @@ def repair_word(data: bytes) -> RepairedWord:
         for notes in (names["footnotes"], names["endnotes"]):
             if (notes_root := read_part(archive, notes)) is not None:
                 parts[notes] = _Part(notes_root, styles)
+        typed_text = " ".join(part.text() for part in parts.values())
         findings = _repair_parts(parts.values(), styles)
         for part in parts.values():
             part.remove_unused_notes(document)
@@ -584,10 +595,13 @@ def repair_word(data: bytes) -> RepairedWord:
             data=_file_for_converter(archive, name, names, parts),
             findings=tuple(findings),
             text=restore_typed_marks(" ".join(part.text() for part in parts.values())),
+            typed_text=typed_text,
             formulas=sum(part.count_formulas() for part in parts.values()),
             images=sum(part.count_images() for part in parts.values()),
-            elements=sum(
-                (part.count_elements(linked_parts(archive, name)) for name, part in parts.items()),
-                Counter(),
+            elements=sum((part.count_elements() for part in parts.values()), Counter()),
+            links=tuple(
+                address
+                for name, part in parts.items()
+                for address in part.addresses(read_part(archive, links_name(name)))
             ),
         )

@@ -234,9 +234,18 @@ def make_xlsx(
 _SPOT_COLOUR = (  # here, 1 is full ink, not white
     "[/Separation /Black /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>]"
 )
+_RESOURCES = (
+    f"<< /Font << /F1 3 0 R >> /ColorSpace << /Spot {_SPOT_COLOUR} "
+    f"/Inks {_SPOT_COLOUR.replace('/Separation /Black', '/DeviceN [/Black]')} >> "
+    "/Shading << /Blend << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 612 0] "
+    "/Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 1] /C1 [0 0 0.5] "
+    "/N 1 >> >> >> >>"
+)
 
 
-def make_pdf(*pages: str, properties: Mapping[str, str] | None = None) -> bytes:
+def make_pdf(
+    *pages: str, properties: Mapping[str, str] | None = None, page_entries: str = ""
+) -> bytes:
     """One page for each text. An empty text gives a page without text, like a scan.
 
     A text such as `a) Tj 1 1 1 rg (b` has an instruction between two texts: here, white follows.
@@ -252,9 +261,8 @@ def make_pdf(*pages: str, properties: Mapping[str, str] | None = None) -> bytes:
         lines = " 0 -14 Td ".join(f"({line}) Tj" for line in text.split("\n"))
         stream = f"BT /F1 12 Tf 72 720 Td {lines} ET" if text else ""
         objects += [
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-            f"/Resources << /Font << /F1 3 0 R >> /ColorSpace << /Spot {_SPOT_COLOUR} >> >> "
-            f"/Contents {5 + 2 * index} 0 R >>",
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] {page_entries} "
+            f"/Resources {_RESOURCES} /Contents {5 + 2 * index} 0 R >>",
             f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream",
         ]
     items = " ".join(f"/{name} ({value})" for name, value in (properties or {}).items())

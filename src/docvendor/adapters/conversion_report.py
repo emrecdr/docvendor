@@ -39,9 +39,12 @@ def _words(text: str) -> Counter[str]:
     return Counter(_WORD_RE.findall(without_invisible_characters(text).casefold()))
 
 
-def missing_words(text: str, markdown: str) -> tuple[Finding, ...]:
-    """Report words and numbers of `text` that `markdown` does not have, whatever the reason."""
-    missing = _words(text) - _words(_MARKUP_RE.sub("", markdown))
+def missing_words(text: str, markdown: str, *, has_markup: bool = True) -> tuple[Finding, ...]:
+    """Report words and numbers of `text` that `markdown` does not have, whatever the reason.
+
+    Without markup, a mark such as `*` is a part of the text.
+    """
+    missing = _words(text) - _words(_MARKUP_RE.sub("", markdown) if has_markup else markdown)
     if not missing:
         return ()
     words = sorted(missing, key=lambda word: (any(map(str.isdigit, word)), word))

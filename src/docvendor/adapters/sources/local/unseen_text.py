@@ -8,7 +8,11 @@ from collections.abc import Sequence
 
 from lxml import etree
 
-from docvendor.adapters.markdown_utils import inline_code
+from docvendor.adapters.markdown_utils import (
+    count_invisible_characters,
+    inline_code,
+    without_invisible_characters,
+)
 
 type Box = tuple[float, float, float, float]  # left, top, right, bottom
 type Colour = tuple[float, ...]  # red, green and blue, each between 0 and 1
@@ -39,6 +43,18 @@ def overlap(one: Box, other: Box) -> bool:
 def text_in(element: etree._Element) -> str:
     """The text of a part of a Word or PowerPoint file."""
     return "".join(text.text or "" for text in element.iter("{*}t"))
+
+
+def removed_character_checks(text: str) -> list[str]:
+    """Return the report text for a message in characters that the conversion removes."""
+    count = count_invisible_characters(text)
+    count -= count_invisible_characters(without_invisible_characters(text))
+    if count <= 0:
+        return []
+    return [
+        f"Invisible characters are removed: {count}. They can carry a hidden message for an AI "
+        "agent. Check the original."
+    ]
 
 
 def unseen_text_checks(texts: Sequence[str], reason: str) -> list[str]:

@@ -34,15 +34,18 @@ _CODE = "\0"  # stands for a piece of inline code
 _CONVERTED = r"\]\(|\[\^"  # the target of a link, and the mark of a note
 # The start of a tag, an image mark before a link of the converter, and the target of a link.
 _LIVE = rf"{_LESS}(?=[A-Za-z/!?{_EXCLAMATION}])|{_EXCLAMATION}(?=\[)|(?<={_CLOSE})\("
-_ROW_RE = re.compile(r"\s*(?:\d+\.\s+)?\|")  # a row that the converter wrote, also as a list item
+_LIVE += rf"|{_OPEN}(?=\^\d+{_CLOSE})"  # a typed `[^1]` would be the mark of a note
+_NOTE = r"\[\^\d+\]:"  # the start of a note that the converter wrote
+# A row that the converter wrote, also as the first line of a list item or a note.
+_ROW_RE = re.compile(rf"\s*(?:(?:\d+\.|{_NOTE})\s+)?\|")
 _FENCE_RE = re.compile(rf" {{0,3}}`{{3,}}(?=[^`{_CODE}]*\Z)")
 # A tag of the converter alone in a line starts an HTML block, and no escape works there.
-_LONE_TAG_RE = re.compile(r"\A(?:[\s>]|(?:[-*+]|\d+[.)])\s)*(?=</?\w+>\s*\Z)")
+_LONE_TAG_RE = re.compile(rf"\A(?:[\s>]|(?:[-*+]|\d+[.)]|{_NOTE})\s)*(?=</?\w+>\s*\Z)")
 _CHANGED_RE = re.compile(rf"[{_STAND_INS}]|</?\w+>")
 _DELIMITER_RE = re.compile(r"(?=[^-]*-)[\s|:>*+\d.)-]++")  # the second row of a typed table
 # `[label]:` at the start of a line gives each `[label]` an address. A label can have two lines.
 _DEFINITION_RE = re.compile(
-    rf"(?:(?:\s|[-*+>]|\d+[.)])*{_OPEN})?"
+    rf"(?:(?:\s|[-*+>]|\d+[.)]|{_NOTE})*{_OPEN})?"
     rf"(?:{_BACKSLASH}.|[^{_OPEN}{_CLOSE}{_BACKSLASH}])*{_CLOSE}(?=:)"
 )
 

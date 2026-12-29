@@ -235,7 +235,7 @@ Import and keep formatting/tracking in sync for existing local `.md` files (lega
 | ----------------- | -------- | ------------------------------------------------------------------------------------------- |
 | `LOCAL_DOCS_ROOT` | no       | Optional root directory for `source: local` `path:` & `collections:` (supports `~`; defaults to `sources.yaml` dir) |
 
-- In `sources.yaml`, specify `source: local` with `path:` instead of `url:`, or use `collections:` (`source: local`, `source_dir`, `destination_dir`, optional `glob: "**/*.md"`) to bulk-import an entire folder tree. The run warns when a folder has a file such as `CLAUDE.md` or `AGENTS.md`, because an AI agent follows the copy as instructions. Change the `glob`, or give the file another name with an entry in `documents`.
+- In `sources.yaml`, specify `source: local` with `path:` instead of `url:`, or use `collections:` (`source: local`, `source_dir`, `destination_dir`, optional `glob: "**/*.md"`) to bulk-import an entire folder tree. The run warns when a folder has a file such as `CLAUDE.md` or `AGENTS.md`, because an AI agent follows the copy as instructions. Change the `glob`, or give the file another name in its folder.
 - Both `path:` and `source_dir:` require **relative POSIX paths** (no leading `/` or `..`; `source_dir: "."` is allowed) and must differ from / not overlap destinations. To import from an external folder elsewhere on disk, set `LOCAL_DOCS_ROOT=/abs/path/to/folder` in `.env` and pair it with `source_dir: "."`.
 - Checked offline by `--doctor` (`collections` expansion + `local_files` existence) so typos or missing local files are caught before syncing.
 - Tracked via dual SHA-256 hashes in `metadata.yaml`: `revision` hashes source Markdown bytes plus referenced local assets (ignoring `mtime`-only touches), while `content_sha256` hashes the migrated output file to detect accidental direct edits (`DRIFTED`).
@@ -453,7 +453,7 @@ docvendor fetch "Release guideline.docx" --source-url "https://contoso.sharepoin
 
 The title in `provenance.json` is the title of the Confluence page, the `title` or first heading of an Azure DevOps file, or the first line of a Word file when it is a heading. In all other cases it is the name of the file.
 
-For every document, the report lists what can mislead an AI agent: a missing main title, skipped heading levels, embedded base64 images, characters that can hide text, and comments and hidden HTML elements, which only an agent sees. `fetch` removes invisible tag characters. It keeps the comments and hidden elements, because they can be useful, and the headings, because a wrong guess would change the structure of the document.
+For every document, the report lists what can mislead an AI agent: a missing main title, skipped heading levels, embedded base64 images, characters that can hide text, and comments and hidden HTML elements, which only an agent sees. `fetch` removes invisible tag characters. From an Office or PDF file, it also removes other invisible characters, and reports them when they can carry a message. It keeps the comments and hidden elements, because they can be useful, and the headings, because a wrong guess would change the structure of the document.
 
 For a Confluence page, the report also lists:
 
