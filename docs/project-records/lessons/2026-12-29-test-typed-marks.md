@@ -1,6 +1,6 @@
 ---
 title: "One way of testing misses faults in the escape of typed text"
-status: draft
+status: active
 date: 2026-12-29
 applies_to:
   - "src/docvendor/adapters/typed_marks.py"
@@ -25,7 +25,7 @@ So test a change in this way:
 2. Convert them with `convert_office_file`, and read the result with `rendered_tokens` of `tests/office_files.py`. Only links, images and tags of the converter may be live. The typed text must still be there.
 3. Add each new form to the pieces, and to the check when the parser does not know it.
 4. Remove one rule first. The random test must find that. Then use new seeds.
-5. Typed lines that start with three backticks or `>` stay as they are. This is intended.
+5. A typed mark that changes only the look stays as it is, such as `> `, `- `, `~~` or a code fence. This is intended, because `source.md` still has each character.
 
 ## Can a machine catch it?
 
