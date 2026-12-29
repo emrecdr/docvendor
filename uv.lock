@@ -300,7 +300,7 @@ wheels = [
 
 [[package]]
 name = "confluence-markdown-exporter"
-version = "5.9.0"
+version = "5.10.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "atlassian-python-api" },
@@ -316,9 +316,9 @@ dependencies = [
     { name = "tabulate" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0c/65/4d460c3134a77ed9ac3acbedfd766bb5b1aec40735978a07f94a65ed336f/confluence_markdown_exporter-5.9.0.tar.gz", hash = "sha256:69d41af9a15b7595e055b4c88b7b6ed554bc262b061240d89fbf788e9157af80", size = 459673, upload-time = "2026-12-06T20:03:10.468Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/73/1d/e87b6acd380acb9170992a4d9a0128964a4c130f7e25b30c9a14301a760c/confluence_markdown_exporter-5.10.1.tar.gz", hash = "sha256:89675195154fe12ba7d87bd167ff82f59eaf671a0c0b603a2cd430a7f86f91fb", size = 466457, upload-time = "2026-12-23T04:53:31.051Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/82/a7/12daf3be4b01abeb28a403ba7c6881f53abfc98f039cace635d58fe3cf33/confluence_markdown_exporter-5.9.0-py3-none-any.whl", hash = "sha256:514cf81d7774e09de99e326ddfd426f55b83b4ddac2a51537526f196bd59dee5", size = 118251, upload-time = "2026-12-06T20:03:09.292Z" },
+    { url = "https://files.pythonhosted.org/packages/73/19/9e90dd2f08ccffe52dedb49d8b3df4c3058c2a8eefec2b522c425701025b/confluence_markdown_exporter-5.10.1-py3-none-any.whl", hash = "sha256:84c7e29ee3036fcc4f12aa050139fe37dc5c0473eacc80e8ff32dae968a825a2", size = 121249, upload-time = "2026-12-23T04:53:29.731Z" },
 ]
 
 [[package]]
@@ -541,7 +541,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "certifi", specifier = ">=2026.11.20" },
-    { name = "confluence-markdown-exporter", specifier = ">=5.9.0,<6" },
+    { name = "confluence-markdown-exporter", specifier = ">=5.10.1,<6" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "lxml", marker = "extra == 'office'", specifier = ">=6.2.1" },
     { name = "markdown-it-py", specifier = ">=4.3.0" },
