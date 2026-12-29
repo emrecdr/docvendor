@@ -614,7 +614,8 @@ def test_fetch_asks_for_the_default_folder(
     assert str(folder) in result.stderr
     assert "agree" not in result.stdout  # a program can read it as JSON
     # The test runner repeats the answer on stdout.
-    assert json.loads(result.stdout[result.stdout.index("{") :])["output_dir"] == str(folder)
+    output = json.loads(result.stdout[result.stdout.index("{") :])
+    assert output["output_dir"] == folder.as_posix()  # the same form on Windows
     assert (folder / "source.md").is_file()
 
     again = CliRunner().invoke(app, ["fetch", URL], input=answer)
