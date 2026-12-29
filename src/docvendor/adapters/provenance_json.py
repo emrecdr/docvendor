@@ -3,12 +3,12 @@
 from collections.abc import Mapping
 from datetime import UTC
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from docvendor.adapters.filesystem import atomic_write_bytes
-from docvendor.adapters.validation import format_validation_error
+from docvendor.adapters.validation import format_validation_error, printable_url
 from docvendor.domain.errors import ConfigurationError
 from docvendor.domain.models import SourceKind, SyncRecord, SyncState
 
@@ -17,7 +17,7 @@ class _Provenance(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     version: Literal[1]
-    url: str
+    url: Annotated[str, AfterValidator(printable_url)]
     source: SourceKind
     document_id: str
     title: str

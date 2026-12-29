@@ -16,5 +16,8 @@ flowchart LR
     repo --> agent["Coding agents"]
     person -->|"docvendor fetch: one URL or one downloaded Office or PDF file"| tool
     tool -->|"Markdown, conversion report and provenance.json"| folder[("Folder of one migration")]
+    sharepoint["SharePoint"] -->|"one file"| browser["Edge or Chrome, in a profile of its own"]
+    person -->|"signs in once"| browser
+    browser -->|"downloaded file"| tool
     folder -->|"docvendor status: provenance.json, to check the original again"| tool
 ```

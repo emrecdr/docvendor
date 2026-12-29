@@ -6,9 +6,10 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from itertools import accumulate, groupby
 from operator import itemgetter
+from typing import NamedTuple
 from urllib.parse import quote
 
 from lxml import etree
@@ -45,6 +46,7 @@ from docvendor.domain.models import Finding, FindingKind
 
 type _Area = tuple[int, int, int, int]  # first row, first column, last row, last column
 
+_HIDDEN_SHEET_MARK = "*This sheet is hidden in the Excel file.*"
 _LARGE_TEXT = 100_000  # characters; AI tools read a file only up to a limit near this size
 _WINDOWS_EPOCH = datetime(1899, 12, 30)  # noqa: DTZ001 - Excel has no time zones
 _OLD_MAC_EPOCH = datetime(1904, 1, 1)  # noqa: DTZ001
@@ -73,18 +75,39 @@ _ADDRESS_MARK_RE = re.compile(r"[\s\x00-\x1f\x7f()<>|`]")
 _PAGE_CODE_RE = re.compile(r'&(?:"[^"]*"|K[0-9A-Fa-f]{6}|\d+|[A-Za-z])')
 
 
-def convert_excel(data: bytes) -> tuple[str, list[Finding], str]:
-    """Return the Markdown, the findings, and the text that the Markdown should contain."""
+def hidden_sheet_names(data: bytes) -> list[str]:
+    """The hidden sheets that have text, also those that Excel does not list under "Unhide"."""
+    with open_archive(data) as archive:
+        sheets = _Workbook(archive).sheets(only_hidden=True)
+        return [sheet.name for sheet in sheets if sheet.has_text]
+
+
+def convert_excel(
+    data: bytes, *, skip_hidden_sheets: bool = False
+) -> tuple[str, list[Finding], str]:
+    """Return the Markdown, the findings, and the text that the Markdown should contain.
+
+    Nothing of a sheet that is left out is in them, except its name in the findings.
+    """
     with open_archive(data) as archive:
         workbook = _Workbook(archive)
+        # Before the sheets: the XML of both at the same time needs much more memory.
+        _ = workbook._strings
         sheets = list(workbook.sheets())
-        markdown = "\n\n".join(sheet.markdown() for sheet in sheets if sheet.has_text)
-        checks = [*sensitivity_labels(archive), *_checks(sheets)]
+        left_out = [sheet for sheet in sheets if sheet.is_hidden] if skip_hidden_sheets else []
+        sheets = [sheet for sheet in sheets if sheet not in left_out]
+        written = [sheet for sheet in sheets if sheet.has_text]
+        if not written and any(sheet.has_text for sheet in left_out):
+            raise ExportError("Only the hidden sheets have text, and they are left out")
+        markdown = "\n\n".join(sheet.markdown() for sheet in written)
+        checks = [*sensitivity_labels(archive), *_checks(sheets, left_out)]
         objects = count_objects(archive)
+        text = workbook.text(sheets, left_out)
     if images := sum(sheet.images for sheet in sheets):
         objects["images"] = images
     checks += unconverted_objects(objects)
-    checks += removed_character_checks("\n".join([workbook.text, *workbook.other_texts]))
+    other_texts = [text for sheet in sheets for text in sheet.other_texts]
+    checks += removed_character_checks("\n".join([text, *other_texts]))
     if len(markdown) > _LARGE_TEXT:
         checks.append(
             f"source.md is large: {len(markdown)} characters. An AI agent can read only a part of "
@@ -94,7 +117,20 @@ def convert_excel(data: bytes) -> tuple[str, list[Finding], str]:
         *(Finding(FindingKind.CHECK, text) for text in checks),
         *(Finding(FindingKind.CHANGED, text) for text in _changes(sheets)),
     ]
-    return markdown, findings, workbook.text
+    marks = [_HIDDEN_SHEET_MARK for sheet in written if sheet.is_hidden]
+    return markdown, findings, "\n".join([text, *marks])
+
+
+class _SharedText(NamedTuple):
+    plain: str
+    markdown: str
+    struck_runs: str | None  # for a cell that is struck through, when the text has several parts
+
+
+def _shared_text(item: etree._Element) -> _SharedText:
+    has_runs = item.find("{*}r") is not None
+    struck_runs = _rich_text(item, is_struck=True) if has_runs else None
+    return _SharedText(_plain_text(item), _rich_text(item), struck_runs)
 
 
 class _Workbook:
@@ -106,24 +142,31 @@ class _Workbook:
         self._used_parts: set[str] = set()
         self._links = linked_parts(archive, name)
         parts = dict(self._links.values())
-        strings = _linked_part(archive, parts.get("sharedStrings"))
-        items = [] if strings is None else strings.findall("{*}si")
-        self._strings = [_rich_text(item) for item in items]
-        self._struck_strings = {
-            index: _rich_text(item, is_struck=True)
-            for index, item in enumerate(items)
-            if item.find("{*}r") is not None
-        }
-        self.text = "\n".join(map(_plain_text, items))
-        self.other_texts: list[str] = []  # those that a cell has itself
+        self._strings_part = parts.get("sharedStrings")
         self.styles = CellStyles(_linked_part(archive, parts.get("styles")))
         properties = root.find("{*}workbookPr")
         is_old_mac = properties is not None and properties.get("date1904") in XML_TRUE
         self.epoch = _OLD_MAC_EPOCH if is_old_mac else _WINDOWS_EPOCH
 
+    @cached_property
+    def _strings(self) -> list[_SharedText]:
+        """Read only when a cell needs one: a large file has many."""
+        root = _linked_part(self._archive, self._strings_part)
+        return [] if root is None else [_shared_text(item) for item in root.iterfind("{*}si")]
+
     def string(self, index: int, *, is_struck: bool) -> str:
         text = self._strings[index]
-        return self._struck_strings.get(index, _struck(text)) if is_struck else text
+        if not is_struck:
+            return text.markdown
+        return _struck(text.markdown) if text.struck_runs is None else text.struck_runs
+
+    def text(self, sheets: list[_Sheet], left_out: list[_Sheet]) -> str:
+        """The texts that sheets share, without those that only the sheets in `left_out` use."""
+        private = set[int]().union(*(sheet.strings for sheet in left_out))
+        private.difference_update(*(sheet.strings for sheet in sheets))
+        return "\n".join(
+            text.plain for index, text in enumerate(self._strings) if index not in private
+        )
 
     def add_work(self, amount: int) -> None:
         """Count characters and visited cells.
@@ -141,8 +184,11 @@ class _Workbook:
             self.add_work(part_size(self._archive, name))
         self._used_parts.add(name)
 
-    def sheets(self) -> Iterator[_Sheet]:
+    def sheets(self, *, only_hidden: bool = False) -> Iterator[_Sheet]:
         for item in self._root.iterfind("{*}sheets/{*}sheet"):
+            is_hidden = item.get("state", "visible") != "visible"
+            if only_hidden and not is_hidden:
+                continue
             kind, part = self._links.get(_link_id(item), ("worksheet", ""))
             if kind != "worksheet":
                 continue  # a sheet that is only a chart
@@ -151,7 +197,7 @@ class _Workbook:
             name = item.get("name", "")
             if root is None:
                 raise ExportError(f"The sheet {inline_code(name)} is missing in the file")
-            sheet = _Sheet(self, name, is_hidden=item.get("state", "visible") != "visible")
+            sheet = _Sheet(self, name, is_hidden=is_hidden)
             links = linked_parts(self._archive, part)
             sheet.read(root, links)
             del root  # it is large, and the next sheet needs the memory
@@ -173,6 +219,8 @@ class _Sheet:
         self.coloured: dict[int, set[int]] = defaultdict(set)  # cells without a value
         self._sorted_rows: list[int] = []
         self.boxes: list[str] = []
+        self.strings: set[int] = set()  # the texts of the workbook that its cells use
+        self.other_texts: list[str] = []  # those that a cell has itself
         self.page_texts: list[str] = []
         self.formulas_without_result: list[str] = []
         self.formula_links: list[str] = []
@@ -245,7 +293,7 @@ class _Sheet:
     def markdown(self) -> str:
         """The lines above the table with one value are titles, and the next line is its header."""
         name = _CLOSING_MARK_RE.sub(r"\\", _one_line(_escaped(self.name)))
-        blocks = [f"## {name}"]
+        blocks = [f"## {name}", *([_HIDDEN_SHEET_MARK] if self.is_hidden else [])]
         numbers = sorted(self.rows)
         if any(len(cells) > 1 for cells in self.rows.values()):
             header = next(i for i, number in enumerate(numbers) if len(self.rows[number]) > 1)
@@ -328,9 +376,10 @@ class _Sheet:
         is_struck = styles.is_struck(cell)
         item = cell.find("{*}is") if kind == "inlineStr" else None
         if item is not None:
-            self._workbook.other_texts.append(_plain_text(item))
+            self.other_texts.append(_plain_text(item))
             text = _rich_text(item, is_struck=is_struck)
         elif kind == "s" and value:
+            self.strings.add(int(value))
             text = self._workbook.string(int(value), is_struck=is_struck)
         else:
             text = _one_line(_escaped(self._shown(cell, value, reference))) if value else ""
@@ -348,7 +397,7 @@ class _Sheet:
             self.saved_as_error.append(reference)
         if kind != "n":
             text = _unescaped(value)
-            self._workbook.other_texts.append(text)
+            self.other_texts.append(text)
             return text
         number = float(value)
         text = shown_number(number, self._workbook.styles.number_format(cell), self._workbook.epoch)
@@ -403,11 +452,12 @@ class _Sheet:
         ]
 
 
-def _checks(sheets: list[_Sheet]) -> Iterator[str]:
+def _checks(sheets: list[_Sheet], left_out: list[_Sheet]) -> Iterator[str]:
     for text in dict.fromkeys(text for sheet in sheets for text in sheet.page_texts):
         yield f"Page header or footer text is not in source.md: {inline_code(text)}"
-    if hidden := [inline_code(s.name) for s in sheets if s.is_hidden and s.has_text]:
-        yield f"Hidden sheets are included: {', '.join(hidden)}"
+    for found, state in ((sheets, "included"), (left_out, "left out")):
+        if hidden := [inline_code(s.name) for s in found if s.is_hidden and s.has_text]:
+            yield f"Hidden sheets are {state}: {', '.join(hidden)}"
     if parts := [
         f"{inline_code(sheet.name)} ({sheet.hidden_rows} row(s), {sheet.hidden_columns} column(s))"
         for sheet in sheets

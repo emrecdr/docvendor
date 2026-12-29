@@ -21,7 +21,7 @@ Home stays the single source of truth. `fetch` is a one-off import, not a sync.
 
 ## Not included
 
-- A SharePoint connector. SharePoint files are downloaded by hand first (option A, chosen by the user).
+- A SharePoint connector. SharePoint files are downloaded by hand first (option A, chosen by the user). Later, the browser of the user downloads them, see [the decision](../../project-records/decisions/2026-12-29-sharepoint-own-browser-profile.md).
 - `status`. It has [its own design](2026-12-22-status-design.md), which also says why there is no `diff` command.
 - Home frontmatter, `repos.yaml`, secret scanning and the "Restricted" policy. Home owns these.
 - Folder fetches. A local clone with `collections` already covers them.
@@ -51,7 +51,7 @@ docvendor fetch <file.docx|.pptx|.pdf> --source-url <url> --out <folder>
 ```
 
 Other options: `--force`, `--format`, `--use-system-ca` and `--verbose`, with the same meaning as today.
-`--quiet` came later, in version 0.3.0.
+`--quiet` came later, in version 0.3.0. `--skip-hidden-sheets` and the question about hidden Excel sheets came in version 0.9.0.
 
 ```text
 .local/migration/MIG-001/
@@ -107,7 +107,8 @@ anything without `--force`.
 - `--force` replaces the whole result: `source.md`, `attachments/`, the report and `provenance.json`.
 - To keep an old version for comparison, fetch the new version into a new folder.
 - "The same document" means the same `canonical_key` for Confluence and Azure DevOps. One page can have several
-  URLs. The recorded URL is kept. For a file, `--source-url` must equal the recorded URL.
+  URLs. The recorded URL is kept. For a file, `--source-url` must equal the recorded URL. Two links to one
+  document in SharePoint count as equal since version 0.9.0, and the new record has the new address.
 
 ### Errors
 

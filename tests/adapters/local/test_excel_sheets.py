@@ -8,6 +8,7 @@ import pytest
 
 from docvendor.adapters.processors import normalize_agent_markdown
 from docvendor.adapters.sources.local import office_archive
+from docvendor.adapters.sources.local.excel_sheets import hidden_sheet_names
 from docvendor.adapters.sources.local.office_converter import convert_office_file
 from docvendor.adapters.typed_marks import mark_typed
 from docvendor.domain.errors import ExportError
@@ -39,8 +40,10 @@ STYLES = excel_xml(
 ZERO_PADDED, DATE, STRUCK, FILLED, FRACTION, PERCENT, NO_ZERO, HIDDEN = range(1, 9)
 
 
-def _convert(data: bytes) -> tuple[str, list[str]]:
-    markdown, findings = convert_office_file(data, ".xlsx", Path("unused"), PREFIX)
+def _convert(data: bytes, *, skip_hidden_sheets: bool = False) -> tuple[str, list[str]]:
+    markdown, findings = convert_office_file(
+        data, ".xlsx", Path("unused"), PREFIX, skip_hidden_sheets=skip_hidden_sheets
+    )
     return markdown, [finding.text for finding in findings]
 
 
@@ -555,11 +558,74 @@ def test_hidden_content_is_included_and_reported() -> None:
         make_xlsx({"Data": sheet, **dict.fromkeys(states, sheet_xml({"A1": "x"}))}, states=states)
     )
     assert "| app-01 | 1 |" in markdown
-    assert "## Secret" in markdown
+    assert "\n\n## Secret\n\n*This sheet is hidden in the Excel file.*\n\n| x |" in markdown
+    assert markdown.count("This sheet is hidden") == len(states)
     assert findings == [
         "Hidden sheets are included: `Old 'data'`, `Secret`",
         "Hidden rows and columns are included: `Data` (1 row(s), 1 column(s))",
     ]
+
+
+def _string(reference: str, index: int) -> str:
+    """A cell with a text that sheets share."""
+    return f'<c r="{reference}" t="s"><v>{index}</v></c>'
+
+
+def _file_with_hidden_sheets() -> bytes:
+    """`Data` uses one text together with a hidden sheet."""
+    strings = "".join(f"<si><t>{text}</t></si>" for text in ("Name", "Salary", "Sa\u2060lly"))
+    return make_xlsx(
+        {
+            "Data": sheet_xml({"A1": _string("A1", 0), "B1": 1}),
+            "Pay": sheet_xml(
+                {"A1": _string("A1", 0), "B1": _string("B1", 1), "A2": "in\u2060line"}
+            ),
+            "Secret": sheet_xml(
+                {"A1": _string("A1", 2)},
+                more="<headerFooter><oddHeader>Private</oddHeader></headerFooter>",
+            ),
+            "Empty": sheet_xml({}),
+        },
+        states={"Pay": "hidden", "Secret": "veryHidden", "Empty": "hidden"},
+        parts={"xl/sharedStrings.xml": excel_xml("sst", strings)},
+    )
+
+
+def test_hidden_sheets_can_be_left_out() -> None:
+    """The report must not show the words of these sheets either."""
+    data = _file_with_hidden_sheets()
+    assert hidden_sheet_names(data) == ["Pay", "Secret"]
+    markdown, findings = _convert(data, skip_hidden_sheets=True)
+    assert markdown == "## Data\n\n| Name | 1 |\n| --- | --- |"
+    assert findings == ["Hidden sheets are left out: `Pay`, `Secret`"]
+    assert len(_convert(data)[1]) > len(findings)
+
+
+def test_the_check_for_hidden_sheets_reads_no_texts_without_one() -> None:
+    """A large file has many texts, and reading them takes seconds."""
+    parts: dict[str, str | bytes] = {"xl/sharedStrings.xml": "<damaged"}
+    data = make_xlsx({"Data": sheet_xml({"A1": _string("A1", 0)})}, parts=parts)
+    assert hidden_sheet_names(data) == []
+    with pytest.raises(ExportError, match="Cannot convert"):
+        _convert(data)
+
+
+def test_a_lost_text_is_reported_without_the_hidden_sheets_too() -> None:
+    strings = "<si><t>Name</t></si><si><t>lost</t></si>"
+    data = make_xlsx(
+        {"Data": sheet_xml({"A1": _string("A1", 0)}), "Old": sheet_xml({"A1": 1})},
+        states={"Old": "hidden"},
+        parts={"xl/sharedStrings.xml": excel_xml("sst", strings)},
+    )
+    _, findings = _convert(data, skip_hidden_sheets=True)
+    assert "`lost`" in findings[-1]
+
+
+def test_a_file_with_text_only_in_hidden_sheets_fails_without_them() -> None:
+    sheets = {"Data": sheet_xml({}), "Old": sheet_xml({"A1": 1})}
+    data = make_xlsx(sheets, states={"Old": "hidden"})
+    with pytest.raises(ExportError, match="Only the hidden sheets have text"):
+        _convert(data, skip_hidden_sheets=True)
 
 
 def test_what_a_table_does_not_show_is_reported() -> None:

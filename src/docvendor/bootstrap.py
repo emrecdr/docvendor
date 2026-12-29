@@ -24,6 +24,7 @@ from docvendor.adapters.filesystem import (
 )
 from docvendor.adapters.index_writer import write_llms_full_txt, write_llms_txt
 from docvendor.adapters.manifest_yaml import load_manifest
+from docvendor.adapters.markdown_utils import inline_code
 from docvendor.adapters.processors import (
     AgentMarkdownProcessor,
     CrossLinkProcessor,
@@ -42,10 +43,19 @@ from docvendor.adapters.sources.confluence.source import (
     create_confluence_source,
 )
 from docvendor.adapters.sources.confluence.url_parser import page_name, parse_page_url
+from docvendor.adapters.sources.local.browser import downloaded_file
+from docvendor.adapters.sources.local.file_types import OFFICE_SUFFIXES, is_excel
 from docvendor.adapters.sources.local.office import (
-    OFFICE_SUFFIXES,
     OfficeFileSource,
     converter_package,
+    require_converter,
+)
+from docvendor.adapters.sources.local.sharepoint import (
+    address_key,
+    clean_address,
+    is_sharepoint,
+    is_sharing_link,
+    parse_sharepoint_url,
 )
 from docvendor.adapters.sources.local.source import (
     LocalSource,
@@ -54,7 +64,7 @@ from docvendor.adapters.sources.local.source import (
 )
 from docvendor.adapters.sources.recorded import RecordedSource
 from docvendor.adapters.state_yaml import YamlStateRepository
-from docvendor.adapters.validation import validate_http_url
+from docvendor.adapters.validation import printable_url, validate_http_url
 from docvendor.application import progress
 from docvendor.application.manifest_ops import (
     filter_manifest,
@@ -510,11 +520,12 @@ _SECRET_KEY_RE = re.compile(
 
 @dataclass(frozen=True, slots=True)
 class FetchOptions:
-    target: str  # a URL or the path of a downloaded file
+    target: str  # a URL, or the path of a downloaded file
     out: Path
     source_url: str | None = None
     force: bool = False
     use_system_ca: bool = False
+    skip_hidden_sheets: bool = False  # of an Excel file
 
 
 @dataclass(frozen=True, slots=True)
@@ -538,7 +549,7 @@ def _checked_source_url(source_url: str | None) -> str:
     if source_url is None:
         raise ConfigurationError("A file needs the address of its original: add --source-url")
     try:
-        parts = urlsplit(validate_http_url(source_url))
+        parts = urlsplit(validate_http_url(printable_url(source_url)))
     except ValueError:
         raise ConfigurationError("--source-url must be an absolute http(s) URL") from None
     if parts.username or parts.password:
@@ -569,18 +580,15 @@ def _require_own_organization() -> None:
 def _url_entry(url: str) -> DocumentEntry:
     """Choose the source of `url`. The URL can come from an AI agent or a pull request."""
     try:
-        parts = urlsplit(validate_http_url(url))
+        parts = urlsplit(validate_http_url(printable_url(url)))
         host = parts.hostname or ""
     except ValueError:  # its text can repeat a password in the URL
         raise ConfigurationError("Invalid URL") from None
     if parts.username or parts.password:
         raise ConfigurationError("The URL must not contain a user name or password")
     _refuse_access_keys(parts, "The URL")
-    if host.endswith(".sharepoint.com"):
-        raise ConfigurationError(
-            "fetch cannot read SharePoint; download the file, then run: "
-            "docvendor fetch <file> --source-url <SharePoint URL> --out <folder>"
-        )
+    if is_sharepoint(host):  # the browser downloads the file, and docvendor converts it
+        return DocumentEntry(SourceKind.LOCAL, parse_sharepoint_url(url).url, _FETCHED_FILE)
     if "/_wiki/" in parts.path:
         raise ConfigurationError(
             "fetch cannot read an Azure DevOps wiki address; use the address of the page's file "
@@ -592,8 +600,12 @@ def _url_entry(url: str) -> DocumentEntry:
     return DocumentEntry(SourceKind.AZURE_DEVOPS, url, _FETCHED_FILE)
 
 
+def _is_url(target: str) -> bool:
+    return target.lower().startswith(("http://", "https://"))
+
+
 def _fetch_entry(target: str, source_url: str | None) -> DocumentEntry:
-    if not target.lower().startswith(("http://", "https://")):
+    if not _is_url(target):
         return _file_entry(target, source_url)
     if source_url is not None:
         raise ConfigurationError("--source-url is only for a downloaded file, not for a URL")
@@ -610,7 +622,8 @@ def default_fetch_folder(target: str, source_url: str | None = None) -> Path:
     entry = _fetch_entry(target, source_url)
     match entry.source:
         case SourceKind.LOCAL:
-            name = flat_name(Path(target).stem, entry.url)
+            file_name = parse_sharepoint_url(target).name if _is_url(target) else target
+            name = flat_name(Path(file_name or "sharepoint").stem, clean_address(entry.url))
         case SourceKind.AZURE_DEVOPS:
             org_url = azure_devops_org_url()
             name = parse_repo_file_url(entry.url, allowed_org_url=org_url).document_id
@@ -652,6 +665,10 @@ def _previous_fetch(out: Path, *, force: bool) -> tuple[str, SyncRecord] | None:
         )
     ((url, record),) = records.items()
     return url, record
+
+
+def _another_document(out: Path, url: str) -> ConfigurationError:
+    return ConfigurationError(f"{out} holds another document: {url}; use a new folder")
 
 
 def _is_same_document(
@@ -737,12 +754,21 @@ def _fetch_into(
     return FetchReport(result, out)
 
 
-def run_fetch(options: FetchOptions) -> FetchReport:
-    """Fetch one document into `options.out`.
+def _check_skip_hidden_sheets(options: FetchOptions, file: Path | None) -> None:
+    if options.skip_hidden_sheets and not (file and is_excel(file)):
+        raise ConfigurationError("--skip-hidden-sheets is only for an Excel file")
 
-    Raises ConfigurationError for user errors, and instead of replacing files without `force`.
-    """
-    entry = _fetch_entry(options.target, options.source_url)
+
+def _fetch(
+    entry: DocumentEntry,
+    input_file: Path | None,
+    options: FetchOptions,
+    ask_to_include: Callable[[Sequence[str]], bool] | None,
+    *,
+    expected_name: str = "",
+) -> FetchReport:
+    """Fetch `entry` from `input_file`, or from its source when there is no file."""
+    _check_skip_hidden_sheets(options, input_file)
     previous = _previous_fetch(options.out, force=options.force)
     manifest = Manifest(
         entries=(entry,),
@@ -751,11 +777,14 @@ def run_fetch(options: FetchOptions) -> FetchReport:
         conversion_details=True,
     )
     with ExitStack() as stack:
-        input_file = Path(options.target) if entry.source is SourceKind.LOCAL else None
         source = (
             SOURCE_FACTORIES[entry.source](stack, manifest, use_system_ca=options.use_system_ca)
             if input_file is None
-            else OfficeFileSource(input_file)
+            else OfficeFileSource(
+                input_file,
+                expected_name=expected_name,
+                skip_hidden_sheets=options.skip_hidden_sheets,
+            )
         )
         source.validate(entry)
         if input_file is None:
@@ -764,13 +793,88 @@ def run_fetch(options: FetchOptions) -> FetchReport:
             recorded_url, record = previous
             recorded = replace(entry, url=recorded_url)
             if record.source is not entry.source or not _is_same_document(source, entry, recorded):
-                raise ConfigurationError(
-                    f"{options.out} holds another document: {recorded_url}; use a new folder"
-                )
+                raise _another_document(options.out, recorded_url)
             if not options.force:
-                return FetchReport(_check_again(source, recorded, record, options.out), options.out)
-            manifest = replace(manifest, entries=(recorded,))
+                result = _check_again(source, recorded, record, options.out)
+                if options.skip_hidden_sheets and result.status is SyncStatus.SKIPPED:
+                    result = replace(
+                        result,
+                        message=f"{result.message}, so the saved result stays as it is; "
+                        "use --force to apply --skip-hidden-sheets",
+                    )
+                return FetchReport(result, options.out)
+            if input_file is None:
+                manifest = replace(manifest, entries=(recorded,))
+        if (
+            isinstance(source, OfficeFileSource)
+            and ask_to_include is not None
+            and not options.skip_hidden_sheets
+        ):
+            with progress.step("Looking for hidden sheets", announce=False):
+                names = source.hidden_sheets()
+            source.skip_hidden_sheets = bool(names) and not ask_to_include(names)
         return _fetch_into(options.out, source, manifest, input_file.name if input_file else None)
+
+
+def _fetch_from_sharepoint(
+    entry: DocumentEntry,
+    options: FetchOptions,
+    ask_to_include: Callable[[Sequence[str]], bool] | None,
+    *,
+    open_window: bool,
+) -> FetchReport:
+    """Download the file with the browser. Its content is needed to know if it changed."""
+    require_converter()
+    # A person may have to sign in, so find the errors of the user first.
+    if previous := _previous_fetch(options.out, force=options.force):
+        recorded_url, record = previous
+        if record.source is not entry.source or address_key(recorded_url) != address_key(entry.url):
+            raise _another_document(options.out, recorded_url)
+    address = parse_sharepoint_url(options.target)
+    if address.name:
+        _check_skip_hidden_sheets(options, Path(address.name))
+    if is_sharing_link(address.url):
+        logger.warning(
+            "The address is a sharing link, and %s records it. Some of these links open the "
+            "document for everyone. Use the address of the file, or do not share the record",
+            _PROVENANCE_FILE,
+        )
+    try:
+        with downloaded_file(address.download_url, open_window=open_window) as file:
+            if file.suffix.lower() not in OFFICE_SUFFIXES:
+                raise RemoteDocumentError(
+                    f"The browser saved {inline_code(file.name)}, but docvendor cannot convert "
+                    f"'{file.suffix}' files"
+                )
+            return _fetch(entry, file, options, ask_to_include, expected_name=address.name)
+    except RemoteDocumentError as exc:
+        logger.error("Cannot fetch %s: %s", entry.url, exc)
+        failed = DocumentResult(entry.url, entry.destination, SyncStatus.FAILED, str(exc))
+        return FetchReport(failed, options.out)
+
+
+def run_fetch(
+    options: FetchOptions,
+    *,
+    ask_to_include: Callable[[Sequence[str]], bool] | None = None,
+    open_window: bool = False,
+) -> FetchReport:
+    """Fetch one document into `options.out`.
+
+    `ask_to_include` gets the names of the hidden sheets of an Excel file. Without it, they are
+    included. It is called only when the file will be converted.
+
+    A SharePoint document comes through the browser. Set `open_window` only when a person is at
+    the screen, because the browser can ask for a sign-in.
+
+    Raises ConfigurationError for user errors, and instead of replacing files without `force`.
+    """
+    entry = _fetch_entry(options.target, options.source_url)
+    if entry.source is not SourceKind.LOCAL:
+        return _fetch(entry, None, options, ask_to_include)
+    if _is_url(options.target):
+        return _fetch_from_sharepoint(entry, options, ask_to_include, open_window=open_window)
+    return _fetch(entry, Path(options.target), options, ask_to_include)
 
 
 @dataclass(frozen=True, slots=True)

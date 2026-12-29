@@ -88,3 +88,10 @@ Format:
 - What happened: without `--out`, docvendor suggests a folder in the data folder of the user and asks. An error now has the HTTP answer that `cme` hides, and HTTP 410 gives advice.
 - What changed our mind: showing more text of `cme` was not enough, because it prints the same words for each HTTP error. So `run_cme.py` writes the answer.
 - Where we stand now: an AI agent or a pipeline cannot answer a question, so it still needs `--out`. The test on Windows with a company certificate is still open.
+
+## 2026-12-29: documents from SharePoint, and hidden Excel sheets (v0.9.0)
+- Where we stood: a SharePoint document needed a download by hand. Hidden sheets of an Excel file were in the result without a question.
+- What we set out to do: download from SharePoint with the access that the user already has, without the IT department. Ask before private sheets get into a Markdown file.
+- What happened: Edge downloads the file in a profile that only docvendor uses, after one sign-in in a window. `fetch` names the hidden sheets and asks, and it marks them in the result.
+- What changed our mind: each kind of token needs an approval by an administrator, so the browser is the only way that needs nobody else. The review before the release found an address that opened another website in the signed-in browser. It also found that a killed docvendor left the browser open, which blocked each later download.
+- Where we stand now: the profile, the sign-in and a download by hand work on the Windows computer of the user. The download addresses are not tested on a real SharePoint yet.

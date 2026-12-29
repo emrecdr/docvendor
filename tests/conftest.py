@@ -11,6 +11,45 @@ import trustme
 from tests.confluence_server import ConfluenceServer, running_server
 
 FAKE_CME = Path(__file__).parent / "adapters" / "confluence" / "fake_cme.py"
+FAKE_BROWSER = Path(__file__).parent / "adapters" / "local" / "fake_browser.py"
+
+
+@pytest.fixture(autouse=True)
+def no_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test opens a window by mistake."""
+    monkeypatch.setattr(
+        "docvendor.adapters.sources.local.browser.find_browser",
+        lambda: pytest.fail("a test started the browser"),
+    )
+
+
+@pytest.fixture(autouse=True)
+def normal_rights(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tests on Windows can run with administrator rights."""
+    monkeypatch.setattr("docvendor.adapters.sources.local.browser._is_administrator", lambda: False)
+
+
+@pytest.fixture
+def app_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    folder = tmp_path / "app data"
+    for module in ("docvendor.bootstrap", "docvendor.adapters.sources.local.browser"):
+        monkeypatch.setattr(f"{module}.app_data_folder", lambda: folder)
+    return folder
+
+
+@pytest.fixture
+def sharepoint_file(app_data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The document that the stand-in for the browser saves."""
+    file = tmp_path / "sharepoint" / "Guide.docx"
+    file.parent.mkdir()
+    file.write_bytes(b"content")
+    monkeypatch.setenv("FAKE_BROWSER_FILE", str(file))
+    monkeypatch.setattr(
+        "docvendor.adapters.sources.local.browser.find_browser",
+        lambda: ("Fake", [sys.executable, str(FAKE_BROWSER)]),
+    )
+    monkeypatch.setattr("docvendor.adapters.sources.local.browser._POLL_SECONDS", 0.01)
+    return file
 
 
 @pytest.fixture

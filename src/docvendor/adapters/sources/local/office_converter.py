@@ -9,6 +9,7 @@ import io
 import os
 import re
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit, urlunsplit
 
@@ -67,17 +68,22 @@ _NOTE_INDENT = " " * 4  # of the second and each later line of a note
 
 
 def convert_office_file(
-    data: bytes, suffix: str, assets_dir: Path, assets_prefix: PurePosixPath
+    data: bytes,
+    suffix: str,
+    assets_dir: Path,
+    assets_prefix: PurePosixPath,
+    *,
+    skip_hidden_sheets: bool = False,
 ) -> tuple[str, tuple[Finding, ...]]:
     """Return the Markdown and the findings. Save the images in `assets_dir`.
 
-    Raise ExportError when the file cannot be converted.
+    Raise ExportError when the file cannot be converted. Only an Excel file has sheets.
     """
     convert = {
         ".docx": _convert_word,
         ".pdf": _convert_pdf,
         ".pptx": _convert_powerpoint,
-        ".xlsx": _convert_excel,
+        ".xlsx": partial(_convert_excel, skip_hidden_sheets=skip_hidden_sheets),
     }[suffix]
     try:
         markdown, findings = convert(data)
@@ -219,8 +225,8 @@ def _convert_word(data: bytes) -> tuple[str, list[Finding]]:
     return markdown, findings + _missing_words(word.text, markdown)
 
 
-def _convert_excel(data: bytes) -> tuple[str, list[Finding]]:
-    markdown, findings, text = convert_excel(data)
+def _convert_excel(data: bytes, *, skip_hidden_sheets: bool) -> tuple[str, list[Finding]]:
+    markdown, findings, text = convert_excel(data, skip_hidden_sheets=skip_hidden_sheets)
     return markdown, [*findings, *missing_words(text, markdown)]
 
 

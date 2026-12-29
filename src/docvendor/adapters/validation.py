@@ -63,6 +63,13 @@ def validate_http_url(url: str) -> str:
     return url
 
 
+def printable_url(url: str) -> str:
+    """For a URL that goes into a report: it must not add a line or a code for the terminal."""
+    if not url.isprintable():
+        raise ValueError("must have no line break or other character that nobody can see")
+    return url
+
+
 def is_unencrypted(url: str) -> bool:
     """True when a credential for the valid `url` would cross a network without encryption."""
     parts = urlsplit(url)

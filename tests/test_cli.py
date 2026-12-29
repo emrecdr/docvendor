@@ -1080,7 +1080,7 @@ def test_fetch_command_reports_the_result(
     out = tmp_path / "MIG-001"
     seen: list[FetchOptions] = []
 
-    def _fake_fetch(options: FetchOptions) -> FetchReport:
+    def _fake_fetch(options: FetchOptions, **_: object) -> FetchReport:
         seen.append(options)
         return FetchReport(
             DocumentResult(
@@ -1138,7 +1138,7 @@ def test_fetch_command_stops(
     exit_code: int,
     message: str,
 ) -> None:
-    def _stop(_options: FetchOptions) -> FetchReport:
+    def _stop(_options: FetchOptions, **_: object) -> FetchReport:
         raise error
 
     monkeypatch.setattr("docvendor.cli.run_fetch", _stop)

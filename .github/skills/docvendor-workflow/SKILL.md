@@ -46,6 +46,8 @@ uv run docvendor fetch <file.docx|.pptx|.xlsx|.pdf> --source-url <address of the
 ```
 
 - Always pass `--out`. Without it, `fetch` asks a question that you cannot answer, and stops with exit code `2`.
+- For a SharePoint document, `fetch <url>` downloads it with the browser and the sign-in that the user saved earlier. You cannot sign in. When the document is `FAILED` because a person must sign in, ask the user to run the same command once in a terminal window.
+- An Excel file can have hidden sheets. You get no question, and they are included. Name them to the user, because they can be private. When the user does not want them, fetch again with `--skip-hidden-sheets --force`.
 - Read `conversion-report.md` in the folder, and give the user each point under "Check by hand".
 - Never pass `--force` unless the user explicitly approves: it replaces edits in `source.md`.
 

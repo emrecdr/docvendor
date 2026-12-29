@@ -30,7 +30,7 @@ Teams keep architecture docs, runbooks, and service guides scattered across Conf
 - **Built for AI coding agents:** Strips Confluence chrome and noise (breadcrumbs, review comments, TOC/empty-anchor tags, `<font>`, `<mark>`, base64 image blobs, duplicate frontmatter properties, space-padded tables), normalizes Unicode whitespace and Azure DevOps macros (`[[_TOC_]]`, `::: mermaid`), rewrites internal cross-links to relative local `.md` paths, and optionally emits provenance frontmatter, `llms.txt`, and `llms-full.txt`.
 - **Safe by default:** Atomic file and asset installs, SHA-256 local-edit drift detection for documents and their attachments, origin/path-traversal guards, `docvendor ping` to try the sign-in first, `--doctor` pre-flight validation, and `--check` CI gates, also without secrets (`--offline`).
 - **No silent loss:** Each export of a Confluence page is compared with the stored page. The run names macros, merged cells and words that the Markdown file does not have.
-- **Traceable migrations:** `docvendor fetch` saves one Confluence page, Azure DevOps file, or downloaded Word, PowerPoint, Excel or PDF file, with its origin and a report of what the conversion lost. `docvendor status` later tells you if an original changed.
+- **Traceable migrations:** `docvendor fetch` saves one Confluence page, Azure DevOps file, SharePoint document, or downloaded Word, PowerPoint, Excel or PDF file, with its origin and a report of what the conversion lost. `docvendor status` later tells you if an original changed.
 - **Frictionless Azure DevOps auth:** Uses your existing Azure CLI login (`az login`) by default locally or workload identity federation (`AzureCLI@2`) in pipelines—no PAT required unless you want one.
 
 ### How It Works
@@ -67,7 +67,7 @@ Go from zero to synced local documentation in 5 steps.
 - **Option B — Run in any other repository (your own project):**
   ```bash
   # Install a release once as a global uv CLI tool:
-  uv tool install --python 3.14 --exclude-newer "10 days" "git+https://github.com/emrecdr/docvendor@v0.8.0"
+  uv tool install --python 3.14 --exclude-newer "10 days" "git+https://github.com/emrecdr/docvendor@v0.9.0"
   docvendor --version
 
   # Or from a local copy of this repository:
@@ -81,7 +81,7 @@ Go from zero to synced local documentation in 5 steps.
 
   To convert Word, PowerPoint, Excel and PDF files with `docvendor fetch`, install the optional packages too:
   ```bash
-  uv tool install --python 3.14 --exclude-newer "10 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.8.0"
+  uv tool install --python 3.14 --exclude-newer "10 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.9.0"
   ```
 
 ### 2. Configure credentials (for the source(s) you use)
@@ -336,7 +336,7 @@ Invoke the CLI as `uv run docvendor` or `uv run python -m docvendor`:
 | `--verbose`        | `False`                       | Enable debug logging (including source adapter details)                                                               |
 | `--version`        |                                 | Print the version and exit                                                                                            |
 
-`docvendor init [--sources PATH]` creates a manifest to start from. The other commands are [`ping`](#try-the-connections), [`fetch`](#fetch-one-document) and [`status`](#check-the-originals-later).
+`docvendor init [--sources PATH]` creates a manifest to start from. The other commands are [`ping`](#try-the-connections), [`fetch`](#fetch-one-document), [`status`](#check-the-originals-later) and [`sign-out`](#sharepoint-documents).
 
 Table output is colored on a terminal; set `NO_COLOR=1` to disable it.
 
@@ -438,6 +438,9 @@ When you remove a document from `sources.yaml` or change its `destination`, the 
 ```bash
 docvendor fetch "https://dev.azure.com/myorg/myproj/_git/myrepo?path=/docs/guide.md" --out .local/migration/guide
 
+# A SharePoint document: Edge opens, and you sign in once
+docvendor fetch "https://contoso.sharepoint.com/sites/home/Shared%20Documents/Plan.docx" --out .local/migration/plan
+
 # A downloaded file: --source-url records where the original is
 docvendor fetch "Release guideline.docx" --source-url "https://contoso.sharepoint.com/sites/home/Release%20guideline.docx" --out .local/migration/release
 ```
@@ -471,6 +474,7 @@ Unlike the sync, `fetch` keeps the page when an attachment cannot be downloaded.
 | `--out DIR`       | Folder for the result. Without it, docvendor suggests a folder and asks            |
 | `--force`         | Replace an earlier result of the same document                                     |
 | `--source-url URL` | Address of the original of a downloaded file; refused for a URL                   |
+| `--skip-hidden-sheets` | Leave out the [hidden sheets](#word-powerpoint-excel-and-pdf-files) of an Excel file without a question; refused for other files |
 | `--use-system-ca` | Not needed, see [Corporate Proxies](#corporate-proxies--custom-cas)                |
 | `--format FORMAT` | Summary output format: `table`, `json`, or `markdown`                          |
 | `--quiet`, `-q`   | Show only the result, warnings and errors                                          |
@@ -501,7 +505,7 @@ When you run it again for the same folder:
 
 Other files in the folder always stay. A failed fetch keeps the earlier result. When it cannot move the earlier files back, the error names the folder in `--out` that holds them.
 
-From Python, call `run_fetch(FetchOptions(target, out))` from `docvendor.bootstrap`.
+From Python, call `run_fetch(FetchOptions(target, out))` from `docvendor.bootstrap`. It asks no question. It opens no browser window without `open_window=True`.
 
 #### See What Changed at the Source
 
@@ -514,6 +518,24 @@ git diff --no-index .local/migration/guide/source.md .local/migration/guide-new/
 
 For a downloaded file, download it again first and use the same `--source-url`. Keep the first `source.md` as it is and edit a copy, or the comparison also shows your own edits. A newer version of docvendor can convert the same content differently; `provenance.json` names the versions that were used.
 
+#### SharePoint Documents
+
+`fetch` downloads a Word, PowerPoint, Excel or PDF file from SharePoint or OneDrive for work with Microsoft Edge. Without Edge, it uses Google Chrome. You need no token and no registered app: the browser uses your own access.
+
+1. The first time, a browser window opens. Sign in as usual, and select **Yes** at "Stay signed in?".
+2. The download starts, and docvendor closes the window. If the download does not start, open the document in that window and download it yourself. In Word, Excel and PowerPoint, select **File**, **Create a Copy**, **Download a Copy**.
+3. Later downloads need no window, until the sign-in ends. Then the window opens again.
+
+- Put the address in quotes, because it can contain `&`. These addresses work: the address of the file, a link from **Copy link**, the address of the Office viewer, and the address of the preview in a library. Folders and SharePoint pages do not work.
+- The browser has its own profile for docvendor, so your normal windows, tabs and settings do not change. docvendor does not read your password or your sign-in.
+- The profile contains your sign-in: `browser` in the data folder of docvendor, for example `%LOCALAPPDATA%\docvendor\browser`. Do not copy it. `docvendor sign-out` deletes it.
+- An AI agent can use the saved sign-in. When a person must sign in or click, the document is `FAILED`, and the message says so. Run the same command once in a terminal window.
+- Run `fetch` for the same address and folder again to see if the document changed. `status` does not start the browser: it says `NOT_CHECKED`, or compares the files in `--files`.
+- A sharing link, such as `/:w:/s/...`, goes into `provenance.json`, and some of these links open the document for everyone. `fetch` warns about it. Prefer the address of the file, above all before you commit the record.
+- When the downloaded file does not have the name in the address, the report says so. Check then that it is the right document.
+- docvendor does not go around the rules of your company. When it blocks downloads or a second browser profile, download the file yourself and use `--source-url`.
+- On Windows, use a normal PowerShell window. `fetch` refuses one with administrator rights, because the browser starts again there, outside the control of docvendor.
+
 #### Word, PowerPoint, Excel and PDF Files
 
 `fetch` converts a downloaded `.docx`, `.pptx`, `.xlsx` or `.pdf` file on your computer. It sends nothing to a server and does not open links in the file. It also turns off the usage data that ONNX Runtime, a package that MarkItDown needs, sends to Microsoft by default. The conversion needs the optional packages of `docvendor[office]`, see [Install](#1-install).
@@ -525,7 +547,10 @@ An Excel file becomes one table for each sheet, below a heading with the name of
 - A cell has the text that Excel shows, such as `25%`. Dates have the form `2026-03-01`. A formula has its saved result.
 - A line with only one value above the table becomes a paragraph, because it is mostly a title.
 - The value of a merged cell is repeated in the rows below it. Web links, struck text and line breaks stay. A link to another place in the same file becomes text. Empty columns are left out.
-- Hidden sheets, rows and columns are included. Check them before you share the result.
+- When the file has hidden sheets, `fetch` names them and asks if you want to include them. An included sheet has the line *This sheet is hidden in the Excel file.* below its heading. The report names the sheets that are included or left out.
+- An AI agent or a pipeline cannot answer. Hidden sheets are then included. `--skip-hidden-sheets` leaves them out without a question.
+- docvendor does not remember your answer. An unchanged file stays `SKIPPED`, also with `--skip-hidden-sheets`: add `--force` to convert it again.
+- Hidden rows and columns are always included, and the report gives their number. Check them before you share the result.
 - The report does not name the colour of a cell that has a value. When a colour has a meaning, write it down by hand.
 - Only `.xlsx` works. Save an `.xls`, `.xlsb` or `.xlsm` file as `.xlsx` in Excel first.
 
@@ -561,7 +586,7 @@ NOT_CHECKED  migration/MIG-003/provenance.json  Release guideline: a downloaded 
 | Status          | Meaning                                                                                  | Exit code |
 | --------------- | ---------------------------------------------------------------------------------------- | --------- |
 | `UNCHANGED`   | The original has the recorded revision                                                   | `0`     |
-| `NOT_CHECKED` | The document came from a downloaded file, for example from SharePoint, and `--files` is not set | `0`     |
+| `NOT_CHECKED` | The document came from SharePoint or from a downloaded file, and `--files` is not set | `0`     |
 | `CHANGED`     | The original has another revision; see [what changed](#see-what-changed-at-the-source)     | `3`     |
 | `INACTIVE`    | Confluence says that the page is not current, for example archived or in the trash       | `3`     |
 | `NOT_FOUND`   | The page or file was deleted or moved, or you have no access: the servers do not say which. With `--files`: the folder has no file with this name | `3`     |
@@ -641,7 +666,7 @@ Ready-to-use workflow templates live in [examples/ci/](examples/ci/):
 Minimal CI steps:
 
 ```bash
-uv tool install --python 3.14 --exclude-newer "10 days" "git+https://github.com/emrecdr/docvendor@v0.8.0"
+uv tool install --python 3.14 --exclude-newer "10 days" "git+https://github.com/emrecdr/docvendor@v0.9.0"
 docvendor --check --offline --format markdown   # in checks of pull requests
 docvendor --format markdown                     # in scheduled sync jobs
 ```

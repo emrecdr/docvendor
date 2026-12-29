@@ -19,6 +19,7 @@ from typing import Annotated, Literal
 import typer
 
 from docvendor.adapters.manifest_yaml import write_starter_manifest
+from docvendor.adapters.sources.local.browser import sign_out
 from docvendor.application import progress
 from docvendor.bootstrap import (
     FetchOptions,
@@ -56,6 +57,8 @@ DEFAULT_SOURCES = Path("sources.yaml")
 _MIN_STATUS_WIDTH = 8
 # Line breaks, terminal escape codes, and characters that change the direction of the text.
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]+")
+
+_SHEETS_SHOWN = 10  # in a question
 
 _STATUS_COLORS: dict[str, str] = {
     SyncStatus.CREATED.value: typer.colors.GREEN,
@@ -599,25 +602,40 @@ def _can_ask() -> bool:
     return sys.stdin.isatty() and sys.stderr.isatty()
 
 
+def _confirm(question: str, *, default: bool | None) -> bool:
+    try:
+        return typer.confirm(question, default=default, err=True)
+    except typer.Abort:  # Ctrl+C, or the end of the input
+        raise KeyboardInterrupt from None
+
+
 def _ask_for_default_folder(target: str, source_url: str | None) -> Path:
     """Suggest a folder for the result. An AI agent or a pipeline cannot answer a question."""
     folder = default_fetch_folder(target, source_url)
     if not _can_ask():
         raise ConfigurationError(f'Name a folder for the result, for example: --out "{folder}"')
     question = f"No --out folder is given. docvendor will use this folder:\n{folder}\nDo you agree?"
-    try:
-        agrees = typer.confirm(question, default=True, err=True)
-    except typer.Abort:  # Ctrl+C, or the end of the input
-        raise KeyboardInterrupt from None
-    if not agrees:
+    if not _confirm(question, default=True):
         raise ConfigurationError("Nothing was fetched. Name a folder for the result with --out")
     return folder
+
+
+def _ask_to_include(hidden_sheets: Sequence[str]) -> bool:
+    """Enter alone is no answer: a wrong yes can publish private data, a wrong no loses content."""
+    names = ", ".join(f'"{_one_line(name)}"' for name in hidden_sheets[:_SHEETS_SHOWN])
+    if more := len(hidden_sheets[_SHEETS_SHOWN:]):
+        names += f" and {more} more"
+    question = f"The file has hidden sheets: {names}\nInclude them in the Markdown file?"
+    return _confirm(question, default=None)
 
 
 @app.command()
 def fetch(
     target: Annotated[
-        str, typer.Argument(help="URL of one document, or the path of a downloaded file.")
+        str,
+        typer.Argument(
+            help="URL of one document, also in SharePoint, or the path of a downloaded file."
+        ),
     ],
     *,
     out: Annotated[
@@ -633,6 +651,13 @@ def fetch(
     force: Annotated[
         bool, typer.Option("--force", help="Replace an earlier result in the folder.")
     ] = False,
+    skip_hidden_sheets: Annotated[
+        bool,
+        typer.Option(
+            "--skip-hidden-sheets",
+            help="Leave out the hidden sheets of an Excel file. Without it, docvendor asks.",
+        ),
+    ] = False,
     use_system_ca: _SystemCaOption = False,
     output_format: _FormatOption = OutputFormat.TABLE,
     verbose: _VerboseOption = False,
@@ -647,10 +672,25 @@ def fetch(
             source_url=source_url,
             force=force,
             use_system_ca=use_system_ca,
+            skip_hidden_sheets=skip_hidden_sheets,
         )
-        report = run_fetch(options)
+        can_ask = _can_ask()
+        report = run_fetch(
+            options,
+            ask_to_include=_ask_to_include if can_ask else None,
+            open_window=can_ask,
+        )
     typer.echo(format_fetch_report(report, output_format, color=_use_color(output_format)))
     raise typer.Exit(EXIT_FAILURES if report.result.status is SyncStatus.FAILED else EXIT_OK)
+
+
+@app.command("sign-out")
+def sign_out_command(*, verbose: _VerboseOption = False, quiet: _QuietOption = False) -> None:
+    """Delete the browser profile with your SharePoint sign-in that `fetch` made."""
+    configure_logging(verbose=verbose, quiet=quiet)
+    with _exit_codes(OutputFormat.TABLE, interrupted="Interrupted; run the same command again"):
+        folder = sign_out()
+    typer.echo(f"Deleted {folder}" if folder else "docvendor keeps no browser sign-in")
 
 
 @app.command()
