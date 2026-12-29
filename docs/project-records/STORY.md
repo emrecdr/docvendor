@@ -81,3 +81,10 @@ Format:
 - What happened: Python 3.14 is the minimum, and new packages wait 12 days. Only the style of the code changed.
 - What changed our mind: the waiting time blocks the exporter `cme` 5.10.1 until 4 January 2027, so 5.9.0 is the minimum again. New installations take 5.10.1 by themselves after that day.
 - Where we stand now: after the release, the waiting time became 10 days, which allows 5.10.1 from 2 January 2027. Until then, a page from a Confluence Cloud site without the old API is `FAILED`. The test on Windows with a company certificate is still open.
+
+## 2026-12-29: a folder for a quick fetch, and a clear error (v0.8.0)
+- Where we stood: `docvendor fetch` stopped without `--out`. A page that `cme` could not read gave an error without a reason.
+- What we set out to do: make a quick fetch possible without a folder name, and name the cause of a failed export.
+- What happened: without `--out`, docvendor suggests a folder in the data folder of the user and asks. An error now has the HTTP answer that `cme` hides, and HTTP 410 gives advice.
+- What changed our mind: showing more text of `cme` was not enough, because it prints the same words for each HTTP error. So `run_cme.py` writes the answer.
+- Where we stand now: an AI agent or a pipeline cannot answer a question, so it still needs `--out`. The test on Windows with a company certificate is still open.

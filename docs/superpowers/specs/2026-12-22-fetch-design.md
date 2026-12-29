@@ -2,6 +2,7 @@
 
 Status: approved and built. Size: a project. Build it after
 [Windows support and an honest `--doctor`](2026-12-22-windows-and-doctor-design.md).
+Since version 0.8.0, `--out` is optional: docvendor suggests a folder and asks.
 
 ## Why
 

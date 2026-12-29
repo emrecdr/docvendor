@@ -45,6 +45,7 @@ uv run docvendor fetch <url> --out <dir>
 uv run docvendor fetch <file.docx|.pptx|.xlsx|.pdf> --source-url <address of the original> --out <dir>
 ```
 
+- Always pass `--out`. Without it, `fetch` asks a question that you cannot answer, and stops with exit code `2`.
 - Read `conversion-report.md` in the folder, and give the user each point under "Check by hand".
 - Never pass `--force` unless the user explicitly approves: it replaces edits in `source.md`.
 

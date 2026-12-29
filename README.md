@@ -67,7 +67,7 @@ Go from zero to synced local documentation in 5 steps.
 - **Option B — Run in any other repository (your own project):**
   ```bash
   # Install a release once as a global uv CLI tool:
-  uv tool install --python 3.14 --exclude-newer "10 days" "git+https://github.com/emrecdr/docvendor@v0.7.0"
+  uv tool install --python 3.14 --exclude-newer "10 days" "git+https://github.com/emrecdr/docvendor@v0.8.0"
   docvendor --version
 
   # Or from a local copy of this repository:
@@ -81,7 +81,7 @@ Go from zero to synced local documentation in 5 steps.
 
   To convert Word, PowerPoint, Excel and PDF files with `docvendor fetch`, install the optional packages too:
   ```bash
-  uv tool install --python 3.14 --exclude-newer "10 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.7.0"
+  uv tool install --python 3.14 --exclude-newer "10 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.8.0"
   ```
 
 ### 2. Configure credentials (for the source(s) you use)
@@ -468,7 +468,7 @@ Unlike the sync, `fetch` keeps the page when an attachment cannot be downloaded.
 
 | Option              | Description                                                                        |
 | ------------------- | ---------------------------------------------------------------------------------- |
-| `--out DIR`       | Folder for the result (required)                                                   |
+| `--out DIR`       | Folder for the result. Without it, docvendor suggests a folder and asks            |
 | `--force`         | Replace an earlier result of the same document                                     |
 | `--source-url URL` | Address of the original of a downloaded file; refused for a URL                   |
 | `--use-system-ca` | Not needed, see [Corporate Proxies](#corporate-proxies--custom-cas)                |
@@ -477,6 +477,18 @@ Unlike the sync, `fetch` keeps the page when an attachment cannot be downloaded.
 | `--verbose`       | Enable debug logging                                                               |
 
 Put these options after `fetch`. Options before it belong to the sync and are refused.
+
+Without `--out`, `fetch` shows a folder and asks if you agree. With `n`, it stops with exit code `2` and writes nothing. The folder is in the data folder of your user account:
+
+| System  | Folder                                                          |
+| ------- | --------------------------------------------------------------- |
+| Windows | `%LOCALAPPDATA%\docvendor\fetched\<name>`                       |
+| macOS   | `~/Library/Application Support/docvendor/fetched/<name>`      |
+| Linux   | `~/.local/share/docvendor/fetched/<name>`, or in `XDG_DATA_HOME` |
+
+The name is the title or the file name in the address, and a short code, for example `Architecture-Overview-3f2a91c07b`. The code stands for the document, so a second `fetch` finds the first result, also when the page has a new title or the downloaded file has a new name.
+
+An AI agent, a pipeline and some terminals, such as Git Bash on Windows, cannot answer a question. There, `fetch` stops with exit code `2` and names the folder that you can give to `--out`.
 
 When you run it again for the same folder:
 
@@ -629,7 +641,7 @@ Ready-to-use workflow templates live in [examples/ci/](examples/ci/):
 Minimal CI steps:
 
 ```bash
-uv tool install --python 3.14 --exclude-newer "10 days" "git+https://github.com/emrecdr/docvendor@v0.7.0"
+uv tool install --python 3.14 --exclude-newer "10 days" "git+https://github.com/emrecdr/docvendor@v0.8.0"
 docvendor --check --offline --format markdown   # in checks of pull requests
 docvendor --format markdown                     # in scheduled sync jobs
 ```
@@ -709,7 +721,7 @@ Explicit `CME_EXPORT__*` and `CME_CONNECTION_CONFIG__*` variables in your proces
 | `must be the address of the organization`                  | `AZURE_DEVOPS_ORG_URL` contains a project                            | Remove the project: `https://dev.azure.com/myorg`                                           |
 | `Local source path cannot equal destination` / overlapping `collections` | `source: local` `path` or `collections` `source_dir` collides with destination | Write migrated docs to a non-overlapping path or move raw files under a separate folder / `LOCAL_DOCS_ROOT` |
 | Exit code `3` / `DRIFTED` status on `--check`          | Upstream changed, an entry was never synced, its files are missing or moved, a setting changed, or the local `.md` or an attachment was edited (`DRIFTED`) | Run `docvendor` and commit the result; for `DRIFTED`, inspect with `git diff`, then revert the file or run `docvendor --force --only <destination>` |
-| `cme finished but did not create <id>.md` for a page of Confluence Cloud | Atlassian removed an old API on some Cloud sites, and exporter 5.9.0 needs it | From 2 January 2027, run `uv tool upgrade docvendor`. It then installs exporter 5.10.1, which works without this API |
+| `cme ... uses an address that Confluence removed (HTTP 410 ...)`. In version 0.7.0: `cme finished but did not create <id>.md:` | Atlassian removed an old API on some Confluence Cloud sites, and exporter 5.9.0 needs it | From 2 January 2027, run `uv tool upgrade docvendor`. It then installs exporter 5.10.1, which works without this API |
 | `cme cannot start (...)`                                  | `cme` is installed but does not run, for example because one of its packages is damaged | Delete `.venv` and run `uv sync`, or reinstall docvendor |
 | `DRIFTED` for every document on Windows only              | Git changed the line endings at checkout                             | Add the rule from [Windows checkouts](#windows-checkouts), then check out the files again |
 | `this computer does not trust the certificate of the server` | The certificate of your company is not installed on this computer, or the operating system refuses the certificate of the server | Follow the advice in the message, see [Corporate Proxies](#corporate-proxies--custom-cas) |

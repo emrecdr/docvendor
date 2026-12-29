@@ -27,6 +27,7 @@ from docvendor.bootstrap import (
     RunOptions,
     StatusOptions,
     StatusReport,
+    default_fetch_folder,
     run_doctor,
     run_fetch,
     run_ping,
@@ -594,13 +595,37 @@ def ping(
     raise typer.Exit(EXIT_FAILURES if report.has_failures else EXIT_OK)
 
 
+def _can_ask() -> bool:
+    return sys.stdin.isatty() and sys.stderr.isatty()
+
+
+def _ask_for_default_folder(target: str, source_url: str | None) -> Path:
+    """Suggest a folder for the result. An AI agent or a pipeline cannot answer a question."""
+    folder = default_fetch_folder(target, source_url)
+    if not _can_ask():
+        raise ConfigurationError(f'Name a folder for the result, for example: --out "{folder}"')
+    question = f"No --out folder is given. docvendor will use this folder:\n{folder}\nDo you agree?"
+    try:
+        agrees = typer.confirm(question, default=True, err=True)
+    except typer.Abort:  # Ctrl+C, or the end of the input
+        raise KeyboardInterrupt from None
+    if not agrees:
+        raise ConfigurationError("Nothing was fetched. Name a folder for the result with --out")
+    return folder
+
+
 @app.command()
 def fetch(
     target: Annotated[
         str, typer.Argument(help="URL of one document, or the path of a downloaded file.")
     ],
     *,
-    out: Annotated[Path, typer.Option("--out", help="Folder for the result.")],
+    out: Annotated[
+        Path | None,
+        typer.Option(
+            "--out", help="Folder for the result. Without it, docvendor suggests one and asks."
+        ),
+    ] = None,
     source_url: Annotated[
         str | None,
         typer.Option("--source-url", help="Address of the original of a downloaded file."),
@@ -615,10 +640,14 @@ def fetch(
 ) -> None:
     """Fetch one document into a folder, with its origin and a list of what to check."""
     configure_logging(verbose=verbose, quiet=quiet, output_format=output_format)
-    options = FetchOptions(
-        target, out, source_url=source_url, force=force, use_system_ca=use_system_ca
-    )
     with _exit_codes(output_format, interrupted="Interrupted; run the same command again"):
+        options = FetchOptions(
+            target,
+            out or _ask_for_default_folder(target, source_url),
+            source_url=source_url,
+            force=force,
+            use_system_ca=use_system_ca,
+        )
         report = run_fetch(options)
     typer.echo(format_fetch_report(report, output_format, color=_use_color(output_format)))
     raise typer.Exit(EXIT_FAILURES if report.result.status is SyncStatus.FAILED else EXIT_OK)

@@ -26,6 +26,16 @@ class SpaceTitleRef:
 type PageRef = PageIdRef | SpaceTitleRef
 
 
+def page_name(url: str) -> str:
+    """Return the title that the address of a page has, or a name with the page id."""
+    page = parse_page_url(url)
+    if isinstance(page, SpaceTitleRef):
+        return page.title
+    last = unquote_plus(urlsplit(url).path.rstrip("/").rpartition("/")[2])
+    has_title = last != page.page_id and not last.endswith(".action")
+    return last if has_title else f"page-{page.page_id}"
+
+
 def parse_page_url(url: str) -> PageRef:
     """Parse Cloud `/pages/<id>/...`, `?pageId=<id>` or DC `/display/<SPACE>/<Title>` URLs."""
     parts = urlsplit(url)

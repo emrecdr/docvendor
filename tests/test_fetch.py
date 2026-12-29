@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import time
 from collections.abc import Callable, Generator
 from dataclasses import replace
@@ -15,7 +16,13 @@ from typer.testing import CliRunner
 from docvendor.adapters.sources.confluence.cme_exporter import resolve_cme_command
 from docvendor.adapters.sources.confluence.source import ConfluenceSource
 from docvendor.application import progress
-from docvendor.bootstrap import FetchOptions, StatusOptions, run_fetch, run_status
+from docvendor.bootstrap import (
+    FetchOptions,
+    StatusOptions,
+    default_fetch_folder,
+    run_fetch,
+    run_status,
+)
 from docvendor.cli import app
 from docvendor.domain.errors import ConfigurationError
 from docvendor.domain.models import DocumentEntry, OriginStatus, RemoteDocument, SyncStatus
@@ -503,3 +510,145 @@ def test_fetch_refuses_another_confluence_host(confluence_env: ConfluenceServer,
     with pytest.raises(ConfigurationError, match="CONFLUENCE_BASE_URL"):
         run_fetch(FetchOptions("https://other.example.com/pages/viewpage.action?pageId=1", out))
     assert not out.exists()
+
+
+@pytest.fixture
+def app_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    folder = tmp_path / "app data"
+    monkeypatch.setattr("docvendor.bootstrap.app_data_folder", lambda: folder)
+    return folder
+
+
+@pytest.mark.parametrize(
+    ("target", "name"),
+    [
+        (URL, "guide"),
+        ("https://wiki.example.com/spaces/ENG/pages/123/Architecture+Overview%3A+2026", None),
+        ("https://wiki.example.com/display/ENG/Architecture+Overview:+2026", None),
+        ("https://wiki.example.com/pages/viewpage.action?pageId=123", "page-123"),
+        ("https://wiki.example.com/spaces/ENG/pages/123", "page-123"),
+        ("https://wiki.example.com/display/ENG/%E6%A6%82%E8%A6%81", "doc"),
+        ("https://wiki.example.com/display/ENG/..%2F..%2Fetc", "..-..-etc"),
+    ],
+)
+@pytest.mark.usefixtures("repo")
+def test_the_default_folder_has_a_safe_name_from_the_address(
+    app_data: Path, target: str, name: str | None
+) -> None:
+    folder = default_fetch_folder(target)
+    assert folder.parent == app_data / "fetched"
+    assert re.fullmatch(
+        rf"{re.escape(name or 'Architecture-Overview-2026')}-[0-9a-f]{{10}}", folder.name
+    )
+    assert default_fetch_folder(target) == folder
+
+
+@pytest.mark.usefixtures("repo")
+def test_the_default_folder_differs_for_each_document(app_data: Path) -> None:
+    page = "https://wiki.example.com/spaces/ENG/pages/123/Guide"
+    folders = [
+        default_fetch_folder(url)
+        for url in (
+            URL,
+            URL.replace("GBmain", "GBold"),
+            URL.replace("/docs/", "/other/"),
+            page,
+            page.replace("123", "124"),
+            page.replace("wiki.", "other."),
+        )
+    ]
+    assert len(set(folders)) == len(folders)
+    assert default_fetch_folder(f"{page}?focusedCommentId=7") == default_fetch_folder(page)
+
+
+@pytest.mark.usefixtures("app_data")
+def test_the_default_folder_of_a_downloaded_file_has_its_name(tmp_path: Path) -> None:
+    file = tmp_path / "Release guideline.docx"
+    file.write_bytes(make_docx(paragraph("Text")))
+    assert default_fetch_folder(str(file), SHAREPOINT_URL).name.startswith("Release-guideline-")
+
+
+@pytest.mark.usefixtures("repo")
+def test_a_renamed_page_keeps_its_default_folder(app_data: Path) -> None:
+    """Otherwise a second copy would hide that the first one is out of date."""
+    page = "https://wiki.example.com/spaces/ENG/pages/123"
+    first = default_fetch_folder(f"{page}/Guide")
+    first.mkdir(parents=True)
+    for address in (f"{page}/User+Guide", page, "https://wiki.example.com/x.action?pageId=123"):
+        assert default_fetch_folder(address) == first
+    assert default_fetch_folder(f"{page}4/Guide") != first
+
+
+def test_a_new_download_of_a_file_finds_the_earlier_result(app_data: Path, tmp_path: Path) -> None:
+    """A browser changes the name of a second download."""
+    first, second = tmp_path / "Guide.docx", tmp_path / "Guide (1).docx"
+    first.write_bytes(make_docx(paragraph("Old text")))
+    second.write_bytes(make_docx(paragraph("New text")))
+    folder = default_fetch_folder(str(first), SHAREPOINT_URL)
+    run_fetch(FetchOptions(str(first), folder, SHAREPOINT_URL))
+    assert default_fetch_folder(str(second), SHAREPOINT_URL) == folder
+    with pytest.raises(ConfigurationError, match="changed"):
+        run_fetch(FetchOptions(str(second), folder, SHAREPOINT_URL))
+
+
+@pytest.mark.usefixtures("repo")
+def test_a_computer_without_a_home_folder_needs_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _no_home() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", _no_home)
+    for name in ("LOCALAPPDATA", "XDG_DATA_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(ConfigurationError, match="--out"):
+        default_fetch_folder(URL)
+
+
+@pytest.mark.parametrize("answer", ["y\n", "\n"])
+def test_fetch_asks_for_the_default_folder(
+    repo: FakeRepo, app_data: Path, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    monkeypatch.setattr("docvendor.cli._can_ask", lambda: True)
+    result = CliRunner().invoke(app, ["fetch", URL, "--format", "json"], input=answer)
+    folder = default_fetch_folder(URL)
+    assert result.exit_code == 0, result.output
+    assert str(folder) in result.stderr
+    assert "agree" not in result.stdout  # a program can read it as JSON
+    # The test runner repeats the answer on stdout.
+    assert json.loads(result.stdout[result.stdout.index("{") :])["output_dir"] == str(folder)
+    assert (folder / "source.md").is_file()
+
+    again = CliRunner().invoke(app, ["fetch", URL], input=answer)
+    assert "SKIPPED" in again.stdout
+
+
+def test_fetch_writes_nothing_when_the_user_refuses_the_folder(
+    repo: FakeRepo,
+    app_data: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("docvendor.cli._can_ask", lambda: True)
+    result = CliRunner().invoke(app, ["fetch", URL], input="n\n")
+    assert result.exit_code == 2
+    assert "Name a folder for the result with --out" in result.stderr
+    assert not app_data.exists()
+    assert not repo.router.calls
+
+    stopped = CliRunner().invoke(app, ["fetch", URL], input="")  # Ctrl+C or the end of the input
+    assert stopped.exit_code == 130
+
+
+def test_fetch_does_not_ask_without_a_terminal(repo: FakeRepo, app_data: Path) -> None:
+    """An AI agent or a pipeline cannot answer, and would wait for ever."""
+    result = CliRunner().invoke(app, ["fetch", URL], input="y\n")
+    assert result.exit_code == 2
+    assert f'--out "{default_fetch_folder(URL)}"' in result.stderr
+    assert not app_data.exists()
+    assert not repo.router.calls
+
+
+@pytest.mark.usefixtures("repo", "app_data")
+def test_a_wrong_address_is_an_error_before_the_question(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("docvendor.cli._can_ask", lambda: pytest.fail("asked"))
+    result = CliRunner().invoke(app, ["fetch", "https://wiki.example.com/x/AbC"])
+    assert result.exit_code == 2
+    assert "short link" in result.stderr

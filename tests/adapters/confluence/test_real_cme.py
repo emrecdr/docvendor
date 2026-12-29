@@ -103,6 +103,38 @@ def test_cme_stops_when_the_server_does_not_answer(tmp_path: Path) -> None:
         _export(closed_server, tmp_path, use_system_ca=False)
 
 
+@pytest.mark.parametrize(
+    "paths",
+    [
+        ["/rest/api/content/123"],
+        ["/rest/api/space/ENG"],
+        ["/rest/api/space", "/rest/api/content/123"],  # already the first request of cme fails
+    ],
+)
+def test_an_address_that_confluence_removed_is_named(
+    confluence: ConfluenceServer, tmp_path: Path, paths: list[str]
+) -> None:
+    """cme itself says only that it could not access the page, or that the credentials are wrong."""
+    confluence.errors.update(dict.fromkeys(paths, 410))
+    with pytest.raises(
+        ExportError,
+        match=r"cme \d+\.\S+ .*removed.*\(HTTP 410 for /rest/api/.*uv tool upgrade docvendor",
+    ) as caught:
+        _export(confluence, tmp_path, use_system_ca=False)
+    assert "credentials" not in str(caught.value)
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_the_http_error_of_a_page_is_named(
+    confluence: ConfluenceServer, tmp_path: Path, status: int
+) -> None:
+    confluence.errors["/rest/api/content/123"] = status
+    with pytest.raises(
+        ExportError, match=rf"did not create 123\.md: HTTP {status} for /rest/api/content/123$"
+    ):
+        _export(confluence, tmp_path, use_system_ca=False)
+
+
 @pytest.mark.parametrize("use_system_ca", [False, True])
 def test_cme_uses_the_certificates_of_the_computer(tmp_path: Path, use_system_ca: bool) -> None:
     """A test cannot add a certificate to the computer, so this checks which library cme uses."""

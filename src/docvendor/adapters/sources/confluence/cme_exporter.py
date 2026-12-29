@@ -10,7 +10,7 @@ import sys
 import tempfile
 from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from importlib.metadata import entry_points
+from importlib.metadata import entry_points, version
 from pathlib import Path, PurePosixPath
 from typing import Self
 
@@ -56,6 +56,7 @@ _AGENT_EXPORT_DEFAULTS: dict[str, str] = {
 }
 _CME_LOCKFILE_NAME = "confluence-lock.json"
 _CA_BUNDLE_VARIABLE = "CME_CONNECTION_CONFIG__CA_BUNDLE"
+_HTTP_ERROR_RE = re.compile(r"^HTTP \d{3} for \S+$", re.MULTILINE)  # written by `run_cme.py`
 
 
 def resolve_cme_command(*, use_system_ca: bool) -> list[str]:
@@ -151,15 +152,40 @@ def _tail(text: str) -> str:
     return text.strip()[-_OUTPUT_TAIL_CHARS:]
 
 
+def _cause(completed: subprocess.CompletedProcess[str]) -> str:
+    """Return the text below the last box on stdout, which cme breaks into short lines.
+
+    After an error, the box is a traceback, and the cause is below it. The box has another corner
+    on Windows.
+    """
+    return _tail(" ".join(re.split("[╯┘]", completed.stdout)[-1].split()))
+
+
 def _error_text(completed: subprocess.CompletedProcess[str]) -> str:
     """Return the cause and the error of cme.
 
-    For each failed connection, cme writes "credentials are missing or invalid" on stderr. The
-    cause is on stdout, below a traceback in a box, and broken into short lines. The box has another
-    corner on Windows.
+    For each failed connection, cme writes "credentials are missing or invalid" on stderr.
     """
-    cause = " ".join(re.split("[╯┘]", completed.stdout)[-1].split())
-    return "; ".join(text for text in (_tail(cause), _tail(completed.stderr)) if text)
+    return "; ".join(text for text in (_cause(completed), _tail(completed.stderr)) if text)
+
+
+def _failure(completed: subprocess.CompletedProcess[str], what: str) -> ExportError:
+    """Return the error for a page that cme did not save, with the cause and what to do."""
+    error_text = _error_text(completed)
+    if "SSLCertVerificationError" in error_text:
+        own_variable = _CA_BUNDLE_VARIABLE if os.environ.get(_CA_BUNDLE_VARIABLE) else None
+        message = untrusted_certificate_message(error_text, own_variable=own_variable)
+        return ExportError(f"cannot run cme: {message}")
+    # cme can continue after an HTTP error, so only the last one counts, and the cause can differ.
+    http_errors = _HTTP_ERROR_RE.findall(completed.stderr)
+    if http_errors and http_errors[-1].startswith("HTTP 410 "):
+        advice = (
+            f"cme {version('confluence-markdown-exporter')} uses an address that Confluence "
+            f"removed ({http_errors[-1]}); a newer cme can work without it: "
+            "run 'uv tool upgrade docvendor'"
+        )
+        return ExportError("; ".join(text for text in (advice, _cause(completed)) if text))
+    return ExportError(f"{what}: {error_text or 'it gave no reason, --verbose shows its output'}")
 
 
 class _LockAttachment(BaseModel):
@@ -336,19 +362,14 @@ class CmeExporter:
             logger.debug("cme stdout:\n%s", completed.stdout)
         if completed.stderr:
             logger.debug("cme stderr:\n%s", completed.stderr)
-        error_text = _error_text(completed)
         markdown_file = staging_dir / page_template
         if completed.returncode != 0 and not (
             # cme 5.10 and later exits 1 for a missing attachment, after it saved the page.
             markdown_file.is_file() and _missing_attachments(staging_dir, assets_prefix)
         ):
-            if "SSLCertVerificationError" in error_text:
-                own_variable = _CA_BUNDLE_VARIABLE if os.environ.get(_CA_BUNDLE_VARIABLE) else None
-                message = untrusted_certificate_message(error_text, own_variable=own_variable)
-                raise ExportError(f"cannot run cme: {message}")
-            raise ExportError(f"cme exited with code {completed.returncode}: {error_text}")
+            raise _failure(completed, f"cme exited with code {completed.returncode}")
         if not markdown_file.is_file():
-            raise ExportError(f"cme finished but did not create {page_template}: {error_text}")
+            raise _failure(completed, f"cme finished but did not create {page_template}")
         assets_dir = staging_dir / assets_prefix
         if (
             self._fail_on_missing_attachments

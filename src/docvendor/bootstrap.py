@@ -16,7 +16,9 @@ from urllib.parse import SplitResult, parse_qsl, urlsplit
 from docvendor.adapters.conversion_report import ConversionReportProcessor
 from docvendor.adapters.filesystem import (
     LocalDocumentWriter,
+    app_data_folder,
     atomic_write_bytes,
+    flat_name,
     is_file,
     swap_outputs,
 )
@@ -34,10 +36,12 @@ from docvendor.adapters.sources.azure_devops.source import (
     check_azure_devops_connection,
     create_azure_devops_source,
 )
+from docvendor.adapters.sources.azure_devops.url_parser import parse_repo_file_url
 from docvendor.adapters.sources.confluence.source import (
     check_confluence_connection,
     create_confluence_source,
 )
+from docvendor.adapters.sources.confluence.url_parser import page_name, parse_page_url
 from docvendor.adapters.sources.local.office import (
     OFFICE_SUFFIXES,
     OfficeFileSource,
@@ -543,15 +547,15 @@ def _checked_source_url(source_url: str | None) -> str:
     return source_url
 
 
-def _file_entry(options: FetchOptions) -> DocumentEntry:
-    path = Path(options.target)
+def _file_entry(target: str, source_url: str | None) -> DocumentEntry:
+    path = Path(target)
     if not is_file(path):
         raise ConfigurationError(f"File not found: {path}")
     if path.suffix.lower() not in OFFICE_SUFFIXES:
         raise ConfigurationError(
             f"Cannot convert '{path.suffix}' files; use {', '.join(sorted(OFFICE_SUFFIXES))}"
         )
-    return DocumentEntry(SourceKind.LOCAL, _checked_source_url(options.source_url), _FETCHED_FILE)
+    return DocumentEntry(SourceKind.LOCAL, _checked_source_url(source_url), _FETCHED_FILE)
 
 
 def _require_own_organization() -> None:
@@ -588,12 +592,38 @@ def _url_entry(url: str) -> DocumentEntry:
     return DocumentEntry(SourceKind.AZURE_DEVOPS, url, _FETCHED_FILE)
 
 
-def _fetch_entry(options: FetchOptions) -> DocumentEntry:
-    if not options.target.lower().startswith(("http://", "https://")):
-        return _file_entry(options)
-    if options.source_url is not None:
+def _fetch_entry(target: str, source_url: str | None) -> DocumentEntry:
+    if not target.lower().startswith(("http://", "https://")):
+        return _file_entry(target, source_url)
+    if source_url is not None:
         raise ConfigurationError("--source-url is only for a downloaded file, not for a URL")
-    return _url_entry(options.target)
+    return _url_entry(target)
+
+
+def default_fetch_folder(target: str, source_url: str | None = None) -> Path:
+    """Return a folder for `run_fetch` when the user named none. Sends no request.
+
+    The name comes from the address, not from the title at the source. Its last part stands for
+    the document, so a later fetch finds the earlier result, also with a new title or file name.
+    """
+    entry = _fetch_entry(target, source_url)
+    match entry.source:
+        case SourceKind.LOCAL:
+            name = flat_name(Path(target).stem, entry.url)
+        case SourceKind.AZURE_DEVOPS:
+            org_url = azure_devops_org_url()
+            name = parse_repo_file_url(entry.url, allowed_org_url=org_url).document_id
+        case SourceKind.CONFLUENCE:
+            page = parse_page_url(entry.url)
+            # Page ids and titles repeat between servers.
+            key = f"{urlsplit(entry.url).netloc.lower()}\0{page}"
+            name = flat_name(page_name(entry.url), key)
+    try:
+        folder = app_data_folder() / "fetched"
+    except RuntimeError as exc:  # for example a container with an unknown user
+        raise ConfigurationError(f"Name a folder for the result with --out: {exc}") from exc
+    earlier = sorted(folder.glob(f"*-{name.rpartition('-')[2]}"))
+    return earlier[0] if earlier else folder / name
 
 
 def _previous_fetch(out: Path, *, force: bool) -> tuple[str, SyncRecord] | None:
@@ -711,7 +741,7 @@ def run_fetch(options: FetchOptions) -> FetchReport:
 
     Raises ConfigurationError for user errors, and instead of replacing files without `force`.
     """
-    entry = _fetch_entry(options)
+    entry = _fetch_entry(options.target, options.source_url)
     previous = _previous_fetch(options.out, force=options.force)
     manifest = Manifest(
         entries=(entry,),

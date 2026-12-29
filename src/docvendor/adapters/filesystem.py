@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 import unicodedata
@@ -67,6 +68,18 @@ def flat_name(stem: str, key: str) -> str:
     slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", stem).strip("-") or "doc"
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:10]
     return f"{slug[:40]}-{digest}"
+
+
+def app_data_folder() -> Path:
+    """Return the folder for data of docvendor. On Windows, it stays on this computer."""
+    match sys.platform:
+        case "win32":
+            base = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
+        case "darwin":
+            base = Path.home() / "Library" / "Application Support"
+        case _:
+            base = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
+    return Path(base, "docvendor")
 
 
 def read_utf8(path: Path) -> str:

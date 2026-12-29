@@ -21,6 +21,7 @@ from docvendor.adapters.sources.confluence.cme_exporter import (
     CmeExporter,
     _check_attachments_downloaded,
     _error_text,
+    _failure,
     check_cme_starts,
     cme_config_file,
     resolve_cme_command,
@@ -246,7 +247,7 @@ def test_cme_exporter_nofile_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     staging.mkdir()
 
     exporter = CmeExporter([sys.executable, str(FAKE_CME)], cfg)
-    with pytest.raises(ExportError, match="did not create"):
+    with pytest.raises(ExportError, match=r"did not create 1\.md: .*no reason.*--verbose"):
         exporter.export(f"{BASE}/pages/1", "1", staging, PurePosixPath("assets/1"))
 
 
@@ -358,6 +359,15 @@ def test_the_cause_comes_before_the_error_of_cme(corner: str) -> None:
     stdout = f"╭──╮\n│ x = 1 │\n╰──{corner}\nConnectionError: refused\n   by the server\n"
     completed = subprocess.CompletedProcess(["cme"], 1, stdout, "Error: credentials\n")
     assert _error_text(completed) == "ConnectionError: refused by the server; Error: credentials"
+
+
+def test_the_advice_for_a_removed_address_keeps_the_other_cause() -> None:
+    """cme can go on after HTTP 410, and then stop for another reason."""
+    stdout = "╭──╮\n│ x = 1 │\n╰──╯\nOSError: No space left on device\n"
+    stderr = "HTTP 410 for /rest/api/space/ENG\nError: credentials\n"
+    message = str(_failure(subprocess.CompletedProcess(["cme"], 1, stdout, stderr), "cme failed"))
+    assert "uv tool upgrade docvendor" in message
+    assert message.endswith("OSError: No space left on device")
 
 
 def test_a_missing_cme_is_a_user_error(monkeypatch: pytest.MonkeyPatch) -> None:

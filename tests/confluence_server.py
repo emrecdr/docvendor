@@ -68,6 +68,7 @@ class ConfluenceServer(HTTPServer):
 
     def __init__(self, tls: ssl.SSLContext | None = None) -> None:
         super().__init__(("127.0.0.1", 0), _Handler)
+        self.errors: dict[str, int] = {}  # the HTTP status for each path that must fail
         self._scheme = "http" if tls is None else "https"
         if tls is not None:
             self.socket = tls.wrap_socket(self.socket, server_side=True)
@@ -88,6 +89,8 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         assert isinstance(self.server, ConfluenceServer)
         match urlsplit(self.path).path:
+            case path if path in self.server.errors:
+                self._send_json({"message": "not available"}, self.server.errors[path])
             case "/download/attachments/123/flow.png":
                 self._send(200, b"png", "image/png")
             case path if "/download" in path:  # cme tries a second address for a failed download

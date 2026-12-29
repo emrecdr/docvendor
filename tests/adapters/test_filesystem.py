@@ -10,6 +10,7 @@ import pytest
 
 from docvendor.adapters.filesystem import (
     LocalDocumentWriter,
+    app_data_folder,
     atomic_write_bytes,
     ensure_within_root,
     is_file,
@@ -456,3 +457,28 @@ def test_local_writer_remove_never_leaves_the_root(tmp_path: Path, path: str) ->
         LocalDocumentWriter(root).remove(PurePosixPath(path))
     assert (tmp_path / "a.md").is_file()
     assert root.is_dir()
+
+
+@pytest.mark.parametrize(
+    ("platform", "variable", "without_it"),
+    [
+        ("win32", "LOCALAPPDATA", "AppData/Local"),
+        ("darwin", None, "Library/Application Support"),
+        ("linux", "XDG_DATA_HOME", ".local/share"),
+    ],
+)
+def test_the_app_data_folder_of_each_system(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    variable: str | None,
+    without_it: str,
+) -> None:
+    monkeypatch.setattr("sys.platform", platform)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    for name in ("LOCALAPPDATA", "XDG_DATA_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    assert app_data_folder() == tmp_path / without_it / "docvendor"
+    if variable is not None:
+        monkeypatch.setenv(variable, str(tmp_path / "own"))
+        assert app_data_folder() == tmp_path / "own" / "docvendor"
