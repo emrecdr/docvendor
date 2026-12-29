@@ -581,7 +581,7 @@ From Python, call `run_status(StatusOptions((path,)))` from `docvendor.bootstrap
 | ------- | ------------------------------------------------------------------------------------------------------------------- |
 | `0`   | No document failed: all were created, updated, skipped, or drifted (`DRIFTED` changes the exit code only under `--check`), or `--doctor` passed |
 | `1`   | At least one document `FAILED` (also under `--dry-run` / `--check`, and in `status`), or a connection `FAILED` in `ping`; takes precedence over an index write failure (`2`) and over `3` |
-| `2`   | Configuration or pre-flight error (manifest, environment, metadata, missing `cme`/`az`, failed `--doctor`, or no entry matched `--source` / `--only`), `fetch` stopped instead of replacing a result, `status` found no `provenance.json`, `ping` found no address, or documents synced but `llms.txt`/`llms-full.txt` could not be written (the summary is still printed) |
+| `2`   | Configuration or pre-flight error (manifest, environment, metadata, missing `cme`/`az`, failed `--doctor`, or no entry matched `--source` / `--only`), `fetch` stopped instead of replacing a result or got no folder for it, `status` found no `provenance.json`, `ping` found no address, or documents synced but `llms.txt`/`llms-full.txt` could not be written (the summary is still printed) |
 | `3`   | `--check` detected upstream changes or local file drift, or `status` found an original that changed or is gone    |
 | `130` | Interrupted with `Ctrl+C` / `SIGTERM` (already-completed documents are saved)                                   |
 
