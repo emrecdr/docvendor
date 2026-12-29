@@ -374,6 +374,15 @@ def test_inline_code_in_a_table_of_a_slide_ends_in_its_cell(tmp_path: Path) -> N
     assert "`\\<img src=x>" in markdown
 
 
+LABEL_ID = "f42aa342-8706-4288-bd11-ebb85995028c"
+OLD_ID = "05e00237-919f-4fc7-9a8c-91282f710a99"
+LABEL_PROPERTIES = {
+    f"MSIP_Label_{LABEL_ID}_Enabled": "True",
+    f"MSIP_Label_{LABEL_ID}_Name": "Confidential",
+    f"MSIP_Label_{OLD_ID}_Enabled": "false",
+    f"MSIP_Label_{OLD_ID}_Name": "Public",
+    "Department": "IT",
+}
 PDF_FINDING = "Headings, lists and images of a PDF are not kept. Compare all pages."
 WHITE = "1 1 1 rg"
 AREA = "ET {} 60 700 200 40 re f BT /F1 12 Tf 72 720 Td"
@@ -438,16 +447,7 @@ def test_a_pdf_that_cannot_be_compared_is_reported(
 
 
 def test_the_sensitivity_label_of_a_pdf_is_reported(tmp_path: Path) -> None:
-    label = "MSIP_Label_0a1b2c3d-0000-0000-0000-000000000000"
-    old = label.replace("0a1b", "ffff")
-    properties = {
-        f"{label}_Enabled": "true",
-        f"{label}_Name": "Confidential",
-        f"{old}_Enabled": "false",
-        f"{old}_Name": "Public",
-        "Title": "Guide",
-    }
-    _, findings = _convert(make_pdf("text", properties=properties), ".pdf", tmp_path)
+    _, findings = _convert(make_pdf("text", properties=LABEL_PROPERTIES), ".pdf", tmp_path)
     assert findings == [
         "Sensitivity label of the file: `Confidential`. source.md does not have it.",
         PDF_FINDING,
@@ -507,10 +507,6 @@ def test_converter_that_cannot_start(tmp_path: Path, monkeypatch: pytest.MonkeyP
         source.export(ENTRY, source.fetch_remote(ENTRY), tmp_path, PREFIX)
 
 
-LABEL_ID = "f42aa342-8706-4288-bd11-ebb85995028c"
-OLD_ID = "05e00237-919f-4fc7-9a8c-91282f710a99"
-
-
 def _custom_properties(properties: dict[str, str]) -> str:
     items = "".join(
         f'<property name="{name}"><vt:lpwstr>{value}</vt:lpwstr></property>'
@@ -531,15 +527,7 @@ def _label_info(label_id: str, *, enabled: str = "1", removed: str = "0") -> str
     )
 
 
-NAMED = _custom_properties(
-    {
-        f"MSIP_Label_{LABEL_ID}_Enabled": "True",
-        f"MSIP_Label_{LABEL_ID}_Name": "Confidential",
-        f"MSIP_Label_{OLD_ID}_Enabled": "false",
-        f"MSIP_Label_{OLD_ID}_Name": "Public",
-        "Department": "IT",
-    }
-)
+NAMED = _custom_properties(LABEL_PROPERTIES)
 
 
 def _label_findings(folder: Path, suffix: str, parts: dict[str, str]) -> list[str]:

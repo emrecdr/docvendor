@@ -20,7 +20,7 @@ from pptx.chart.chart import Chart
 from docvendor.adapters.conversion_report import missing_words
 from docvendor.adapters.sources.local import office_archive
 from docvendor.adapters.sources.local.excel_sheets import convert_excel
-from docvendor.adapters.sources.local.pdf_checks import pdf_checks, pdf_text
+from docvendor.adapters.sources.local.pdf_checks import pdf_findings
 from docvendor.adapters.sources.local.powerpoint_checks import powerpoint_findings, with_typed_marks
 from docvendor.adapters.sources.local.word_repair import repair_word
 from docvendor.adapters.typed_marks import escape_typed_marks, mark_typed, restore_typed_marks
@@ -48,11 +48,16 @@ _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f]")
 _FORMULA_RE = re.compile(r"\$\$(?:\\.|[^$\\])+\$\$|\$(?:\\.|[^$\\\n])+\$")
 _NOTE_MARK_RE = re.compile(r"(<sup>)?\[\[(\d+)\]\]\(#(?:foot|end)note-[^()\n]*\)(?(1)</sup>)")
 _NOTE_MARK_BEFORE_RE = re.compile(r"\[\^\d+\](?=\()|^\[\^\d+\](?=:)", re.MULTILINE)
-_NOTE_RETURN_RE = re.compile(r" ?\[\u2191\]\(#(?:foot|end)note-ref-[^()\n]*\)")
-_LINK_TO_PLACE_RE = re.compile(r"(?<!!)\[((?:[^\[\]]|\[[^\[\]]*\](?:\([^()]*\))?)*)\]\(#[^()\n]*\)")
-_HEADING_RE = re.compile(r"^(?:\d+\. | {4})?#{1,6} ", re.MULTILINE)
-_TABLE_RE = re.compile(r"^.*\| --- \|", re.MULTILINE)
-_LINK_RE = re.compile(r"\]\((?!data:)|<(?:https?|file):")
+_NOTE_RETURN_RE = re.compile(r"(?:\n\n +| ?)\[\u2191\]\(#(?:foot|end)note-ref-[^()\n]*\)")
+# Without `+`, the time for a link with pictures doubles with each picture.
+_LINK_TO_PLACE_RE = re.compile(
+    r"(?<!!)\[((?:[^\[\]]++|\[[^\[\]]*+\](?:\([^()]*+\))?+)*+)\]\(#[^()\n]*\)"
+)
+_ELEMENTS = {
+    "Headings": re.compile(r"^(?:\[\^\d+\]: | {4})?#{1,6} ", re.MULTILINE),  # also in a note
+    "Tables": re.compile(r"^.*\| --- \|", re.MULTILINE),
+    "Links": re.compile(r"\]\((?!data:)|<(?:https?|file):"),
+}
 # What the converter added to the text of the file: an address, the mark of a note, a comment.
 _ADDED_RE = re.compile(r"(!\[[^\[\]]*)?\]\([^()\n]*\)|\[\^\d+\]|<!--.*?-->")
 _NOTE_INDENT = " " * 4  # of the second and each later line of a note
@@ -182,11 +187,8 @@ def _convert_word(data: bytes) -> tuple[str, list[Finding]]:
     lost_images = word.images - len(_DATA_URI_RE.findall(markdown))
     if lost_images > 0:
         findings.append(_check(f"Images that are not saved, such as linked ones: {lost_images}"))
-    for name, count, pattern in (
-        ("Headings", word.headings, _HEADING_RE),
-        ("Tables", word.tables, _TABLE_RE),
-        ("Links", word.links, _LINK_RE),
-    ):
+    for name, pattern in _ELEMENTS.items():
+        count = word.elements[name]
         if (converted := len(pattern.findall(markdown))) < count:
             findings.append(_check(f"{name}: {count} in the file, {converted} in source.md"))
     return markdown, findings + _missing_words(word.text, markdown)
@@ -213,10 +215,7 @@ def _convert_pdf(data: bytes) -> tuple[str, list[Finding]]:
     markdown = _to_markdown(data, ".pdf", PdfConverter())
     # The converter writes only the bars of its tables. A typed bar looks the same.
     markdown = "|".join(map(mark_typed, markdown.split("|")))
-    findings = [_check(text) for text in pdf_checks(data)]
+    findings, text = pdf_findings(data)
     if unreadable := markdown.count("(cid:"):
         findings.append(_check(f"Characters that cannot be read, shown as `(cid:`: {unreadable}"))
-    text = pdf_text(data)
-    if text is None:
-        findings.append(_check("The words of this PDF cannot be compared with source.md"))
-    return markdown, findings + _missing_words(text or "", markdown)
+    return markdown, findings + _missing_words(text, markdown)

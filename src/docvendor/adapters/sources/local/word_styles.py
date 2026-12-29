@@ -3,6 +3,7 @@
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import cache
 
 from lxml import etree
 
@@ -23,11 +24,16 @@ class ListItem:
 
 def property_value(element: etree._Element, path: str) -> str | None:
     """The value of a property such as `tcPr/gridSpan`. None when it is absent."""
-    found = element.find("/".join(f"{{*}}{name}" for name in path.split("/")))
-    return None if found is None else _attribute(found, "val")
+    found = element.find(_search_path(path))
+    return None if found is None else attribute(found, "val")
 
 
-def _attribute(element: etree._Element, name: str) -> str:
+@cache
+def _search_path(path: str) -> str:
+    return "/".join(f"{{*}}{name}" for name in path.split("/"))
+
+
+def attribute(element: etree._Element, name: str) -> str:
     return str(element.get(f"{{{etree.QName(element).namespace}}}{name}", ""))
 
 
@@ -37,7 +43,7 @@ def _number(value: str | None, default: int) -> int:
 
 def _by_id(root: etree._Element | None, name: str, key: str) -> dict[str | None, etree._Element]:
     items = () if root is None else root.iter(f"{{*}}{name}")
-    return {_attribute(item, key): item for item in items}
+    return {attribute(item, key): item for item in items}
 
 
 class WordStyles:
@@ -48,6 +54,9 @@ class WordStyles:
         self._lists = _by_id(numbering, "num", "numId")
         self._list_formats = _by_id(numbering, "abstractNum", "abstractNumId")
         self._values: dict[tuple[str | None, str], str | None] = {}
+        self._heading_levels: dict[str | None, int | None] = {}
+        self._last_paragraph: etree._Element | None = None
+        self._last_style: str | None = None
 
     def definitions(self, style_id: str | None) -> Iterator[etree._Element]:
         """The style and those that it is based on, the nearest first."""
@@ -69,16 +78,32 @@ class WordStyles:
         value = property_value(run, path)
         if value is None:
             value = self._find(property_value(run, "rPr/rStyle"), path)
-        if value is None and (paragraph := next(run.iterancestors("{*}p"), None)) is not None:
-            value = self._find(property_value(paragraph, "pPr/pStyle"), path)
+        if value is None:
+            value = self._find(self._paragraph_style(run), path)
         return value
+
+    def _paragraph_style(self, run: etree._Element) -> str | None:
+        """The runs of a paragraph come one after the other, and there can be thousands."""
+        paragraph = next(run.iterancestors("{*}p"), None)
+        if paragraph is not self._last_paragraph:
+            self._last_paragraph = paragraph
+            self._last_style = (
+                None if paragraph is None else property_value(paragraph, "pPr/pStyle")
+            )
+        return self._last_style
 
     def is_hidden(self, run: etree._Element) -> bool:
         hidden = self.run_value(run, "vanish")
         return hidden is not None and hidden not in _OFF
 
     def heading_level(self, paragraph: etree._Element) -> int | None:
-        for style in self.definitions(property_value(paragraph, "pPr/pStyle")):
+        style_id = property_value(paragraph, "pPr/pStyle")
+        if style_id not in self._heading_levels:
+            self._heading_levels[style_id] = self._find_heading_level(style_id)
+        return self._heading_levels[style_id]
+
+    def _find_heading_level(self, style_id: str | None) -> int | None:
+        for style in self.definitions(style_id):
             name = (property_value(style, "name") or "").lower()
             if name == "title":
                 return 1
@@ -99,12 +124,12 @@ class WordStyles:
         path = "pPr/numPr/ilvl"
         level = property_value(paragraph, path) or self._find(style, path) or "0"
         for item in list_format.iter("{*}lvl"):
-            if _attribute(item, "ilvl") != level:
+            if attribute(item, "ilvl") != level:
                 continue
             kind = property_value(item, "numFmt") or "decimal"
             label = property_value(item, "lvlText") or ""
             restarts = {
-                _attribute(override, "ilvl"): property_value(override, "startOverride")
+                attribute(override, "ilvl"): property_value(override, "startOverride")
                 for override in found.iter("{*}lvlOverride")
                 if override.find("{*}startOverride") is not None
             }

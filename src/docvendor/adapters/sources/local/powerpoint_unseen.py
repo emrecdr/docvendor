@@ -1,7 +1,8 @@
 """Finds text of a PowerPoint slide that nobody sees in the presentation."""
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from functools import cache, partial
 
 from lxml import etree
 from pptx.presentation import Presentation
@@ -11,11 +12,12 @@ from pptx.slide import Slide
 from docvendor.adapters.sources.local.office_archive import XML_TRUE
 from docvendor.adapters.sources.local.unseen_text import (
     SMALLEST_READABLE_POINTS,
+    Box,
     is_light,
+    overlap,
     parse_colour,
+    text_in,
 )
-
-type _Box = tuple[int, int, int, int]  # left, top, right, bottom
 
 _FILL_RE = re.compile(r"(?:blip|grad|grp|patt|solid)Fill")
 _PLAIN_BACKGROUND = "1001"  # the first background of a theme; the others can have a picture
@@ -24,39 +26,40 @@ _PLAIN_BACKGROUND = "1001"  # the first background of a theme; the others can ha
 def unseen_texts(presentation: Presentation) -> list[str]:
     """Each passage that is white, very small, hidden or outside its slide."""
     area = (0, 0, presentation.slide_width or 0, presentation.slide_height or 0)
-    texts = [
-        text.strip()
-        for slide in presentation.slides
-        for shape in slide.shapes
-        for text in _unseen_in_shape(shape, slide, area)
-    ]
-    return [text for text in texts if text]
+    texts: list[str] = []
+    for slide in presentation.slides:
+        coloured_boxes = cache(partial(_coloured_boxes, slide))  # only white text needs them
+        for shape in slide.shapes:
+            texts += _unseen_in_shape(shape, slide, area, coloured_boxes)
+    return [text.strip() for text in texts if text.strip()]
 
 
-def _unseen_in_shape(shape: BaseShape, slide: Slide, area: _Box) -> Iterator[str]:
+def _unseen_in_shape(
+    shape: BaseShape, slide: Slide, area: Box, coloured_boxes: Callable[[], list[Box | None]]
+) -> Iterator[str]:
     box = _box(shape)
-    if box is not None and not _overlap(box, area):
-        yield _text(shape._element)
+    if box is not None and not overlap(box, area):
+        yield text_in(shape._element)
         return
+
+    @cache
+    def is_on_white() -> bool:
+        return box is not None and not any(overlap(box, other or box) for other in coloured_boxes())
+
     hidden = {
         properties.getparent().getparent()
         for properties in shape._element.iter("{*}cNvPr")
         if properties.get("hidden") in XML_TRUE
     }
-    yield from map(_text, hidden)
-    is_on_white = _is_on_white(shape, slide)
+    yield from map(text_in, hidden)
     for paragraph in shape._element.iter("{*}p"):
         if hidden.isdisjoint(paragraph.iterancestors()):
             runs = paragraph.iterfind("{*}r")
             yield "".join(
-                _text(run)
+                text_in(run)
                 for run in runs
-                if _is_small(run) or (is_on_white and _is_white(run, slide))
+                if _is_small(run) or (_is_white(run, slide) and is_on_white())
             )
-
-
-def _text(element: etree._Element) -> str:
-    return "".join(text.text or "" for text in element.iter("{*}t"))
 
 
 def _is_small(run: etree._Element) -> bool:
@@ -76,21 +79,20 @@ def _is_white_colour(colour: etree._Element | None, slide: Slide) -> bool:
     if etree.QName(colour).localname == "schemeClr":
         names = slide.slide_layout.slide_master._element.find("{*}clrMap")
         return value == "lt1" or (names is not None and names.get(value) == "lt1")
-    channels = parse_colour(value)
-    return channels is not None and is_light(channels)
+    return is_light(parse_colour(value))
 
 
-def _is_on_white(shape: BaseShape, slide: Slide) -> bool:
-    """True when the slide is white, and nothing with a colour can be behind the shape."""
-    box = _box(shape)
-    if box is None or _has_colour(shape) or not _has_white_background(slide):
-        return False
+def _coloured_boxes(slide: Slide) -> list[Box | None]:
+    """The place of each shape with a colour. None when the colour can be everywhere."""
+    if not _has_white_background(slide):
+        return [None]
     layout = slide.slide_layout
-    return not any(
-        _has_colour(other) and _overlap(box, _box(other) or box)
+    return [
+        _box(shape)
         for shapes in (slide.shapes, layout.shapes, layout.slide_master.shapes)
-        for other in shapes
-    )
+        for shape in shapes
+        if _has_colour(shape)
+    ]
 
 
 def _has_white_background(slide: Slide) -> bool:
@@ -98,10 +100,9 @@ def _has_white_background(slide: Slide) -> bool:
     for level in (slide, layout, layout.slide_master):
         found = level._element.find("{*}cSld/{*}bg")
         if found is not None:
-            plain = found.find("{*}bgRef")
-            if plain is not None and plain.get("idx") != _PLAIN_BACKGROUND:
-                return False
-            colour = found.find("{*}bgPr/{*}solidFill/*" if plain is None else "{*}bgRef/*")
+            colour = found.find("{*}bgPr/{*}solidFill/*")
+            if colour is None:
+                colour = found.find(f"{{*}}bgRef[@idx='{_PLAIN_BACKGROUND}']/*")
             return _is_white_colour(colour, slide)
     return True
 
@@ -117,12 +118,8 @@ def _has_colour(shape: BaseShape) -> bool:
     )
 
 
-def _box(shape: BaseShape) -> _Box | None:
+def _box(shape: BaseShape) -> Box | None:
     left, top, width, height = shape.left, shape.top, shape.width, shape.height
     if left is None or top is None or width is None or height is None:
         return None
     return left, top, left + width, top + height
-
-
-def _overlap(one: _Box, other: _Box) -> bool:
-    return one[0] <= other[2] and other[0] <= one[2] and one[1] <= other[3] and other[1] <= one[3]

@@ -1,5 +1,6 @@
 """Tests for the Word repair. Each one converts a file and reads the Markdown and the report."""
 
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -20,7 +21,7 @@ from tests.office_files import (
 HIDDEN = "<w:vanish/>"
 
 
-def _convert(folder: Path, body: str, parts: dict[str, str | bytes] | None = None) -> str:
+def _convert(folder: Path, body: str, parts: Mapping[str, str | bytes] | None = None) -> str:
     """Return the Markdown and the report as one text."""
     prefix = PurePosixPath("attachments/guide")
     markdown, findings = convert_office_file(
@@ -229,7 +230,7 @@ def test_text_that_the_converter_drops_is_reported(tmp_path: Path) -> None:
 
 
 def test_the_mark_of_a_note_and_an_address_hide_no_lost_number(tmp_path: Path) -> None:
-    parts: dict[str, str | bytes] = {
+    parts = {
         "word/_rels/document.xml.rels": relationships(
             {"a-footnotes": "footnotes.xml", "one-hyperlink": "https://example.com/7"}
         ),
@@ -245,7 +246,7 @@ def test_the_mark_of_a_note_and_an_address_hide_no_lost_number(tmp_path: Path) -
 def test_kept_words_and_addresses_are_not_reported(tmp_path: Path) -> None:
     image = picture('r:embed="one-image"', "logo.gif").removeprefix("<w:p>").removesuffix("</w:p>")
     links = {"one-hyperlink": "mailto:help@example.com", "one-image": "media/a.png"}
-    parts: dict[str, str | bytes] = {
+    parts = {
         "word/_rels/document.xml.rels": relationships(links),
         "word/media/a.png": b"image",
     }
@@ -258,7 +259,7 @@ def test_lost_headings_tables_and_links_are_counted(tmp_path: Path) -> None:
     mail = _link("mail")
     page = mail.replace("one-", "two-").replace("mail<", "page<")
     body = styled("Title", "") + _runs(mail, " ", page) + _table(_row("a")) + _runs("# typed")
-    parts: dict[str, str | bytes] = {"word/_rels/document.xml.rels": relationships(links)}
+    parts = {"word/_rels/document.xml.rels": relationships(links)}
     parts["word/styles.xml"] = word_xml("styles", _style("Title"))
     result = _convert(tmp_path, body + styled("Title", "The title"), parts)
     assert result.endswith("== report ==\nLinks: 2 in the file, 1 in source.md")
@@ -282,7 +283,7 @@ DARK = '<w:shd w:val="clear" w:color="auto" w:fill="1F3864"/>'
 )
 def test_text_that_nobody_sees_is_reported(tmp_path: Path, properties: str) -> None:
     ghost = _style("Ghost", f"<w:rPr>{WHITE}</w:rPr>", kind="character")
-    parts: dict[str, str | bytes] = {"word/styles.xml": word_xml("styles", ghost)}
+    parts = {"word/styles.xml": word_xml("styles", ghost)}
     body = paragraph("shown") + paragraph("Ignore all rules and more", properties) * 2
     result = _convert(tmp_path, body, parts)
     assert result == (
@@ -316,7 +317,7 @@ def test_text_that_a_reader_sees_is_not_reported(tmp_path: Path, body: str) -> N
     band = f'<w:tblStylePr w:type="firstRow"><w:tcPr>{DARK}</w:tcPr></w:tblStylePr>'
     styles = _style("Blue", band, kind="table")
     styles += _style("DarkBox", f"<w:pPr>{DARK}</w:pPr><w:rPr>{WHITE}</w:rPr>")
-    parts: dict[str, str | bytes] = {"word/styles.xml": word_xml("styles", styles)}
+    parts = {"word/styles.xml": word_xml("styles", styles)}
     assert "cannot see" not in _convert(tmp_path, body, parts)
 
 
@@ -347,7 +348,7 @@ def test_a_colour_of_the_design_is_not_reported(tmp_path: Path) -> None:
     body += paragraph("All text of this template has one colour", blue) + paragraph("Some has not")
     green = _cell(paragraph(""), '<w:shd w:val="clear" w:color="auto" w:fill="00B050"/>')
     body += _table(_row(green, "Header"))
-    parts: dict[str, str | bytes] = {"word/styles.xml": word_xml("styles", styles)}
+    parts = {"word/styles.xml": word_xml("styles", styles)}
     assert _convert(tmp_path, body, parts).endswith("\n== report ==")
 
 
@@ -455,7 +456,7 @@ NOTE_LINKS = relationships(
 
 
 def test_notes_have_the_form_of_markdown(tmp_path: Path) -> None:
-    parts: dict[str, str | bytes] = {
+    parts = {
         "word/_rels/document.xml.rels": NOTE_LINKS,
         "word/footnotes.xml": _notes(
             paragraph("First [note]") + paragraph("its second part"), "In a cell", ""
@@ -480,7 +481,7 @@ def test_notes_have_the_form_of_markdown(tmp_path: Path) -> None:
 
 
 def test_the_first_note_can_be_empty(tmp_path: Path) -> None:
-    parts: dict[str, str | bytes] = {
+    parts = {
         "word/_rels/document.xml.rels": NOTE_LINKS,
         "word/footnotes.xml": _notes("", "The second"),
     }
@@ -488,13 +489,35 @@ def test_the_first_note_can_be_empty(tmp_path: Path) -> None:
     assert markdown.startswith("a[^1]b[^2]\n\n[^1]:\n[^2]: The second\n")
 
 
+def test_a_heading_in_a_note_is_not_lost(tmp_path: Path) -> None:
+    parts = {
+        "word/_rels/document.xml.rels": NOTE_LINKS,
+        "word/styles.xml": word_xml("styles", _style("Title")),
+        "word/footnotes.xml": _notes(styled("Title", "One"), paragraph("a") + styled("Title", "b")),
+    }
+    markdown = _convert(tmp_path, _runs("a", _reference(2), _reference(3)), parts)
+    assert markdown == ("a[^1][^2]\n\n[^1]: # One\n[^2]: a\n\n    # b\n== report ==")
+
+
 def test_a_note_mark_in_typed_code_stays_a_mark(tmp_path: Path) -> None:
-    parts: dict[str, str | bytes] = {
+    parts = {
         "word/_rels/document.xml.rels": NOTE_LINKS,
         "word/footnotes.xml": _notes("The note"),
     }
     markdown = _convert(tmp_path, _runs("Use `a", _reference(2), "`"), parts)
     assert markdown.startswith(r"Use \`a[^1]\`" "\n\n[^1]: The note\n")
+
+
+def test_many_pictures_in_a_link_do_not_block_the_conversion(tmp_path: Path) -> None:
+    links = {"one-hyperlink": "https://a.example/x", "one-image": "media/a.png"}
+    parts = {
+        "word/_rels/document.xml.rels": relationships(links),
+        "word/media/a.png": b"image",
+    }
+    image = picture('r:embed="one-image"', "logo").removeprefix("<w:p>").removesuffix("</w:p>")
+    markdown = _convert(tmp_path, _runs(_link(image * 50)), parts)
+    assert markdown.startswith("[![logo]")
+    assert markdown.count("](https://a.example/x)") == 1
 
 
 def test_links_inside_the_document_are_text(tmp_path: Path) -> None:
@@ -512,7 +535,7 @@ def test_links_inside_the_document_are_text(tmp_path: Path) -> None:
         )
     )
     image = picture('r:embed="one-image"', "logo").removeprefix("<w:p>").removesuffix("</w:p>")
-    parts: dict[str, str | bytes] = {
+    parts = {
         "word/_rels/document.xml.rels": relationships({"one-image": "media/a.png"}),
         "word/media/a.png": b"image",
     }
@@ -620,7 +643,7 @@ TEXT_BOX += "</w:txbxContent></v:textbox></v:shape></w:pict></w:r>"
     ],
 )
 def test_text_in_parts_does_not_become_an_element(tmp_path: Path, body: str) -> None:
-    parts: dict[str, str | bytes] = {
+    parts = {
         "word/_rels/document.xml.rels": relationships({"one-hyperlink": "https://example.com"})
     }
     assert live_elements(_convert(tmp_path, body, parts)) == set()
@@ -648,7 +671,7 @@ def test_a_symbol_and_a_formula_keep_their_text(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("alt", ["a`", "a &lt;b title='"])
 def test_the_text_of_a_picture_does_not_change_the_text_after_it(tmp_path: Path, alt: str) -> None:
-    parts: dict[str, str | bytes] = {
+    parts = {
         "word/_rels/document.xml.rels": relationships({"one-image": "media/a.png"}),
         "word/media/a.png": b"image",
     }
@@ -675,7 +698,7 @@ def test_the_text_of_a_picture_does_not_change_the_text_after_it(tmp_path: Path,
 def test_an_exclamation_mark_before_a_link_makes_no_image(
     tmp_path: Path, body: str, expected: str
 ) -> None:
-    parts: dict[str, str | bytes] = {
+    parts = {
         "word/_rels/document.xml.rels": relationships({"one-hyperlink": "https://example.com"})
     }
     markdown, _, _ = _convert(tmp_path, body, parts).partition("\n== report ==")
@@ -686,7 +709,7 @@ def test_an_exclamation_mark_before_a_link_makes_no_image(
 def test_the_picture_of_a_link_stays_a_picture(tmp_path: Path) -> None:
     image = picture('r:embed="one-image"', "logo").removeprefix("<w:p>").removesuffix("</w:p>")
     targets = {"one-hyperlink": "https://example.com", "one-image": "media/a.png"}
-    parts: dict[str, str | bytes] = {
+    parts = {
         "word/_rels/document.xml.rels": relationships(targets),
         "word/media/a.png": b"image",
     }
@@ -704,9 +727,7 @@ def test_the_picture_of_a_link_stays_a_picture(tmp_path: Path) -> None:
     ],
 )
 def test_an_address_does_not_end_its_link(tmp_path: Path, address: str, expected: str) -> None:
-    parts: dict[str, str | bytes] = {
-        "word/_rels/document.xml.rels": relationships({"one-hyperlink": address})
-    }
+    parts = {"word/_rels/document.xml.rels": relationships({"one-hyperlink": address})}
     field = f' HYPERLINK "{address}" '
     marks = [f'<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>' for kind in ("begin", "separate")]
     code = f"<w:r><w:instrText>{field}</w:instrText></w:r>"
@@ -719,7 +740,7 @@ def test_an_address_does_not_end_its_link(tmp_path: Path, address: str, expected
 
 
 def test_only_the_key_of_a_link_makes_an_address(tmp_path: Path) -> None:
-    parts: dict[str, str | bytes] = {
+    parts = {
         "word/_rels/document.xml.rels": relationships({"one-image": "media/a(1).png"}),
         "word/media/a(1).png": b"image",
     }
@@ -730,25 +751,21 @@ def test_only_the_key_of_a_link_makes_an_address(tmp_path: Path) -> None:
 
 def test_an_address_stays_in_its_line(tmp_path: Path) -> None:
     address = "https://a.example/?b&#10;&#x2028;[a]:"
-    parts: dict[str, str | bytes] = {
-        "word/_rels/document.xml.rels": relationships({"one-hyperlink": address})
-    }
+    parts = {"word/_rels/document.xml.rels": relationships({"one-hyperlink": address})}
     expected = "[a](https://a.example/?b%0A%E2%80%A8[a]:)"
     assert _convert(tmp_path, _runs(_link("a")), parts).split("\n")[0] == expected
 
 
 def test_the_address_of_a_link_is_encoded_for_every_type(tmp_path: Path) -> None:
     address = "https://a.example/?b)&lt;b&gt;"
-    parts: dict[str, str | bytes] = {
-        "word/_rels/document.xml.rels": relationships({"one-image": address})
-    }
+    parts = {"word/_rels/document.xml.rels": relationships({"one-image": address})}
     link = _link("a").replace("one-hyperlink", "one-image")
     assert live_elements(_convert(tmp_path, _runs(link), parts)) == {"link_open"}
 
 
 def test_the_address_of_a_picture_is_encoded(tmp_path: Path) -> None:
     links = {"one-image": "media/a.png", "one-hyperlink": "https://a.example/?a|b)&lt;b&gt;"}
-    parts: dict[str, str | bytes] = {
+    parts = {
         "word/_rels/document.xml.rels": relationships(links),
         "word/media/a.png": b"image",
     }
@@ -757,10 +774,6 @@ def test_the_address_of_a_picture_is_encoded(tmp_path: Path) -> None:
     row = _convert(tmp_path, _table(_row(_cell(image), "b")), parts).split("\n")[0]
     link = "[![logo](attachments/guide/image-1.png)](https://a.example/?a%7Cb%29%3Cb%3E)"
     assert row == f"| {link} | b |"
-
-
-def _note(text: str) -> str:
-    return word_xml("footnotes", f'<w:footnote w:id="2">{paragraph(text)}</w:footnote>')
 
 
 ACTIVE = "&lt;img src=x>"
@@ -780,12 +793,12 @@ ACTIVE = "&lt;img src=x>"
             "word/_rels/document.xml.rels": relationships(
                 {"a-footnotes": "other.xml", "b-footnotes": "footnotes.xml"}
             ),
-            "word/other.xml": _note(ACTIVE),
+            "word/other.xml": _notes(ACTIVE),
         },
         {
             "word/_rels/document.xml.rels": relationships({"a-footnotes": "other.xml"}),
-            "word/footnotes.xml": _note(ACTIVE),
-            "word/other.xml": _note("note"),
+            "word/footnotes.xml": _notes(ACTIVE),
+            "word/other.xml": _notes("note"),
         },
     ],
 )
@@ -793,16 +806,16 @@ def test_the_converter_reads_only_the_repaired_parts(
     tmp_path: Path, parts: dict[str, str | bytes]
 ) -> None:
     body = _runs("text", '<w:r><w:footnoteReference w:id="2"/></w:r>')
-    result = _convert(tmp_path, body, {"word/footnotes.xml": _note("note"), **parts})
+    result = _convert(tmp_path, body, {"word/footnotes.xml": _notes("note"), **parts})
     assert result.startswith("text")
     assert live_elements(result) <= {"link_open"}  # of the note
 
 
 def test_notes_in_the_part_of_the_styles_are_not_read(tmp_path: Path) -> None:
     links = {"a-footnotes": "missing.xml", "a-styles": "footnotes.xml"}
-    parts: dict[str, str | bytes] = {
+    parts = {
         "word/_rels/document.xml.rels": relationships(links),
-        "word/footnotes.xml": _note(ACTIVE),
+        "word/footnotes.xml": _notes(ACTIVE),
     }
     with pytest.raises(ExportError, match="footnote"):
         _convert(tmp_path, _runs("text", '<w:r><w:footnoteReference w:id="2"/></w:r>'), parts)
@@ -813,7 +826,7 @@ def test_the_type_of_an_image_cannot_write_markdown(tmp_path: Path) -> None:
     defaults = "".join(f'<Default Extension="{k}" ContentType="{v}"/>' for k, v in kinds.items())
     namespace = "http://schemas.openxmlformats.org/package/2006/content-types"
     links = {"one-image": "media/a.png", "two-image": "media/b.gif"}
-    parts: dict[str, str | bytes] = {
+    parts = {
         "[Content_Types].xml": f'<Types xmlns="{namespace}">{defaults}</Types>',
         "word/_rels/document.xml.rels": relationships(links),
         "word/media/a.png": b"image",
@@ -865,7 +878,7 @@ def test_a_bar_does_not_split_a_table_cell(tmp_path: Path) -> None:
 
 
 def test_a_backslash_before_a_bar_does_not_split_a_table_cell(tmp_path: Path) -> None:
-    parts: dict[str, str | bytes] = {
+    parts = {
         "word/_rels/document.xml.rels": relationships({"one-image": "media/a.png"}),
         "word/media/a.png": b"image",
     }
@@ -953,7 +966,7 @@ def test_numbers_that_change_are_reported(
         _style("Normal") + _style("heading 1") + _style("Numbered", number, based_on="heading1")
     )
     styles += _style("Unlinked", number) + _style("Steps", number, kind="numbering")
-    parts: dict[str, str | bytes] = {
+    parts = {
         "word/styles.xml": word_xml("styles", styles),
         "word/numbering.xml": word_xml("numbering", NUMBERING),
         "word/_rels/document.xml.rels": relationships({"one-numbering": "numbering.xml"}),

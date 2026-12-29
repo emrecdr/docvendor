@@ -6,6 +6,9 @@ Such text can be an instruction for an AI agent. Nobody can see that in source.m
 import re
 from collections.abc import Sequence
 
+from lxml import etree
+
+type Box = tuple[float, float, float, float]  # left, top, right, bottom
 type Colour = tuple[float, ...]  # red, green and blue, each between 0 and 1
 
 EXAMPLE_LENGTH = 40
@@ -19,12 +22,21 @@ def parse_colour(value: str | None) -> Colour | None:
     """The colour of a value such as `FF0000`. None for all others, such as `auto`."""
     if value is None or not _COLOUR_RE.fullmatch(value):
         return None
-    return tuple(int(value[start : start + 2], 16) / 255 for start in (0, 2, 4))
+    return tuple(channel / 255 for channel in bytes.fromhex(value))
 
 
-def is_light(colour: Colour) -> bool:
-    """True for white and almost white."""
-    return min(colour) >= _LIGHTEST
+def is_light(colour: Colour | None) -> bool:
+    """True for white and almost white, but not for a colour that is not known."""
+    return colour is not None and min(colour) >= _LIGHTEST
+
+
+def overlap(one: Box, other: Box) -> bool:
+    return one[0] <= other[2] and other[0] <= one[2] and one[1] <= other[3] and other[1] <= one[3]
+
+
+def text_in(element: etree._Element) -> str:
+    """The text of a part of a Word or PowerPoint file."""
+    return "".join(text.text or "" for text in element.iter("{*}t"))
 
 
 def unseen_text_checks(texts: Sequence[str], reason: str) -> list[str]:

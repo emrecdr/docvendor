@@ -3,7 +3,8 @@
 import io
 import re
 import zipfile
-from collections.abc import Iterable, Mapping
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -23,6 +24,7 @@ from docvendor.adapters.sources.local.office_archive import (
     sensitivity_labels,
     unconverted_objects,
 )
+from docvendor.adapters.sources.local.unseen_text import EXAMPLE_LENGTH
 from docvendor.adapters.sources.local.word_colours import WordColours
 from docvendor.adapters.sources.local.word_styles import WordStyles, property_value
 from docvendor.adapters.typed_marks import (
@@ -37,7 +39,6 @@ from docvendor.domain.models import Finding, FindingKind
 _MAX_COLUMNS = 63  # the limit of Word
 _MAX_HEADING_LEVEL = 6  # the limit of Markdown
 _CELL_SEPARATOR = " / "
-_EXAMPLE_LENGTH = 40
 _ADDRESS_TABLE = str.maketrans({mark: quote(mark) for mark in "()<>`|\r\n\u2028\u2029"})
 _SYMBOL_MARKS = frozenset("!#%&()*+,./:;<=>?[]_{|}~")  # the same in the font Symbol and in ASCII
 _HEADING_ID_RE = re.compile(r"Heading[1-6]")  # the converter makes a heading of these
@@ -73,9 +74,7 @@ class RepairedWord:
     text: str  # source.md should contain each word of it
     formulas: int
     images: int
-    headings: int
-    tables: int
-    links: int  # to an address outside the document
+    elements: Counter[str]  # source.md should have as many headings, tables and links
 
 
 class _Part:
@@ -127,26 +126,24 @@ class _Part:
     def count_images(self) -> int:
         return sum(1 for _ in self.root.iter("{*}blip", "{*}imagedata"))
 
-    def count_headings(self) -> int:
+    def count_elements(self, targets: Mapping[str, tuple[str, str]]) -> Counter[str]:
         """After `name_headings`."""
-        names = (
-            property_value(paragraph, "pPr/pStyle")
-            for paragraph in self._all("p")
-            if _has_text(paragraph)
-        )
-        return sum(
-            name is not None and _HEADING_ID_RE.fullmatch(name) is not None for name in names
+        return Counter(
+            Headings=sum(
+                _has_text(paragraph)
+                and _HEADING_ID_RE.fullmatch(property_value(paragraph, "pPr/pStyle") or "")
+                is not None
+                for paragraph in self._all("p")
+            ),
+            Tables=sum(1 for table in self._all("tbl") if self._own(table, "tr")),
+            Links=self._count_links(targets),
         )
 
-    def count_tables(self) -> int:
-        return sum(1 for table in self._all("tbl") if self._own(table, "tr"))
-
-    def count_links(self, targets: Mapping[str, tuple[str, str]]) -> int:
+    def _count_links(self, targets: Mapping[str, tuple[str, str]]) -> int:
         """Without those whose text shows the address: a mail address is normal text then."""
         count = 0
         for link in self._all("hyperlink"):
-            ids = (key for name, key in link.attrib.items() if etree.QName(name).localname == "id")
-            _, target = targets.get(str(next(ids, "")), ("", ""))
+            _, target = targets.get(next(_link_ids(link), ""), ("", ""))
             text = restore_typed_marks(self._text_in(link))
             shows_mail = target.startswith("mailto:") and target.removeprefix("mailto:") in text
             count += bool(text and target) and not shows_mail
@@ -234,7 +231,7 @@ class _Part:
             row = next(paragraph.iterancestors(f"{self._w}tr"), None)
             example = text or ("" if row is None else self._text_in(row))
             if is_changed and example:
-                changed.append(example[:_EXAMPLE_LENGTH])
+                changed.append(example[:EXAMPLE_LENGTH])
         return changed
 
     def _is_dropped(self, paragraph: etree._Element) -> bool:
@@ -301,12 +298,7 @@ class _Part:
         """The links of this part, with an encoded address for each hyperlink."""
         # The converter does not look at the type of a link, and the type can be wrong.
         hyperlinks = self.root.iter("{*}hyperlink", "{*}hlinkClick")  # the second one of a picture
-        used = {
-            key
-            for link in hyperlinks
-            for name, key in link.attrib.items()
-            if etree.QName(name).localname == "id"
-        }
+        used = {key for link in hyperlinks for key in _link_ids(link)}
         found = [] if links is None else list(links.iter("{*}Relationship"))
         for link in found:
             if link.get("Id") in used:
@@ -484,10 +476,16 @@ def _link_list(names: Mapping[str, str], links: Iterable[etree._Element]) -> etr
     )
 
 
-def _repair_parts(parts: Iterable[_Part], colours: WordColours) -> list[Finding]:
+def _link_ids(link: etree._Element) -> Iterator[str]:
+    """The id of the address. The namespace differs between the two Word formats."""
+    return (str(key) for name, key in link.attrib.items() if etree.QName(name).localname == "id")
+
+
+def _repair_parts(parts: Iterable[_Part], styles: WordStyles) -> list[Finding]:
     """Repair the parts in place. The order matters: later steps see the repaired text."""
     inserted = deleted = hidden = nested = merged = 0
     numbers: list[str] = []
+    colours = WordColours(styles)
     for part in parts:
         part.refuse_second_format()
         new, old = part.accept_changes()
@@ -575,7 +573,7 @@ def repair_word(data: bytes) -> RepairedWord:
         for notes in (names["footnotes"], names["endnotes"]):
             if (notes_root := read_part(archive, notes)) is not None:
                 parts[notes] = _Part(notes_root, styles)
-        findings = _repair_parts(parts.values(), WordColours(styles))
+        findings = _repair_parts(parts.values(), styles)
         for part in parts.values():
             part.remove_unused_notes(document)
         findings += _findings_beside_the_document(
@@ -587,9 +585,8 @@ def repair_word(data: bytes) -> RepairedWord:
             text=restore_typed_marks(" ".join(part.text() for part in parts.values())),
             formulas=sum(part.count_formulas() for part in parts.values()),
             images=sum(part.count_images() for part in parts.values()),
-            headings=sum(part.count_headings() for part in parts.values()),
-            tables=sum(part.count_tables() for part in parts.values()),
-            links=sum(
-                part.count_links(linked_parts(archive, name)) for name, part in parts.items()
+            elements=sum(
+                (part.count_elements(linked_parts(archive, name)) for name, part in parts.items()),
+                Counter(),
             ),
         )

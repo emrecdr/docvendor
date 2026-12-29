@@ -1,29 +1,34 @@
 """Finds what a PDF file loses in the conversion, for the report of `docvendor fetch`."""
 
 import io
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
+from functools import cache
 from typing import Any
 
 import pdfplumber
 import pypdfium2
 from pdfplumber.page import Page
+from pdfplumber.utils import obj_to_bbox
 
 from docvendor.adapters.sources.local.office_archive import label_checks
 from docvendor.adapters.sources.local.unseen_text import (
     SMALLEST_READABLE_POINTS,
+    Box,
     Colour,
     is_light,
+    overlap,
     unseen_text_checks,
 )
+from docvendor.domain.models import Finding, FindingKind
 
-type _Part = Mapping[str, Any]  # a character, a line or an image of pdfplumber
+type _Part = dict[str, Any]  # a character, a line or an image of pdfplumber
 
 # In another colour space, such as `Separation`, 1 means full ink.
 _KNOWN_COLOURS = ("Device", "Cal", "ICCBased")
 
 
-def pdf_checks(data: bytes) -> list[str]:
-    """Return the texts for the report."""
+def pdf_findings(data: bytes) -> tuple[list[Finding], str]:
+    """Return the findings, and the text that source.md should contain."""
     checks = ["Headings, lists and images of a PDF are not kept. Compare all pages."]
     empty: list[str] = []
     unseen: list[str] = []
@@ -37,31 +42,48 @@ def pdf_checks(data: bytes) -> list[str]:
     if empty:
         checks.append(f"Pages without text, probably scans: {', '.join(empty)}")
     checks += unseen_text_checks(unseen, "white, very small or outside the page")
-    return label_checks(properties) + checks
-
-
-def pdf_text(data: bytes) -> str | None:
-    """The text as another program reads it. None when it cannot open the file."""
-    texts = []
     try:
-        pdf = pypdfium2.PdfDocument(data)
+        text = _text_of_second_program(data)
+    except pypdfium2.PdfiumError:
+        text = ""
+        checks.append("The words of this PDF cannot be compared with source.md")
+    return [Finding(FindingKind.CHECK, item) for item in label_checks(properties) + checks], text
+
+
+def _text_of_second_program(data: bytes) -> str:
+    texts = []
+    with pypdfium2.PdfDocument(data) as pdf:
         for page in pdf:
             texts.append(page.get_textpage().get_text_range())
             page.close()
-        pdf.close()
-    except pypdfium2.PdfiumError:
-        return None
     return "\n".join(texts)
 
 
 def _unseen_texts(page: Page) -> Iterator[str]:
     """The passages in the order of the file. A space belongs to the text before it."""
+    coloured = [area for area in (*page.rects, *page.curves) if area["fill"]]
+    coloured = [area for area in coloured if not _is_white(area)]
+    boxes = [obj_to_bbox(area) for area in (*coloured, *page.images)]
+
+    @cache  # a line has many characters
+    def boxes_at(y: float) -> list[Box]:
+        return [box for box in boxes if box[1] <= y <= box[3]]
+
+    def has_colour_behind(character: _Part) -> bool:
+        x = (character["x0"] + character["x1"]) / 2
+        y = (character["top"] + character["bottom"]) / 2
+        return any(box[0] <= x <= box[2] for box in boxes_at(y))
+
     passage = ""
     for character in page.chars:
         text = character["text"]
         if not text.strip():
             passage += " " if passage else ""
-        elif _is_unseen(character, page):
+        elif (
+            _is_very_small(character)
+            or not overlap(obj_to_bbox(character), page.bbox)
+            or (_is_white(character) and not has_colour_behind(character))
+        ):
             passage += text
         elif passage:
             yield passage.strip()
@@ -70,24 +92,13 @@ def _unseen_texts(page: Page) -> Iterator[str]:
         yield passage.strip()
 
 
-def _is_unseen(character: _Part, page: Page) -> bool:
+def _is_very_small(character: _Part) -> bool:
     # The size of pdfplumber is the width of a character in rotated text.
-    if max(character["width"], character["height"]) < SMALLEST_READABLE_POINTS:
-        return True
-    left, top, right, bottom = page.bbox
-    if (
-        character["x1"] < left
-        or character["x0"] > right
-        or character["bottom"] < top
-        or character["top"] > bottom
-    ):
-        return True
-    return _is_white(character) and not _has_colour_behind(character, page)
+    return max(character["width"], character["height"]) < SMALLEST_READABLE_POINTS
 
 
 def _is_white(part: _Part) -> bool:
-    colour = _colour(part)
-    return colour is not None and is_light(colour)
+    return is_light(_colour(part))
 
 
 def _colour(part: _Part) -> Colour | None:
@@ -104,13 +115,3 @@ def _colour(part: _Part) -> Colour | None:
         *inks, black = values
         return tuple((1 - ink) * (1 - black) for ink in inks)
     return values or None
-
-
-def _has_colour_behind(character: _Part, page: Page) -> bool:
-    x = (character["x0"] + character["x1"]) / 2
-    y = (character["top"] + character["bottom"]) / 2
-    areas = [area for area in (*page.rects, *page.curves) if area["fill"] and not _is_white(area)]
-    return any(
-        area["x0"] <= x <= area["x1"] and area["top"] <= y <= area["bottom"]
-        for area in (*areas, *page.images)
-    )

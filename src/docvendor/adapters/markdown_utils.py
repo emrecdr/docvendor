@@ -2,7 +2,7 @@
 
 import re
 from collections import defaultdict, deque
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from enum import StrEnum
 from html.parser import HTMLParser
 from typing import Any
@@ -69,12 +69,11 @@ SLIDE_NUMBER_COMMENT = r"<!-- Slide number: \d+ -->"  # MarkItDown writes it bef
 # Without an end, a comment hides everything after it.
 _COMMENT_RE = re.compile(rf"(?!{SLIDE_NUMBER_COMMENT})<!--.*?(?:-->|\Z)", re.DOTALL)
 _USED_LABEL_RE = re.compile(r"\[([^\[\]]*)\](?!:)")
-_MAY_HAVE_COMMENT_RE = re.compile(r"<[!?]|\]:")
+_MAY_HIDE_RE = re.compile(r"<[!?]|\]:|<[^<]*(?:\shidden|style)", re.IGNORECASE)
 _HTML_COMMENT_RE = re.compile(
     rf"{_COMMENT_RE.pattern}|<\?.*?(?:\?>|\Z)|<!(?!DOCTYPE\b)[A-Z].*?(?:>|\Z)",
     re.DOTALL | re.IGNORECASE,
 )
-_MAY_HAVE_HIDDEN_ELEMENT_RE = re.compile(r"<[^<]*(?:\shidden|display|visibility)", re.IGNORECASE)
 _HIDING_STYLE_RE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.IGNORECASE)
 _MAX_NESTING = 100  # of quotes and lists; the parser drops what is deeper
 IMAGE_SUFFIXES = frozenset(
@@ -150,27 +149,25 @@ def count_invisible_characters(text: str) -> int:
     return 0 if text.isascii() else sum(map(len, _INVISIBLE_TEXT_RE.findall(text)))
 
 
-def count_hidden_comments(text: str) -> int:
-    """Count the comments that a reader of the rendered document does not see.
+def count_hidden_parts(text: str) -> tuple[int, int]:
+    """Count the comments and the HTML elements that a reader of the document does not see.
 
     It needs a real parser: a comment in code is visible, and it is easy to write something that
     only looks like code. `[//]: # (text)` is a comment too: the address of a link that nobody uses.
     """
-    if not _MAY_HAVE_COMMENT_RE.search(text):
-        return 0
-    page, references = _render(text)
+    if not _MAY_HIDE_RE.search(text):
+        return 0, 0
+    lines = text.splitlines()
+    body = "\n".join(lines[frontmatter_end_index(lines) :])
+    found: dict[str, Any] = {}
+    page = MarkdownIt("commonmark", {"maxNesting": _MAX_NESTING}).render(body, found)
+    addresses = list(found.get("references", {}).items())
+    addresses += [(item["label"], item) for item in found.get("duplicate_refs", ())]
     used = set(_USED_LABEL_RE.findall(normalizeReference(text)))
-    unused = sum(bool(item["title"]) and name not in used for name, item in references)
-    return len(_HTML_COMMENT_RE.findall(page)) + unused
-
-
-def count_hidden_elements(text: str) -> int:
-    """Count the HTML elements that a browser hides, such as `<div hidden>`."""
-    if not _MAY_HAVE_HIDDEN_ELEMENT_RE.search(text):
-        return 0
-    counter = _HiddenElementCounter()
-    counter.feed(_render(text)[0])
-    return counter.count
+    unused = sum(bool(item["title"]) and name not in used for name, item in addresses)
+    elements = _HiddenElementCounter()
+    elements.feed(page)
+    return len(_HTML_COMMENT_RE.findall(page)) + unused, elements.count
 
 
 class _HiddenElementCounter(HTMLParser):
@@ -180,16 +177,6 @@ class _HiddenElementCounter(HTMLParser):
         values = dict(attrs)
         if "hidden" in values or _HIDING_STYLE_RE.search(values.get("style") or ""):
             self.count += 1
-
-
-def _render(text: str) -> tuple[str, list[tuple[str, Mapping[str, str]]]]:
-    """Return the HTML without the frontmatter, and the name and content of each link address."""
-    lines = text.splitlines()
-    body = "\n".join(lines[frontmatter_end_index(lines) :])
-    found: dict[str, Any] = {}
-    page = MarkdownIt("commonmark", {"maxNesting": _MAX_NESTING}).render(body, found)
-    repeated = ((item["label"], item) for item in found.get("duplicate_refs", ()))
-    return page, [*found.get("references", {}).items(), *repeated]
 
 
 def parse_frontmatter(lines: Sequence[str]) -> tuple[dict[str, object], int]:
