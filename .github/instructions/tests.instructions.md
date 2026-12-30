@@ -9,7 +9,7 @@ applyTo: "tests/**/*.py"
 - **Keep tests offline and deterministic:** Never make live HTTP or CLI network calls in pytest.
   - Reuse `FakeSource`, `InMemoryStateRepository`, `FakeDocumentWriter`, `make_remote`, and `make_record` from `tests/fakes.py` for domain/application tests.
   - Build Word, PowerPoint, Excel and PDF files in memory with `make_docx`, `make_pptx`, `make_xlsx` and `make_pdf` from `tests/office_files.py`. `live_elements` and `rendered_elements` show what a reader of the Markdown gets. Do not commit binary files.
-  - Use `respx.mock()` for `httpx` tests and local fakes (`tests/adapters/confluence/fake_cme.py`, `tests/adapters/azure_devops/fake_az.py`, `tests/adapters/local/fake_browser.py`) for subprocess adapters. There are two exceptions, both against a server on `127.0.0.1`: `test_real_cme.py` runs the installed `cme`, and `test_the_installed_browser_saves_the_file` runs the installed browser.
+  - Use `respx.mock()` for `httpx` tests and local fakes (`tests/adapters/confluence/fake_cme.py`, `tests/adapters/azure_devops/fake_az.py`, `tests/adapters/local/fake_browser.py`) for subprocess adapters. There are two exceptions, both against a server on `127.0.0.1`: `test_real_cme.py` runs the installed `cme`, and the tests with the fixture `installed_browser` run the installed browser.
   - No test may open a browser window. The fixture `no_browser` stops it.
   - Create symlinks with the `make_symlink` fixture, which skips the test where Windows refuses them.
 - **Test failure & security boundaries:** Cover non-UTF-8 files, YAML/Pydantic schema errors, path traversal/symlink escapes, `3xx` redirects, retries/`Retry-After`, local SHA-256 drift, and interruption handling.

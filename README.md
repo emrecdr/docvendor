@@ -68,7 +68,7 @@ Go from zero to synced local documentation in 5 steps.
 - **Option B — Run in any other repository (your own project):**
   ```bash
   # Install a release once as a global uv CLI tool:
-  uv tool install --python 3.14 --exclude-newer "10 days" "git+https://github.com/emrecdr/docvendor@v0.9.1"
+  uv tool install --python 3.14 --exclude-newer "10 days" "git+https://github.com/emrecdr/docvendor@v0.9.2"
   docvendor --version
 
   # Or from a local copy of this repository:
@@ -82,7 +82,7 @@ Go from zero to synced local documentation in 5 steps.
 
   To convert Word, PowerPoint, Excel and PDF files with `docvendor fetch`, also from SharePoint, install the optional packages too:
   ```bash
-  uv tool install --python 3.14 --exclude-newer "10 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.9.1"
+  uv tool install --python 3.14 --exclude-newer "10 days" "docvendor[office] @ git+https://github.com/emrecdr/docvendor@v0.9.2"
   ```
 
 ### 2. Configure credentials (for the source(s) you use)
@@ -529,6 +529,7 @@ For a downloaded file, download it again first and use the same `--source-url`. 
 
 After the first download on a computer, Edge can need up to 40 seconds to close. docvendor waits for it, or Edge would forget the sign-in.
 
+- A setting of your company can send each download to another folder, such as Downloads. docvendor then finds the file there by itself and uses a copy. It never deletes the file, so each `fetch` leaves one more file in that folder. docvendor sees such a file only when it is complete. Without a window, it waits about 30 seconds for that. A longer download needs the window, so run the command in a terminal window.
 - Put the address in quotes, because it can contain `&`. These addresses work: the address of the file, a link from **Copy link**, the address of the Office viewer, and the address of the preview in a library. Folders and SharePoint pages do not work.
 - The browser has its own profile for docvendor, so your normal windows, tabs and settings do not change. docvendor does not read your password or your sign-in.
 - The profile contains your sign-in: `browser` in the data folder of docvendor, for example `%LOCALAPPDATA%\docvendor\browser`. Do not copy it. `docvendor sign-out` deletes it.
@@ -669,7 +670,7 @@ Ready-to-use workflow templates live in [examples/ci/](examples/ci/):
 Minimal CI steps:
 
 ```bash
-uv tool install --python 3.14 --exclude-newer "10 days" "git+https://github.com/emrecdr/docvendor@v0.9.1"
+uv tool install --python 3.14 --exclude-newer "10 days" "git+https://github.com/emrecdr/docvendor@v0.9.2"
 docvendor --check --offline --format markdown   # in checks of pull requests
 docvendor --format markdown                     # in scheduled sync jobs
 ```
@@ -754,7 +755,7 @@ Explicit `CME_EXPORT__*` and `CME_CONNECTION_CONFIG__*` variables in your proces
 | `DRIFTED` for every document on Windows only              | Git changed the line endings at checkout                             | Add the rule from [Windows checkouts](#windows-checkouts), then check out the files again |
 | `this computer does not trust the certificate of the server` | The certificate of your company is not installed on this computer, or the operating system refuses the certificate of the server | Follow the advice in the message, see [Corporate Proxies](#corporate-proxies--custom-cas) |
 | `The Edge of docvendor is still open`                       | An Edge that an earlier `fetch` started uses the profile of docvendor. It can run without a window | Close its window. If there is no window, sign out of Windows and sign in again |
-| `Edge saved no file where docvendor looks`                 | The download did not start, or a setting of your company sends each download to another folder | Look in your Downloads folder. Convert the file with `docvendor fetch <file> --source-url <SharePoint URL>` |
+| `Edge saved no file where docvendor looks` or `Edge was closed before docvendor found a file` | The download did not start, or it was not complete. Or Edge saved the file in another folder and did not record that | Look in your Downloads folder. Convert the file with `docvendor fetch <file> --source-url <SharePoint URL>` |
 | `Invalid SSL_CERT_FILE`                                    | The file does not exist, or is not a PEM file                        | Correct the path in `SSL_CERT_FILE`                                                       |
 
 ### Known Limitations

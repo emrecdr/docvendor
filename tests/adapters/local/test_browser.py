@@ -38,9 +38,11 @@ def short_limits(sharepoint_file: Path, monkeypatch: pytest.MonkeyPatch) -> None
     wait_for_file = browser._wait_for_file
     starts = sharepoint_file.with_name("starts.txt")
 
-    def _wait(process: subprocess.Popen[bytes], downloads: Path, seconds: float) -> Path | None:
+    def _wait(
+        process: subprocess.Popen[bytes], look: Callable[[], dict[Path, int]], seconds: float
+    ) -> Path | None:
         _wait_until(lambda: starts.exists() and _is_new(starts))
-        return wait_for_file(process, downloads, seconds)
+        return wait_for_file(process, look, seconds)
 
     seen = 0
 
@@ -164,6 +166,105 @@ def test_a_stuck_download_does_not_hide_a_complete_file(
     assert time.monotonic() - started < 30
 
 
+def test_a_file_in_another_folder_is_found(
+    sharepoint_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A company setting can select the folder. The files in it belong to the user."""
+    monkeypatch.setenv("FAKE_BROWSER_MODE", "redirected")
+    for content in (b"first", b"second"):
+        sharepoint_file.write_bytes(content)
+        with downloaded_file(URL, open_window=True) as file:
+            assert (file.name, file.read_bytes()) == (sharepoint_file.name, content)
+        assert not file.exists()
+    folder = sharepoint_file.with_name("Downloads")
+    assert {path.name: path.read_bytes() for path in folder.iterdir()} == {
+        "Guide.docx": b"first",
+        "Guide (1).docx": b"second",
+    }
+    assert _starts(sharepoint_file) == ["window", "hidden"]
+
+    monkeypatch.setenv("FAKE_BROWSER_MODE", "closed")
+    with (
+        pytest.raises(RemoteDocumentError, match="was closed before"),
+        downloaded_file(URL, open_window=True),
+    ):
+        pytest.fail("an older download is another document")
+
+
+@pytest.mark.parametrize("name", ["", "Guide (1).docx"])
+def test_a_number_that_belongs_to_the_document_stays(
+    sharepoint_file: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Only the address can tell if the browser added the number."""
+    monkeypatch.setenv("FAKE_BROWSER_MODE", "redirected")
+    monkeypatch.setenv(
+        "FAKE_BROWSER_FILE",
+        str(sharepoint_file.rename(sharepoint_file.with_name("Guide (1).docx"))),
+    )
+    older = sharepoint_file.with_name("Downloads") / "Guide.docx"
+    older.parent.mkdir()
+    older.write_bytes(b"another document")
+    with downloaded_file(URL, expected_name=name, open_window=True) as file:
+        assert (file.name, file.read_bytes()) == (name or "Guide.docx", b"content")
+
+
+def test_a_file_in_another_folder_can_move_while_the_browser_closes(
+    sharepoint_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person sees the file at once, but a browser can need long to close."""
+    monkeypatch.setenv("FAKE_BROWSER_MODE", "redirected")
+    close = browser._close
+
+    def _close(process: subprocess.Popen[bytes]) -> None:
+        (sharepoint_file.with_name("Downloads") / sharepoint_file.name).unlink()
+        close(process)
+
+    monkeypatch.setattr(browser, "_close", _close)
+    with downloaded_file(URL, open_window=True) as file:
+        assert file.read_bytes() == b"content"
+
+
+def test_a_file_in_another_folder_that_cannot_be_read_is_named(
+    sharepoint_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_BROWSER_MODE", "redirected")
+    file = sharepoint_file.with_name("Downloads") / sharepoint_file.name
+
+    def _refuse(*_: object) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr("shutil.copyfile", _refuse)
+    with (
+        pytest.raises(RemoteDocumentError, match=r"Permission denied.*--source-url") as error,
+        downloaded_file(URL, open_window=True),
+    ):
+        pytest.fail("no copy")
+    assert str(file) in str(error.value)
+    assert file.is_file()
+
+
+def test_a_relative_data_folder_works(
+    sharepoint_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`XDG_DATA_HOME` can be relative."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(browser, "app_data_folder", lambda: Path("data"))
+    monkeypatch.setenv("FAKE_BROWSER_MODE", "redirected")
+    with downloaded_file(URL, open_window=True) as file:
+        assert file.name == sharepoint_file.name
+
+
+@pytest.mark.parametrize("content", [b"", b"damaged" * 1000])
+def test_a_record_that_cannot_be_read_changes_nothing(
+    app_data: Path, sharepoint_file: Path, content: bytes
+) -> None:
+    history = app_data / "browser/Fake/Default/History"
+    history.parent.mkdir(parents=True)
+    history.write_bytes(content)
+    with downloaded_file(URL, open_window=False) as file:
+        assert file.name == sharepoint_file.name
+
+
 def test_the_browser_closes_with_the_program_of_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     """Windows also looks in the current folder, where a pull request can put a `taskkill.exe`."""
     monkeypatch.setattr(sys, "platform", "win32")
@@ -186,7 +287,8 @@ def test_a_killed_docvendor_leaves_no_browser(tmp_path: Path, sharepoint_file: P
     program = (
         "import sys; from pathlib import Path; "
         "from docvendor.adapters.sources.local import browser; "
-        "browser._run(sys.argv[3:], 'x', Path(sys.argv[1]), Path(sys.argv[2]), with_window=False)"
+        "folders = map(Path, sys.argv[1:3]); "
+        "browser._run(sys.argv[3:], 'x', *folders, expected_name='', with_window=False)"
     )
     folders = [str(tmp_path / name) for name in ("profile/Fake", "downloads")]
     for folder in folders:
@@ -238,12 +340,17 @@ def test_a_lock_that_cannot_work_stops_the_download(app_data: Path) -> None:
     assert sign_out() is None
 
 
-def test_other_settings_of_the_profile_stay(app_data: Path, sharepoint_file: Path) -> None:
-    settings = app_data / "browser/Fake/Default/Preferences"
+@pytest.mark.parametrize("profile", ["Default", "Profile 1"])
+def test_other_settings_of_the_profile_stay(
+    app_data: Path, sharepoint_file: Path, profile: str
+) -> None:
+    """A sign-in can add a second profile, and the browser then uses that one."""
+    settings = app_data / "browser/Fake" / profile / "Preferences"
     settings.parent.mkdir(parents=True)
     settings.write_text('{"download": {"x": 1}, "y": 2}', encoding="utf-8")
-    with downloaded_file(URL, open_window=False):
+    with downloaded_file(URL, open_window=False) as file:
         saved = json.loads(settings.read_text(encoding="utf-8"))
+        assert Path(saved["download"]["default_directory"]) == file.parent
     assert (saved["download"]["x"], saved["y"]) == (1, 2)
     settings.write_text("damaged", encoding="utf-8")
     with downloaded_file(URL, open_window=False) as file:
@@ -343,11 +450,9 @@ def sign_in_server() -> Generator[str]:
         server.shutdown()
 
 
-@pytest.mark.parametrize("name_of_file", ["guide.pdf", "guide.docx"])
-def test_the_installed_browser_saves_the_file(
-    app_data: Path, sign_in_server: str, monkeypatch: pytest.MonkeyPatch, name_of_file: str
-) -> None:
-    """The stand-in cannot show if a real browser accepts the options and the settings."""
+@pytest.fixture
+def installed_browser(app_data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stand-in cannot show what a real browser does with the options and the settings."""
     try:
         name, command = find_browser()
     except ConfigurationError:
@@ -358,5 +463,40 @@ def test_the_installed_browser_saves_the_file(
     monkeypatch.setattr(browser, "_START_SECONDS", 90)  # the first start on a new computer
     # Windows marks a program that is new on the computer in this way. Edge must not start again.
     monkeypatch.setenv("__COMPAT_LAYER", "DetectorsAppHealth")
+
+
+@pytest.mark.usefixtures("installed_browser")
+@pytest.mark.parametrize("name_of_file", ["guide.pdf", "guide.docx"])
+def test_the_installed_browser_saves_the_file(sign_in_server: str, name_of_file: str) -> None:
     with downloaded_file(f"{sign_in_server}/{name_of_file}", open_window=False) as file:
         assert (file.name, file.read_bytes()) == (name_of_file, b"content")
+
+
+@pytest.mark.usefixtures("installed_browser")
+def test_the_installed_browser_records_another_folder(
+    tmp_path: Path, sign_in_server: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "Downloads"
+    folder.mkdir()
+    prepare = browser._prepare
+    monkeypatch.setattr(browser, "_prepare", lambda profile, _: prepare(profile, folder))
+    with downloaded_file(f"{sign_in_server}/guide.docx", open_window=False) as file:
+        assert (file.name, file.read_bytes()) == ("guide.docx", b"content")
+        assert file.parent != folder
+    assert [path.name for path in folder.iterdir()] == ["guide.docx"]
+
+
+@pytest.mark.usefixtures("installed_browser")
+def test_the_installed_browser_uses_the_settings_in_a_second_profile(
+    app_data: Path, tmp_path: Path, sign_in_server: str
+) -> None:
+    folder = tmp_path / "Downloads"
+    folder.mkdir()
+    [data] = (app_data / "browser").iterdir()
+    (data / "Local State").write_text('{"profile": {"last_used": "Profile 1"}}', encoding="utf-8")
+    browser._prepare(data, folder)
+    (data / "Default").rename(data / "Profile 1")
+    with downloaded_file(f"{sign_in_server}/guide.docx", open_window=False) as file:
+        assert (file.name, file.read_bytes()) == ("guide.docx", b"content")
+    assert (data / "Profile 1/History").is_file()
+    assert not list(folder.iterdir())

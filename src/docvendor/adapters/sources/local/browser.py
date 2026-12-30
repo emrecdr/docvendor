@@ -7,14 +7,16 @@ downloads need no window. docvendor never reads the sign-in.
 import ctypes
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import ExitStack, closing, contextmanager, suppress
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from docvendor.adapters.filesystem import app_data_folder, atomic_write_bytes
@@ -30,14 +32,14 @@ _WINDOW_SECONDS = 600.0  # for a person who signs in
 _STALL_SECONDS = 120.0  # for a download that does not grow
 _POLL_SECONDS = 0.2
 _PARTIAL_SUFFIXES = frozenset({".crdownload", ".tmp"})
+_BROWSER_EPOCH = datetime(1601, 1, 1, tzinfo=UTC)  # browsers count microseconds since then
+# "guide (1).docx" is a second download of "guide.docx", but "guide (2026).docx" is not.
+BROWSER_NUMBER_RE = re.compile(r" ?\(\d{1,2}\)(?=\.[^.]+$)")
 _PROFILES = "browser"
 _WINDOWS_FOLDERS = ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")
 _FETCH_FILE = "docvendor fetch <file> --source-url <SharePoint URL>"
 _WITHOUT_BROWSER = f"download the file yourself, then run: {_FETCH_FILE}"
-_NO_FILE = (
-    "look in your Downloads folder, because a company setting can send files there, or "
-    f"{_WITHOUT_BROWSER}"
-)
+_NO_FILE = f"look for the file in your Downloads folder, or {_WITHOUT_BROWSER}"
 
 
 def find_browser() -> tuple[str, list[str]]:
@@ -77,7 +79,7 @@ def _is_administrator() -> bool:
 
 def _data_folder() -> Path:
     try:
-        folder = app_data_folder()
+        folder = app_data_folder().absolute()
         folder.mkdir(parents=True, exist_ok=True)
     except (RuntimeError, OSError) as exc:  # for example a container with an unknown user
         raise ConfigurationError(f"docvendor has no folder for the browser: {exc}") from exc
@@ -122,45 +124,66 @@ def _prepare(profile: Path, downloads: Path) -> None:
     Edge on Windows ignores the setting for PDF files. It is only for a PDF that the browser would
     show: SharePoint marks a file as a download.
     """
-    file = profile / "Default" / "Preferences"
     profile.parent.mkdir(mode=0o700, exist_ok=True)  # other users must not read the sign-in
-    try:
-        settings = json.loads(file.read_text(encoding="utf-8"))
-    except FileNotFoundError, ValueError:
-        settings = {}
-    if not isinstance(settings, dict):
-        settings = {}
-    _section(settings, "download").update(
-        default_directory=str(downloads), prompt_for_download=False
-    )
-    _section(settings, "plugins")["always_open_pdf_externally"] = True
-    # Otherwise the browser offers to open the pages of a run that did not end normally.
-    _section(settings, "profile")["exit_type"] = "Normal"
-    atomic_write_bytes(file, json.dumps(settings).encode())
+    # A sign-in can add a second profile in this folder, and the browser then uses that one.
+    for file in {profile / "Default" / "Preferences", *profile.glob("*/Preferences")}:
+        try:
+            settings = json.loads(file.read_text(encoding="utf-8"))
+        except FileNotFoundError, ValueError:
+            settings = {}
+        if not isinstance(settings, dict):
+            settings = {}
+        _section(settings, "download").update(
+            default_directory=str(downloads), prompt_for_download=False
+        )
+        _section(settings, "plugins")["always_open_pdf_externally"] = True
+        # Otherwise the browser offers to open the pages of a run that did not end normally.
+        _section(settings, "profile")["exit_type"] = "Normal"
+        atomic_write_bytes(file, json.dumps(settings).encode())
 
 
-def _saved_files(downloads: Path) -> dict[str, int]:
-    """The size of each file. The browser can give a file another name at any time."""
+def _recorded_downloads(profile: Path, since: datetime) -> list[Path]:
+    """Where the browser saved complete files. This record does not contain the sign-in.
+
+    A company setting can select another folder than `_prepare`. So can a second profile that a
+    sign-in adds during this run.
+    """
+    files: list[Path] = []
+    start = (since - _BROWSER_EPOCH) // timedelta(microseconds=1)
+    for history in profile.glob("*/History"):
+        # The browser keeps its lock on the record, so read without a lock. While the browser
+        # writes, this can fail. The next look then succeeds.
+        address = f"{history.as_uri()}?immutable=1"
+        with suppress(sqlite3.Error), closing(sqlite3.connect(address, uri=True)) as record:
+            rows = record.execute(
+                "SELECT current_path FROM downloads WHERE state = 1 AND start_time >= ?", (start,)
+            )
+            files.extend(Path(path) for (path,) in rows)
+    return files
+
+
+def _sizes(files: Iterable[Path]) -> dict[Path, int]:
+    """A file can get another name at any time, or a virus scanner can lock it."""
     sizes = {}
-    for path in downloads.iterdir():
-        with suppress(FileNotFoundError):
+    for path in files:
+        with suppress(OSError):  # the next look tries again
             if not path.name.startswith("."):
-                sizes[path.name] = path.stat().st_size
+                sizes[path] = path.stat().st_size
     return sizes
 
 
 def _wait_for_file(
-    process: subprocess.Popen[bytes], downloads: Path, start_seconds: float
+    process: subprocess.Popen[bytes], look: Callable[[], dict[Path, int]], start_seconds: float
 ) -> Path | None:
     """Return the complete download, or None when the browser saves nothing."""
-    files: dict[str, int] = {}
+    files: dict[Path, int] = {}
     last_change = time.monotonic()
     while True:
         has_ended = process.poll() is not None  # before the look: the file can come just before it
-        found = _saved_files(downloads)
-        for name, size in found.items():
-            if size and Path(name).suffix not in _PARTIAL_SUFFIXES:
-                return downloads / name
+        found = look()
+        for path, size in found.items():
+            if size and path.suffix not in _PARTIAL_SUFFIXES:
+                return path
         if found != files:
             files, last_change = found, time.monotonic()
         limit = max(start_seconds, _STALL_SECONDS) if files else start_seconds
@@ -169,10 +192,38 @@ def _wait_for_file(
         time.sleep(_POLL_SECONDS)
 
 
+def _copy_from_other_folder(file: Path, downloads: Path, expected_name: str) -> Path:
+    """Never delete the file there: the folder belongs to the user."""
+    progress.show(
+        f"The browser saved {file}, because a setting of your company or of the browser selects "
+        "this folder. docvendor uses a copy, and the file stays there"
+    )
+    name = BROWSER_NUMBER_RE.sub("", file.name)
+    if file.name == expected_name or not file.with_name(name).exists():
+        name = file.name  # the number belongs to the document
+    try:
+        return shutil.copyfile(file, downloads / name)
+    except OSError as exc:
+        raise RemoteDocumentError(
+            f"The browser saved {file}, but docvendor cannot copy it: {exc}; run: {_FETCH_FILE}"
+        ) from exc
+
+
 def _run(
-    command: Sequence[str], url: str, profile: Path, downloads: Path, *, with_window: bool
+    command: Sequence[str],
+    url: str,
+    profile: Path,
+    downloads: Path,
+    expected_name: str,
+    *,
+    with_window: bool,
 ) -> Path | None:
     _prepare(profile, downloads)  # each time: the browser changes its settings when it ends
+    start = datetime.now(UTC)
+
+    def _look() -> dict[Path, int]:
+        return _sizes([*downloads.iterdir(), *_recorded_downloads(profile, start)])
+
     process = subprocess.Popen(  # noqa: S603 - installed browser, no shell
         [
             *(sys.executable, "-P", "-m", run_browser.__name__),
@@ -196,10 +247,11 @@ def _run(
         stderr=subprocess.DEVNULL,
     )
     try:
-        file = _wait_for_file(
-            process, downloads, _WINDOW_SECONDS if with_window else _START_SECONDS
-        )
+        file = _wait_for_file(process, _look, _WINDOW_SECONDS if with_window else _START_SECONDS)
         has_ended = process.poll() is not None
+        # Before the browser closes, because the person already sees the file and can move it.
+        if file is not None and not file.parent.samefile(downloads):
+            file = _copy_from_other_folder(file, downloads, expected_name)
     finally:
         _close(process)
     if process.returncode == run_browser.NOT_STARTED:
@@ -213,7 +265,7 @@ def _run(
             )
         if with_window:
             raise RemoteDocumentError(
-                f"{profile.name} was closed before it saved a file; {_NO_FILE}"
+                f"{profile.name} was closed before docvendor found a file; {_NO_FILE}"
             )
     return file
 
@@ -226,37 +278,40 @@ def _close(process: subprocess.Popen[bytes]) -> None:
         process.wait()
 
 
-def _download(url: str, downloads: Path, *, open_window: bool) -> Path:
+def _download(url: str, downloads: Path, expected_name: str, *, open_window: bool) -> Path:
     name, command = find_browser()
     profile = _data_folder() / _PROFILES / name
     if profile.exists():
         with progress.step(f"Downloading with {name}"):
-            file = _run(command, url, profile, downloads, with_window=False)
+            file = _run(command, url, profile, downloads, expected_name, with_window=False)
         if file is not None:
             return file
     if not open_window:
         raise RemoteDocumentError(
-            f"{name} got no file, because a person must sign in or click Download first; "
-            "run the same command once in a terminal window"
+            f"{name} got no file in time. When a person must sign in or click Download first, "
+            "run the same command once in a terminal window. When that does not help, "
+            f"{_WITHOUT_BROWSER}"
         )
     progress.show(
         f"{name} opens in a window. Sign in there if it asks you, and select Yes at "
         '"Stay signed in?". If the download does not start, open the document in that window and '
         "download it yourself. In Word, Excel and PowerPoint: File > Create a Copy > Download a "
-        "Copy. Press Ctrl+C here to stop. If the file goes to your Downloads folder, stop, and run "
-        f"{_FETCH_FILE}. {name} keeps the sign-in in {profile}, and "
+        f"Copy. Press Ctrl+C here to stop. {name} keeps the sign-in in {profile}, and "
         "`docvendor sign-out` deletes it."
     )
     with progress.step(f"Waiting for the download in {name}"):
-        file = _run(command, url, profile, downloads, with_window=True)
+        file = _run(command, url, profile, downloads, expected_name, with_window=True)
     if file is None:
         raise RemoteDocumentError(f"{name} saved no file where docvendor looks; {_NO_FILE}")
     return file
 
 
 @contextmanager
-def downloaded_file(url: str, *, open_window: bool) -> Generator[Path]:
-    """Download `url` into a temporary folder. Only a person at the screen can use a window."""
+def downloaded_file(url: str, *, expected_name: str = "", open_window: bool) -> Generator[Path]:
+    """Download `url` into a temporary folder. Only a person at the screen can use a window.
+
+    `expected_name` is the name in the address, or empty when the address hides it.
+    """
     if _is_administrator():
         raise ConfigurationError(
             "Use a terminal window without administrator rights: with them, the browser starts "
@@ -268,7 +323,7 @@ def downloaded_file(url: str, *, open_window: bool) -> Generator[Path]:
                 tempfile.TemporaryDirectory(prefix="docvendor-", ignore_cleanup_errors=True)
             )
             with _only_one_download():
-                file = _download(url, Path(folder), open_window=open_window)
+                file = _download(url, Path(folder), expected_name, open_window=open_window)
         except OSError as exc:
             raise ConfigurationError(f"Cannot use the browser: {exc}") from exc
         yield file

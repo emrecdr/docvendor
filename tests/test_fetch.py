@@ -806,6 +806,26 @@ def test_fetch_sharepoint(
     assert [result.status for result in status.results] == [OriginStatus.UNCHANGED]
 
 
+def test_a_number_in_the_name_of_a_sharepoint_document_stays(
+    sharepoint_file: Path, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The folder of the company has another document with this name, but without the number."""
+    monkeypatch.setenv("FAKE_BROWSER_MODE", "redirected")
+    file = sharepoint_file.with_name("Budget (1).docx")
+    file.write_bytes(make_docx(paragraph("Hello")))
+    monkeypatch.setenv("FAKE_BROWSER_FILE", str(file))
+    other = file.with_name("Downloads") / "Budget.docx"
+    other.parent.mkdir()
+    other.write_bytes(b"another document")
+    address = SHAREPOINT_URL.replace("Release%20guideline", "Budget%20(1)")
+    report = run_fetch(FetchOptions(address, out), open_window=True)
+    assert report.result.status is SyncStatus.CREATED, report.result.message
+    assert _provenance(out)["input_file"] == "Budget (1).docx"
+    assert "Check that it is the right document" not in (out / "conversion-report.md").read_text(
+        "utf-8"
+    )
+
+
 def test_the_browser_starts_only_when_the_result_can_be_saved(
     sharepoint_file: Path, out: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

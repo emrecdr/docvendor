@@ -43,7 +43,7 @@ from docvendor.adapters.sources.confluence.source import (
     create_confluence_source,
 )
 from docvendor.adapters.sources.confluence.url_parser import page_name, parse_page_url
-from docvendor.adapters.sources.local.browser import downloaded_file
+from docvendor.adapters.sources.local.browser import BROWSER_NUMBER_RE, downloaded_file
 from docvendor.adapters.sources.local.file_types import OFFICE_SUFFIXES, is_excel
 from docvendor.adapters.sources.local.office import (
     OfficeFileSource,
@@ -502,8 +502,6 @@ _FETCHED_ATTACHMENTS = PurePosixPath("attachments")
 _REPORT_FILE = "conversion-report.md"
 _PROVENANCE_FILE = "provenance.json"
 _TEMP_PREFIX = ".docvendor-"
-# "guide (1).docx" is a second download of "guide.docx", but "guide (2026).docx" is not.
-_BROWSER_NUMBER_RE = re.compile(r" ?\(\d{1,2}\)(?=\.[^.]+$)")
 # The last one marks a complete result (see swap_outputs).
 _FETCH_OUTPUTS = (
     _FETCHED_FILE.name,
@@ -840,7 +838,9 @@ def _fetch_from_sharepoint(
             _PROVENANCE_FILE,
         )
     try:
-        with downloaded_file(address.download_url, open_window=open_window) as file:
+        with downloaded_file(
+            address.download_url, expected_name=address.name, open_window=open_window
+        ) as file:
             if file.suffix.lower() not in OFFICE_SUFFIXES:
                 raise RemoteDocumentError(
                     f"The browser saved {inline_code(file.name)}, but docvendor cannot convert "
@@ -972,7 +972,7 @@ class _DownloadedFiles:
             for path in map(folder.joinpath, names):
                 if not is_file(path):
                     continue
-                for name in {path.name, _BROWSER_NUMBER_RE.sub("", path.name)}:
+                for name in {path.name, BROWSER_NUMBER_RE.sub("", path.name)}:
                     found.setdefault(path_key(PurePosixPath(name)), []).append(path)
         return found
 

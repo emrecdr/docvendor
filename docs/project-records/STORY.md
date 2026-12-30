@@ -102,3 +102,10 @@ Format:
 - What happened: Windows can mark a program that is new on the computer. Edge then starts itself again without the mark, and docvendor watched the old process. On Windows computers of GitHub, this gave the same error. One option of Edge stops this. The error now names which of three things happened.
 - What changed our mind: the test with the real Edge passed on the computers of GitHub, because the Windows service that sets the mark does not run there. The test sets the mark itself now.
 - Where we stand now: a setting of the company can still send each download to another folder. docvendor says so, and the user gives the file to `fetch`. The user has not confirmed the cause or a complete download from a real SharePoint yet.
+
+## 2026-12-30: the first real SharePoint document (v0.9.2)
+- Where we stood: version 0.9.1 downloaded a document from the SharePoint of the user, but reported `FAILED`. The file was in the Downloads folder.
+- What we set out to do: find such a file, without a search in a folder that belongs to the user.
+- What happened: Edge records where it saves each download. docvendor now reads this record in its own profile, and uses a copy of the file. On Windows computers of GitHub with the setting of a company, it found each file.
+- What changed our mind: the record gives the exact place, so docvendor does not guess. See the updates of decision `2026-12-29-sharepoint-own-browser-profile`.
+- Where we stand now: the user has not tried this version yet. Each `fetch` leaves one more file in the folder that the company selects.
