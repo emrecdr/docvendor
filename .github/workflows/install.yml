@@ -39,9 +39,10 @@ jobs:
           uv run --no-sync python -c "from pathlib import Path; from tests.office_files import make_docx, paragraph; Path('guide.docx').write_bytes(make_docx(paragraph('Hello')))"
           docvendor fetch guide.docx --source-url https://example.com/guide.docx --out fetched
           grep Hello fetched/source.md
-      # As in ci.yml: the sandbox of the installed Edge is not set up here.
+      # As in ci.yml: the sandbox and the first start of the installed Edge.
       - if: runner.os == 'Linux'
         run: |
           sudo chown root:root /opt/microsoft/msedge/msedge-sandbox
           sudo chmod 4755 /opt/microsoft/msedge/msedge-sandbox
+          timeout 60 microsoft-edge --headless=new --no-first-run --user-data-dir="$(mktemp -d)" --dump-dom about:blank || true
       - run: uv run --no-sync pytest

@@ -25,11 +25,14 @@ jobs:
       - run: uv run ruff check .
       - run: uv run pyrefly check
 
-      # One test runs the installed Edge. Its sandbox is not set up here, and then Edge stops.
+      # Some tests run the installed Edge. Its sandbox is not set up here, and then Edge stops.
+      # Its first start on a new computer is slow, and can lose the address that it must open
+      # (measured: 5 of 40). Later starts do not, so the first one is here.
       - if: runner.os == 'Linux'
         run: |
           sudo chown root:root /opt/microsoft/msedge/msedge-sandbox
           sudo chmod 4755 /opt/microsoft/msedge/msedge-sandbox
+          timeout 60 microsoft-edge --headless=new --no-first-run --user-data-dir="$(mktemp -d)" --dump-dom about:blank || true
 
       # Windows may skip symlink tests, so the coverage limit applies on Linux only.
       - if: runner.os == 'Linux'

@@ -3,6 +3,7 @@
 import logging
 import re
 import time
+import timeit
 from collections.abc import Callable
 from datetime import UTC, datetime
 from itertools import product
@@ -28,6 +29,11 @@ from docvendor.domain.models import (
     SyncRecord,
     SyncState,
 )
+
+
+def _processor_seconds(run: Callable[[], object]) -> float:
+    """The best of some runs: other programs, or a cleanup of Python, can slow down one of them."""
+    return min(timeit.repeat(run, number=1, repeat=5, timer=time.process_time))
 
 
 def test_normalize_agent_markdown_preserves_code_fences_and_cleans_prose() -> None:
@@ -236,16 +242,15 @@ def test_cross_link_processor_linear_time_on_unclosed_backticks_and_dc_display(
         attachments_dir=PurePosixPath("assets"),
     )
     md = tmp_path / "target.md"
-    md.write_text(
-        "[DC Page](https://dc.corp/confluence/display/ENG/My%20Page)\n" + "`" + "a" * 5000 + "\n",
-        encoding="utf-8",
-    )
-    started = time.process_time()  # not real time: the computer can be busy
-    CrossLinkProcessor(manifest).process(
-        StagedDocument(md), manifest.entries[1], RemoteDocument("99", "Target", "1", None)
-    )
-    elapsed = time.process_time() - started
-    assert elapsed < 0.2
+    text = "[DC Page](https://dc.corp/confluence/display/ENG/My%20Page)\n" + "`" + "a" * 5000 + "\n"
+
+    def _process() -> None:
+        md.write_text(text, encoding="utf-8")
+        CrossLinkProcessor(manifest).process(
+            StagedDocument(md), manifest.entries[1], RemoteDocument("99", "Target", "1", None)
+        )
+
+    assert _processor_seconds(_process) < 0.2
     assert "[DC Page](dc.md)\n" in md.read_text(encoding="utf-8")
 
 
@@ -677,9 +682,7 @@ def test_normalize_agent_markdown_table_trailing_empty_image_hr_fence_setext_and
     )
 
     large_doc = "# Title\n\n" + "\n".join(f"Line {i} of text." for i in range(4000)) + "\n"
-    started = time.process_time()
-    normalize_agent_markdown(large_doc)
-    assert time.process_time() - started < 0.2
+    assert _processor_seconds(lambda: normalize_agent_markdown(large_doc)) < 0.2
 
 
 def test_cross_link_processor_supports_self_hosted_azure_devops_server(tmp_path: Path) -> None:

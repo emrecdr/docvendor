@@ -3,12 +3,12 @@ on: push
 permissions:
   contents: read
 jobs:
-  first-start:
+  prepared:
     strategy:
       fail-fast: false
       matrix:
-        store: ["default", "basic"]
-        computer: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        row: [1, 2, 3, 4, 5]
+        computer: [1, 2, 3, 4, 5, 6, 7, 8]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -18,4 +18,7 @@ jobs:
       - run: |
           sudo chown root:root /opt/microsoft/msedge/msedge-sandbox
           sudo chmod 4755 /opt/microsoft/msedge/msedge-sandbox
-      - run: uv run --no-sync python diagnose_edge.py "${{ matrix.store == 'basic' && '--password-store=basic' || '' }}"
+          begin=$SECONDS
+          timeout 60 microsoft-edge --headless=new --no-first-run --user-data-dir="$(mktemp -d)" --dump-dom about:blank || echo "PREPARATION exit $?"
+          echo "PREPARATION took $((SECONDS - begin)) s"
+      - run: uv run --no-sync pytest --cov=docvendor --durations=4 tests/adapters/local/test_browser.py tests/adapters/test_processors.py
