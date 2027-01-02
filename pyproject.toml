@@ -9,7 +9,7 @@ authors = [{ name = "Emre Camdere" }]
 requires-python = ">=3.14"
 dependencies = [
     "certifi>=2026.11.20",
-    "confluence-markdown-exporter>=5.9.0,<6",
+    "confluence-markdown-exporter>=5.10.1,<6",
     "httpx>=0.29.0",
     "markdown-it-py>=4.3.0",
     "pydantic>=2.14.4",
