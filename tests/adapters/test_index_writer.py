@@ -79,11 +79,11 @@ def test_render_and_write_llms_txt_idempotent_and_relative(tmp_path: Path) -> No
     rendered = (tmp_path / "llms.txt").read_text(encoding="utf-8")
     assert rendered.startswith("# Documentation Index\n")
     assert (
-        "- [System Architecture](docs/arch.md): (confluence, 2026-12-10, ~18 tokens) "
+        "- [System Architecture](docs/arch.md): (confluence, 2026-12-10, ~24 tokens) "
         "Core platform topology. Sections: Services, Storage"
     ) in rendered
     assert (
-        "- [Developer Guide](docs/guide.md): (azure_devops, ~11 tokens) "
+        "- [Developer Guide](docs/guide.md): (azure_devops, ~15 tokens) "
         "Onboarding guide. Sections: Setup"
     ) in rendered
 
@@ -97,7 +97,7 @@ def test_render_and_write_llms_txt_idempotent_and_relative(tmp_path: Path) -> No
                 revision="sha-1",
                 last_modified=None,
                 last_synced_at=ts,
-                size_bytes=4800,
+                size_bytes=3600,
             )
         }
     )
@@ -171,7 +171,7 @@ def test_llms_txt_uses_h1_for_azure_devops_and_skips_images_quotes(tmp_path: Pat
     rendered = render_llms_txt(manifest, state, tmp_path)
     assert (
         "- [Developer Onboarding Guide](docs/guide.md): "
-        "(azure_devops, 2026-12-10, ~20 tokens) Deploy steps."
+        "(azure_devops, 2026-12-10, ~26 tokens) Deploy steps."
     ) in rendered
 
 
@@ -330,7 +330,30 @@ def test_llms_txt_prefers_h1_title_for_local_source(tmp_path: Path) -> None:
         }
     )
     rendered = render_llms_txt(manifest, state, tmp_path)
-    assert "- [Local Onboarding Notes](docs/notes.md): (local, 2026-12-11, ~12 tokens)" in rendered
+    assert "- [Local Onboarding Notes](docs/notes.md): (local, 2026-12-11, ~16 tokens)" in rendered
+
+
+def test_llms_txt_says_that_a_document_has_more_sections(tmp_path: Path) -> None:
+    """Otherwise an agent concludes that a topic is missing."""
+    entries = []
+    for count in (8, 10):
+        headings = "".join(f"## Part {number}\n\n" for number in range(1, count + 1))
+        (tmp_path / f"doc{count}.md").write_text(f"# Doc\n\n{headings}", encoding="utf-8")
+        entries.append(
+            DocumentEntry(
+                SourceKind.LOCAL, f"file:///doc{count}.md", PurePosixPath(f"doc{count}.md")
+            )
+        )
+    manifest = Manifest(
+        entries=tuple(entries),
+        attachments_dir=PurePosixPath("_attachments"),
+        llms_txt=PurePosixPath("llms.txt"),
+    )
+    lines = render_llms_txt(manifest, SyncState(), tmp_path).splitlines()
+    assert [line.split(", ")[-1] for line in lines if "Sections" in line] == [
+        "Part 8",
+        "Part 8 (+2 more)",
+    ]
 
 
 def test_summary_strips_bracketed_labels_and_angle_bracket_links() -> None:

@@ -1,0 +1,47 @@
+name: Install
+
+# Users get newer packages than uv.lock names, because their install command does not read it.
+on:
+  schedule:
+    - cron: "0 8 * * 1"
+  push:
+    paths:
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/install.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  newest-packages:
+    strategy:
+      fail-fast: false # show the result of both systems
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+
+      - run: uv tool install --python 3.14 --exclude-newer "10 days" "docvendor[office] @ ."
+      - run: docvendor --version
+
+      - run: uv sync --upgrade
+      - name: Convert a file with the installed program
+        run: |
+          uv run --no-sync python -c "from pathlib import Path; from tests.office_files import make_docx, paragraph; Path('guide.docx').write_bytes(make_docx(paragraph('Hello')))"
+          docvendor fetch guide.docx --source-url https://example.com/guide.docx --out fetched
+          grep Hello fetched/source.md
+      # As in ci.yml: the sandbox of the installed Edge is not set up here.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo chown root:root /opt/microsoft/msedge/msedge-sandbox
+          sudo chmod 4755 /opt/microsoft/msedge/msedge-sandbox
+      - run: uv run --no-sync pytest

@@ -240,11 +240,11 @@ def test_cross_link_processor_linear_time_on_unclosed_backticks_and_dc_display(
         "[DC Page](https://dc.corp/confluence/display/ENG/My%20Page)\n" + "`" + "a" * 5000 + "\n",
         encoding="utf-8",
     )
-    started = time.monotonic()
+    started = time.process_time()  # not real time: the computer can be busy
     CrossLinkProcessor(manifest).process(
         StagedDocument(md), manifest.entries[1], RemoteDocument("99", "Target", "1", None)
     )
-    elapsed = time.monotonic() - started
+    elapsed = time.process_time() - started
     assert elapsed < 0.2
     assert "[DC Page](dc.md)\n" in md.read_text(encoding="utf-8")
 
@@ -677,9 +677,9 @@ def test_normalize_agent_markdown_table_trailing_empty_image_hr_fence_setext_and
     )
 
     large_doc = "# Title\n\n" + "\n".join(f"Line {i} of text." for i in range(4000)) + "\n"
-    started = time.monotonic()
+    started = time.process_time()
     normalize_agent_markdown(large_doc)
-    assert time.monotonic() - started < 0.2
+    assert time.process_time() - started < 0.2
 
 
 def test_cross_link_processor_supports_self_hosted_azure_devops_server(tmp_path: Path) -> None:

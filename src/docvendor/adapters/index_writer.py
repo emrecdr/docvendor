@@ -17,7 +17,13 @@ from docvendor.adapters.markdown_utils import (
     strip_html_comment_line,
 )
 from docvendor.domain.errors import ConfigurationError
-from docvendor.domain.models import DocumentEntry, Manifest, SourceKind, SyncState
+from docvendor.domain.models import (
+    DocumentEntry,
+    Manifest,
+    SourceKind,
+    SyncState,
+    estimate_tokens,
+)
 
 _H1_RE = re.compile(r"^#\s+(.+?)\s*$")
 _H2_RE = re.compile(r"^##\s+(.+?)\s*$")
@@ -53,10 +59,9 @@ def extract_headings_and_summary(markdown_text: str) -> tuple[str | None, list[s
 
         h2_match = _H2_RE.match(stripped)
         if h2_match:
-            if len(h2_headings) < _MAX_SECTIONS:
-                cleaned_h2 = clean_inline_markdown(re.sub(r"\s+#+$", "", h2_match.group(1)))
-                if cleaned_h2:
-                    h2_headings.append(cleaned_h2)
+            cleaned_h2 = clean_inline_markdown(re.sub(r"\s+#+$", "", h2_match.group(1)))
+            if cleaned_h2:
+                h2_headings.append(cleaned_h2)
             continue
 
         if (
@@ -171,7 +176,9 @@ def render_llms_txt(manifest: Manifest, state: SyncState, root: Path) -> str:
         if summary:
             desc_parts.append(summary)
         if sections:
-            desc_parts.append(f"Sections: {', '.join(sections)}")
+            desc_parts.append(f"Sections: {', '.join(sections[:_MAX_SECTIONS])}")
+            if len(sections) > _MAX_SECTIONS:
+                desc_parts.append(f"(+{len(sections) - _MAX_SECTIONS} more)")
 
         safe_title = title.replace("[", "\\[").replace("]", "\\]")
         safe_rel_dest = rel_dest.replace(" ", "%20")
@@ -229,7 +236,7 @@ def render_llms_full_txt(manifest: Manifest, state: SyncState, root: Path) -> st
 
 
 def _format_tokens(size_bytes: int) -> str:
-    tokens = size_bytes // 4
+    tokens = estimate_tokens(size_bytes)
     if tokens >= 1000:
         return f"~{tokens / 1000:.1f}k tokens"
     return f"~{tokens} tokens"

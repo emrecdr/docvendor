@@ -31,6 +31,7 @@ from docvendor.domain.models import (
     SyncReport,
     SyncState,
     SyncStatus,
+    estimate_tokens,
     is_safe_relative_id,
 )
 
@@ -496,7 +497,7 @@ class SyncService:
                     "Document %s is %d bytes (~%d tokens), exceeding max_doc_size_bytes (%d)",
                     entry.destination,
                     size_bytes,
-                    size_bytes // 4,
+                    estimate_tokens(size_bytes),
                     manifest.max_doc_size_bytes,
                 )
             assets = manifest.assets_path(entry.destination, remote.document_id)

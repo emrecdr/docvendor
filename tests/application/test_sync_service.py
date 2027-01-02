@@ -440,6 +440,8 @@ def test_sync_service_records_hash_size_warns_oversized_and_detects_drift(
 
     dest = tmp_path / "docs/a.md"
     recorded = repo.state.records[URL_A]
+    assert recorded.size_bytes is not None
+    assert f"{recorded.size_bytes} bytes (~{recorded.size_bytes // 3} tokens)" in caplog.text
     assert recorded.size_bytes == len(dest.read_bytes())
     assert recorded.content_sha256 == hashlib.sha256(dest.read_bytes()).hexdigest()
 

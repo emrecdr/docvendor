@@ -10,19 +10,26 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_REF_RE = re.compile(r"github\.com/emrecdr/docvendor@([^\"\s]+)")
 INSTALL_COMMAND_RE = re.compile(r"uv tool install .*")
-
-
-@pytest.mark.parametrize(
-    "path",
-    ["README.md", "examples/ci/github-actions-sync.yml", "examples/ci/azure-pipelines.yml"],
+USER_FILES = (
+    "README.md",
+    "examples/ci/github-actions-sync.yml",
+    "examples/ci/azure-pipelines.yml",
 )
-def test_install_commands_name_the_current_release_and_a_waiting_time(path: str) -> None:
-    """`uv tool install` reads neither `uv.lock` nor `[tool.uv]` of this project."""
+
+
+@pytest.mark.parametrize("path", USER_FILES)
+def test_install_commands_name_the_current_release(path: str) -> None:
     text = (ROOT / path).read_text(encoding="utf-8")
     config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert set(INSTALL_REF_RE.findall(text)) == {f"v{config['project']['version']}"}
+
+
+@pytest.mark.parametrize("path", [*USER_FILES, ".github/workflows/install.yml"])
+def test_install_commands_have_the_python_and_the_waiting_time_of_the_project(path: str) -> None:
+    """`uv tool install` reads neither `uv.lock` nor `[tool.uv]` of this project."""
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     project = config["project"]
-    assert set(INSTALL_REF_RE.findall(text)) == {f"v{project['version']}"}
-    commands = INSTALL_COMMAND_RE.findall(text)
+    commands = INSTALL_COMMAND_RE.findall((ROOT / path).read_text(encoding="utf-8"))
     assert commands
     days = config["tool"]["uv"]["exclude-newer"].removeprefix("P").removesuffix("D")
     assert [c for c in commands if f'--exclude-newer "{days} days"' not in c] == []

@@ -89,7 +89,7 @@ Go from zero to synced local documentation in 5 steps.
 
 - **Confluence Cloud:** copy `.env.example` to `.env` (`cp .env.example .env`) and set `CONFLUENCE_BASE_URL`, `CONFLUENCE_AUTH_TYPE=cloud`, `CONFLUENCE_USERNAME`, and `CONFLUENCE_API_TOKEN` (create a token at [Atlassian API tokens](https://id.atlassian.com/manage-profile/security/api-tokens) with **Create API token**, not with **Create API token with scopes**: a token with scopes works only at another address, which docvendor does not support).
 - **Confluence Data Center:** copy `.env.example` to `.env` and set `CONFLUENCE_BASE_URL`, `CONFLUENCE_AUTH_TYPE=datacenter`, and `CONFLUENCE_PAT` (create in Confluence **Profile → Personal Access Tokens**).
-- **Azure DevOps Git:** run `az login` once (**no `.env` file needed**); or set `AZURE_DEVOPS_PAT` in `.env` / CI with **`Code (Read)`** scope.
+- **Azure DevOps Git:** run `az login` once (**no `.env` file needed**); or set `AZURE_DEVOPS_PAT` in `.env` / CI with **`Code (Read)`** scope. Create the token for one organization: tokens for all organizations [stop working on January 27, 2027](https://devblogs.microsoft.com/devops/retirement-of-global-personal-access-tokens-in-azure-devops).
 - **Local Markdown files:** zero credentials required. Paths resolve relative to `sources.yaml` (or `LOCAL_DOCS_ROOT` when set).
 
 Then [try the connection](#try-the-connections) with `docvendor ping`. It needs no `sources.yaml` and reads no document.
@@ -222,7 +222,10 @@ By default, Azure DevOps authenticates with your **Azure CLI** session (`az logi
 - `https://dev.azure.com/{org}/{project}/_git/{repo}?path=/docs/guide.md&version=GBmain` (`GB` branch, `GT` tag, `GC` commit)
 - `https://dev.azure.com/{org}/_git/{project}?path=/docs/guide.md` (without `version`, the repository's default branch is read)
 - `https://{org}.visualstudio.com/{project}/_git/{repo}?path=/docs/guide.md`
+- `https://dev.azure.com/{org}/{project}/_git/{project}.wiki?path=/Page-title.md` for a page of the project wiki
 - Self-hosted Azure DevOps Server URLs matching `AZURE_DEVOPS_ORG_URL`
+
+A wiki is a Git repository. The address that the browser shows for a wiki page (`/_wiki/wikis/...`) does not name its file, so docvendor cannot use it. The name of the file is the title of the page, with a hyphen for each space ([rules for the names](https://learn.microsoft.com/en-us/azure/devops/project/wiki/wiki-file-structure)). To find it, open the menu (**...**) of the wiki, copy the address of **Clone wiki**, and open that address in the browser.
 
 Downloads are pinned to the inspected Git `objectId` via the Blobs API (`resolveLfs=true`).
 
@@ -303,13 +306,8 @@ Do not edit synced files: change them upstream, because local edits are overwrit
 ```
 
 - **Claude Code** can also load the index at the start of every session with an import line in `CLAUDE.md`: `@llms.txt`. The whole file is then added to each session's context, so use this only while the index stays small.
-- **MCP clients** (for example Cursor or Claude Desktop) can read the docs through [`mcpdoc`](https://github.com/langchain-ai/mcpdoc). `mcpdoc` only reads the local files it is started with, not the files an index links to, so point it at the single-file bundle (`outputs.llms_full_txt`) and register this command as a stdio MCP server:
-
-  ```bash
-  uvx --from mcpdoc mcpdoc --urls "TeamDocs:/absolute/path/to/repo/llms-full.txt" --transport stdio
-  ```
-
-  `mcpdoc` passes every file through an HTML-to-Markdown converter (`markdownify`), which backslash-escapes `_` and `*` and drops text that looks like an HTML tag, such as `<String, Integer>` in Java generics, even inside code blocks. For code-heavy documentation, prefer the instruction-file pointer above.
+- **An agent that reads files needs no server.** For other MCP clients, such as Claude Desktop, the official [filesystem server](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem) can offer the folder with your documents. Start it with `--read-only`.
+- **`llms-full.txt`** is for an upload to a chat. It repeats all documents, so an agent that reads files should open the single documents instead.
 
 ---
 
@@ -702,6 +700,7 @@ docvendor trusts the certificates of the computer by default, for all connection
 | `DOCVENDOR_USE_SYSTEM_CA=true`   | Trust the certificates of the computer and `SSL_CERT_FILE`, but not the usual public certificates. Use it when your company removed a public certificate from its computers |
 
 - The rules of Windows and macOS are stricter than those for a file. For example, macOS refuses a server certificate that is valid for more than 825 days, also when `SSL_CERT_FILE` has the right certificate. `DOCVENDOR_USE_SYSTEM_CA=false` then helps.
+- A firewall must allow two hosts for Confluence Cloud: your own, such as `company.atlassian.net`, and `api.atlassian.com`. `cme` exports the pages through the second one, so `docvendor ping` can work while an export fails.
 - `CME_CONNECTION_CONFIG__CA_BUNDLE` replaces `SSL_CERT_FILE` for `cme` only.
 - The Azure CLI (`az`) has its own certificate settings, such as `REQUESTS_CA_BUNDLE`.
 - A certificate that is not trusted gives an error after some seconds. In version 0.2.0 and older, `cme` tried again for 10 minutes without a message.
@@ -790,7 +789,7 @@ uv run pytest --cov=docvendor --cov-report=term-missing --cov-fail-under=90
 uv lock --check
 ```
 
-[.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same checks on Linux and Windows for every push. One test starts the installed Edge or Chrome without a window, and is skipped when there is none. [.github/workflows/dependency-audit.yml](.github/workflows/dependency-audit.yml) looks for known vulnerabilities in the packages of `uv.lock`, each week and after each change of that file.
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same checks on Linux and Windows for every push. Some tests start the installed Edge or Chrome without a window, and are skipped when there is none. [.github/workflows/install.yml](.github/workflows/install.yml) runs the install command of the users, and then all tests with the newest packages that the waiting time allows, each week and after each change of the packages. [.github/workflows/dependency-audit.yml](.github/workflows/dependency-audit.yml) looks for known vulnerabilities in the packages of `uv.lock`, each week and after each change of that file.
 
 ### Publish a Release
 

@@ -288,6 +288,11 @@ def without_tag_characters(text: str) -> str:
     return _TAG_CHAR_RE.sub(lambda match: match[1] or "", text)
 
 
+def estimate_tokens(size_bytes: int) -> int:
+    """Estimate the tokens of a text. Language models of 2026 need more of them than older ones."""
+    return size_bytes // 3
+
+
 def is_safe_relative_id(value: str) -> bool:
     """Return True when `value` is a non-empty, traversal-free relative POSIX identifier."""
     if not value or "\\" in value or "\x00" in value or value.startswith("/"):
